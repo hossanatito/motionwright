@@ -40,7 +40,7 @@ If it says **MotionWright couldn't start its video engine**, press **Try again**
 
 While it plays, please notice:
 
-- [ ] Do the clicks sound even?
+- [ ] Do you hear a steady click, in time with the picture? The test cannot hear your speakers, so only you can tell.
 - [ ] Does anything stutter or flicker?
 
 ## 5. Send the result
@@ -55,9 +55,9 @@ At the top you will see one of these:
 | **Passed** | Everything stayed together. The plan stands as it is |
 | **Passed with rendered graphics only** | Also fine. The editor will play ready-made versions of the graphics |
 | **Did not pass** | Something fell behind. Send it anyway; one hiccup in a minute is enough to cause this |
-| **This run does not count** | Something disturbed the test, and the lines below say what. Fix that and run it again |
+| **This run does not count** | Something disturbed the test. The screen says what, and what to do before you run it again |
 
-The result holds the measurements and a description of your PC: processor, graphics chip, memory, screen refresh rate and Windows version. It holds no files or names. Add anything you noticed.
+The result holds the measurements, the date and time, and a description of your PC: processor, graphics chip, memory, screen, Windows version, whether it is plugged in and whether the sound is muted. It holds no files or names. Add whether you heard the clicks in time, and anything else you noticed.
 
 ## 6. Remove them
 
