@@ -7,6 +7,8 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import type { Browser } from "puppeteer-core";
 import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "vitest";
+import { childPrograms } from "./processes.js";
+import { isPlainName, settingProblems } from "./settings.js";
 import { launchChrome, openPreview } from "./test-tools.js";
 import type {
   Engine,
@@ -21,6 +23,8 @@ import type {
 export { browserScript, launchChrome, testContext } from "./test-tools.js";
 
 const FRAME_RATE = { num: 30, den: 1 };
+/** 29.97 frames a second, which no whole number of milliseconds a frame can give. */
+const ODD_FRAME_RATE = { num: 30000, den: 1001 };
 const SMALL: Size = { width: 640, height: 360 };
 /** Long enough that a render of the whole graphic is still going when it is cancelled. */
 const LENGTH = 150;
@@ -37,17 +41,19 @@ const FORMATS: { format: RenderFormat; extension: string; codecs: string[] }[] =
  * Defines a Vitest suite that holds an engine to the interface. `setup` runs once; the suite gives
  * the engine a temporary `workDir` of its own in place of the one in `ctx`.
  *
- * It works on the graphic that `create` makes when no template is named. With its default settings
- * that graphic must leave part of the picture empty and look different on every frame from 5 to 20.
- * It must have a text setting and an image setting that both show on frame 10.
+ * It works on a graphic made from `template`, or from the engine's own choice if that is left out.
+ * With its default settings the graphic must leave part of the picture empty and look different on
+ * every frame from 5 to 20. It must have a text setting and an image setting that both show on
+ * frame 10.
  */
 export function defineEngineTests(
   name: string,
-  setup: () => Promise<{ engine: Engine; ctx: EngineContext }>,
+  setup: () => Promise<{ engine: Engine; ctx: EngineContext; template?: string }>,
 ): void {
   describe(`${name} engine`, { timeout: TIMEOUT }, () => {
     let engine: Engine;
     let ctx: EngineContext;
+    let template: string | undefined;
     let browser: Browser;
     let root: string;
     /** A project folder holding one graphic, which no test changes. */
@@ -57,12 +63,13 @@ export function defineEngineTests(
     beforeAll(async () => {
       const given = await setup();
       engine = given.engine;
+      template = given.template;
       root = await mkdtemp(join(tmpdir(), "mw-engine-"));
       ctx = { ...given.ctx, workDir: await newFolder("work") };
       browser = await launchChrome(ctx.chromePath);
       projectFolder = await newFolder("project");
       folder = join(projectFolder, "graphics", "title");
-      await engine.create(ctx, { folder, length: LENGTH, frameRate: FRAME_RATE });
+      await engine.create(ctx, { folder, length: LENGTH, frameRate: FRAME_RATE, template });
     }, TIMEOUT);
 
     afterAll(async () => {
@@ -129,7 +136,7 @@ export function defineEngineTests(
 
     test("has a complete manifest", () => {
       expect(engine.manifest).toEqual({
-        id: expect.stringMatching(/^[a-z0-9][a-z0-9-]*$/),
+        id: expect.toSatisfy(isPlainName, "an id the project format allows"),
         name: expect.stringMatching(/\S/),
         version: expect.stringMatching(/\S/),
         apiVersion: 1,
@@ -141,14 +148,12 @@ export function defineEngineTests(
       const description = await engine.describe(ctx, { folder, frameRate: FRAME_RATE });
       expect(description.length).toBe(LENGTH);
       expect(description.problems.filter((problem) => problem.severity === "error")).toEqual([]);
-      const ids = description.settings.map((setting) => setting.id);
-      expect(new Set(ids).size, "every setting has its own id").toBe(ids.length);
-      for (const setting of description.settings) expectSetting(setting);
+      expect(settingProblems(description.settings)).toEqual([]);
     });
 
     test("reports a problem when the source is broken", async () => {
       const broken = join(root, "broken");
-      await engine.create(ctx, { folder: broken, length: 30, frameRate: FRAME_RATE });
+      await engine.create(ctx, { folder: broken, length: 30, frameRate: FRAME_RATE, template });
       await cutFilesInHalf(broken);
       const description = await engine.describe(ctx, { folder: broken, frameRate: FRAME_RATE });
       expect(description.problems).toContainEqual(
@@ -206,6 +211,9 @@ export function defineEngineTests(
         );
         expect(result).toEqual({ frames: 10 });
 
+        if (as.format !== "png-sequence") {
+          expect(await readFrameRate(ctx, output)).toBeCloseTo(30, 2);
+        }
         const frames = await readPictures(ctx, output, as.codecs);
         expect(frames).toHaveLength(10);
         for (const frame of frames) {
@@ -231,6 +239,30 @@ export function defineEngineTests(
           expect(done, "progress never goes down").toBeGreaterThanOrEqual(steps[at - 1]?.[0] ?? 0);
         }
       });
+    });
+
+    // Also the only test of the graphic the engine starts with when no template is named.
+    test("keeps to a frame rate that is not a whole number", async () => {
+      const odd = target({ folder: join(root, "odd"), frameRate: ODD_FRAME_RATE });
+      const { folder, frameRate } = odd;
+      await engine.create(ctx, { folder, length: 45, frameRate });
+      const description = await engine.describe(ctx, { folder, frameRate });
+      expect(description.length).toBe(45);
+      expect(description.problems.filter((problem) => problem.severity === "error")).toEqual([]);
+
+      const outputs = await newFolder("odd-renders");
+      for (const { format, extension, codecs } of FORMATS.slice(0, 2)) {
+        const output = join(outputs, `graphic${extension}`);
+        const result = await engine.render(
+          ctx,
+          { ...odd, from: 39, to: 45, format, output },
+          { signal: neverCancelled(), progress() {} },
+        );
+        expect(result).toEqual({ frames: 6 });
+        expect(await readPictures(ctx, output, codecs)).toHaveLength(6);
+        const rate = "frames a second in the rendered file";
+        expect(await readFrameRate(ctx, output), rate).toBeCloseTo(29.97, 2);
+      }
     });
 
     test.each(FORMATS)("stops within 5 seconds when cancelled, leaving no $format", async (as) => {
@@ -270,6 +302,95 @@ export function defineEngineTests(
       expect(await readdir(outputs), "files left behind").toEqual([]);
     });
 
+    test("stops a render that is cancelled on its last frame", async () => {
+      const outputs = await newFolder("cancelled-late");
+      const cancel = new AbortController();
+      const render = engine.render(
+        ctx,
+        { ...target(), from: 0, to: 5, format: "prores4444", output: join(outputs, "graphic.mov") },
+        {
+          signal: cancel.signal,
+          progress: (done, total) => {
+            if (done === total) cancel.abort();
+          },
+        },
+      );
+      await expect(render).rejects.toMatchObject({ name: "RenderCancelled" });
+      expect(await readdir(outputs), "files left behind").toEqual([]);
+    });
+
+    test("stops a still that is cancelled part-way", async () => {
+      const outputs = await newFolder("cancelled-still");
+      const began = Date.now();
+      await still(10);
+      const usual = Date.now() - began;
+
+      for (const share of [0, 0.5, 0.9]) {
+        const output = join(outputs, "graphic.png");
+        const cancel = new AbortController();
+        let ended = false;
+        const outcome = engine
+          .still(ctx, { ...target(), frame: 10, output }, { signal: cancel.signal })
+          .then(
+            () => "it carried on to the end",
+            (error) => error,
+          )
+          .finally(() => {
+            ended = true;
+          });
+        await wait(usual * share);
+        // A still that was quicker than the first one was not cancelled, and may leave its file.
+        if (ended && share > 0) {
+          await rm(output, { force: true });
+          continue;
+        }
+        cancel.abort();
+        const late = wait(5000).then(() => "it was still working 5 seconds later");
+        expect(await Promise.race([outcome, late])).toMatchObject({ name: "RenderCancelled" });
+        expect(await readdir(outputs), "files left behind").toEqual([]);
+      }
+    });
+
+    test.each(["finished", "cancelled", "failed"])(
+      "leaves no program running after a render is %s",
+      async (how) => {
+        const outputs = await newFolder(`programs-${how}`);
+        const cancel = new AbortController();
+        let output = join(outputs, "graphic.mov");
+        if (how === "failed") {
+          // No engine can write here, as a file is where the folder should be.
+          await writeFile(join(outputs, "file"), "");
+          output = join(outputs, "file", "graphic.mov");
+        }
+        const outcome = await engine
+          .render(
+            ctx,
+            { ...target(), from: 0, to: 5, format: "prores4444", output },
+            {
+              signal: cancel.signal,
+              progress: () => {
+                if (how === "cancelled") cancel.abort();
+              },
+            },
+          )
+          .then(
+            () => "finished",
+            (error) => (error.name === "RenderCancelled" ? "cancelled" : "failed"),
+          );
+        expect(outcome).toBe(how);
+
+        // A program that has been stopped can take a moment to go.
+        const own = browser.process()?.pid;
+        const deadline = Date.now() + 5000;
+        let running = await childPrograms(own);
+        while (running.length > 0 && Date.now() < deadline) {
+          await wait(250);
+          running = await childPrograms(own);
+        }
+        expect(running, "programs still running").toEqual([]);
+      },
+    );
+
     test("does not begin work that is already cancelled", async () => {
       const outputs = await newFolder("never-begun");
       const signal = AbortSignal.abort();
@@ -306,7 +427,7 @@ export function defineEngineTests(
         ...["-frames:v", "1", media],
       ]);
       const own = join(root, "project", "graphics", "own picture");
-      await engine.create(ctx, { folder: own, length: LENGTH, frameRate: FRAME_RATE });
+      await engine.create(ctx, { folder: own, length: LENGTH, frameRate: FRAME_RATE, template });
       await mkdir(join(own, "pictures"));
       await copyFile(media, join(own, "pictures", "mark.png"));
 
@@ -358,7 +479,7 @@ export function defineEngineTests(
       const accented = target({ folder: join(home, "Título 1"), projectFolder: home });
       const there = { ...ctx, workDir: await newFolder("Zoë Smith's vidéos", "work ü") };
       const { folder } = accented;
-      await engine.create(there, { folder, length: 30, frameRate: FRAME_RATE });
+      await engine.create(there, { folder, length: 30, frameRate: FRAME_RATE, template });
       const description = await engine.describe(there, { folder, frameRate: FRAME_RATE });
       expect(description.length).toBe(30);
 
@@ -397,7 +518,7 @@ export function defineEngineTests(
     test("keeps to its own part of the graphic's folder", async () => {
       expect(await readdir(folder)).toEqual(["src"]);
       const fresh = join(root, "fresh");
-      await engine.create(ctx, { folder: fresh, length: LENGTH, frameRate: FRAME_RATE });
+      await engine.create(ctx, { folder: fresh, length: LENGTH, frameRate: FRAME_RATE, template });
       expect(await fileList(folder)).toEqual(await fileList(fresh));
     });
   });
@@ -498,6 +619,16 @@ async function readPictures(
   }));
 }
 
+/** The frame rate a video file gives for itself. */
+async function readFrameRate(ctx: EngineContext, path: string): Promise<number> {
+  const probe = await run(ctx.ffprobePath, [
+    ...["-v", "error", "-select_streams", "v:0", "-of", "json"],
+    ...["-show_entries", "stream=r_frame_rate", path],
+  ]);
+  const [num, den] = JSON.parse(probe.toString()).streams[0].r_frame_rate.split("/");
+  return num / den;
+}
+
 async function run(program: string, args: string[]): Promise<Buffer> {
   const { stdout } = await promisify(execFile)(program, args, {
     encoding: "buffer",
@@ -517,28 +648,6 @@ async function cutFilesInHalf(folder: string): Promise<void> {
     const file = join(entry.parentPath, entry.name);
     const whole = await readFile(file);
     await writeFile(file, whole.subarray(0, whole.length / 2));
-  }
-}
-
-function expectSetting(setting: Setting): void {
-  const defaults: Record<Setting["type"], unknown> = {
-    text: expect.any(String),
-    number: expect.any(Number),
-    colour: expect.stringMatching(/^#([0-9a-f]{6}|[0-9a-f]{8})$/i),
-    toggle: expect.any(Boolean),
-    choice: expect.any(String),
-    font: expect.any(String),
-    image: expect.toBeOneOf([expect.any(String), null]),
-  };
-  expect(Object.keys(defaults)).toContain(setting.type);
-  expect(setting).toMatchObject({
-    id: expect.stringMatching(/\S/),
-    label: expect.stringMatching(/\S/),
-    group: expect.toBeOneOf(["text", "colour", "font", "timing", "other"]),
-  });
-  expect(setting.default, `default of ${setting.id}`).toEqual(defaults[setting.type]);
-  if (setting.type === "choice") {
-    expect(setting.options.map((option) => option.value)).toContain(setting.default);
   }
 }
 

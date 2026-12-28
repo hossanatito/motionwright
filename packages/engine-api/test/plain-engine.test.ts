@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,17 +9,26 @@ import { plainEngine } from "./plain-engine/engine.js";
 
 // Faults on the machine rather than in the engine, which the engine tests cannot cause.
 
-const { busy, rm } = await vi.hoisted(async () => {
-  const { rm } = await import("node:fs/promises");
-  return { busy: { on: false }, rm };
-});
-vi.mock("node:fs/promises", async (original) => ({
-  ...(await original<typeof import("node:fs/promises")>()),
-  rm: (...args: Parameters<typeof rm>) =>
-    busy.on
-      ? Promise.reject(Object.assign(new Error("the file is busy"), { code: "EBUSY" }))
-      : rm(...args),
+const { busy, onWrite, rm } = vi.hoisted(() => ({
+  busy: { on: false },
+  onWrite: { call: (_path: unknown) => {} },
+  rm: vi.fn<typeof import("node:fs/promises").rm>(),
 }));
+vi.mock("node:fs/promises", async (original) => {
+  const real = await original<typeof import("node:fs/promises")>();
+  rm.mockImplementation(real.rm);
+  return {
+    ...real,
+    rm: (...args: Parameters<typeof rm>) =>
+      busy.on
+        ? Promise.reject(Object.assign(new Error("the file is busy"), { code: "EBUSY" }))
+        : real.rm(...args),
+    writeFile: async (...args: Parameters<typeof real.writeFile>) => {
+      await real.writeFile(...args);
+      onWrite.call(args[0]);
+    },
+  };
+});
 
 let root: string;
 let ctx: EngineContext;
@@ -62,4 +72,16 @@ test("an FFmpeg that cannot start is an ordinary error", async () => {
   });
   // Vitest also fails the run if a rejection goes unhandled along the way.
   await expect(render).rejects.toThrow(/FFmpeg.*no-ffmpeg/);
+});
+
+test("a still cancelled as its file is written leaves no file", async () => {
+  const cancel = new AbortController();
+  const output = join(root, "still.png");
+  onWrite.call = (path) => {
+    if (path === output) cancel.abort();
+  };
+  const still = plainEngine.still(ctx, { ...request, frame: 0, output }, { signal: cancel.signal });
+  await expect(still).rejects.toMatchObject({ name: "RenderCancelled" });
+  expect(cancel.signal.aborted).toBe(true);
+  expect(existsSync(output)).toBe(false);
 });

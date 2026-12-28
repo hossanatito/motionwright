@@ -3,7 +3,11 @@ import { afterEach, expect, test, vi } from "vitest";
 import { defineEngineTests, testContext } from "../src/conformance.js";
 import { plainEngine } from "./plain-engine/engine.js";
 
-defineEngineTests("plain", async () => ({ engine: plainEngine, ctx: testContext() }));
+defineEngineTests("plain", async () => ({
+  engine: plainEngine,
+  ctx: testContext(),
+  template: "title",
+}));
 
 afterEach(() => {
   vi.unstubAllEnvs();

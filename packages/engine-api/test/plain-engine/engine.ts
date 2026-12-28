@@ -1,7 +1,6 @@
 // The smallest engine that passes the engine tests. A graphic is one HTML file that defines
 // `window.graphic` (its length and settings) and `window.showFrame(n)`.
 import { spawn } from "node:child_process";
-import { once } from "node:events";
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -25,15 +24,18 @@ interface GraphicPage {
   showFrame(frame: number): void;
 }
 
+const TEMPLATES = ["blank", "title"];
+
 const sourceFile = (folder: string) => join(folder, "src", "index.html");
 
 export const plainEngine: Engine = {
   manifest: { id: "plain", name: "Plain", version: "1.0.0", apiVersion: 1, license: "Apache-2.0" },
 
-  async create(_ctx, { folder, length }) {
-    const template = await readFile(new URL("./graphic.html", import.meta.url), "utf8");
+  async create(_ctx, { folder, length, template = "blank" }) {
+    if (!TEMPLATES.includes(template)) throw new Error(`There is no template "${template}"`);
+    const page = await readFile(new URL(`./${template}.html`, import.meta.url), "utf8");
     await mkdir(join(folder, "src"), { recursive: true });
-    await writeFile(sourceFile(folder), template.replace("length: 90", `length: ${length}`));
+    await writeFile(sourceFile(folder), page.replace("length: 90", `length: ${length}`));
   },
 
   async describe(ctx, { folder }) {
@@ -56,9 +58,13 @@ export const plainEngine: Engine = {
     const root = await buildPage(ctx, target);
     const page = await readFile(join(root, "index.html"), "utf8");
     const follow = `<script type="module">
-      import { followHost } from "./follow-page.js";
-      await window.loaded;
-      followHost({ length: graphic.length, showFrame });
+      import { followHost, reportProblem } from "./follow-page.js";
+      try {
+        await window.loaded;
+        followHost({ length: graphic.length, showFrame });
+      } catch (error) {
+        reportProblem(error);
+      }
     </script>`;
     await writeFile(join(root, "index.html"), page + follow);
     await writeFile(join(root, "follow-page.js"), await browserScript("follow-page"));
@@ -69,49 +75,46 @@ export const plainEngine: Engine = {
     const { from, to, format, output, frameRate } = request;
     throwIfCancelled(signal);
     if (format === "png-sequence") await mkdir(output, { recursive: true });
-    const ffmpeg = spawn(
-      ctx.ffmpegPath,
-      [
-        ...["-v", "error", "-y", "-f", "image2pipe", "-c:v", "png"],
-        ...["-framerate", `${frameRate.num}/${frameRate.den}`, "-i", "pipe:0"],
-        ...ENCODING[format],
-        format === "png-sequence" ? join(output, "frame-%06d.png") : output,
-      ],
-      { stdio: ["pipe", "ignore", "pipe"], windowsHide: true },
-    );
-    const ended = once(ffmpeg, "close");
-    let complaint = "";
-    ffmpeg.stderr.on("data", (text) => {
-      complaint += text;
-    });
-    // If FFmpeg stops early, its exit code says so.
-    ffmpeg.stdin.on("error", () => {});
+    const encoder = startFfmpeg(ctx, [
+      ...["-y", "-f", "image2pipe", "-c:v", "png"],
+      ...["-framerate", `${frameRate.num}/${frameRate.den}`, "-i", "pipe:0"],
+      ...ENCODING[format],
+      format === "png-sequence" ? join(output, "frame-%06d.png") : output,
+    ]);
+    signal.addEventListener("abort", encoder.stop);
     try {
       let done = 0;
       await drawFrames(ctx, request, from, to, signal, async (picture) => {
-        if (!ffmpeg.stdin.write(picture)) {
-          await Promise.race([once(ffmpeg.stdin, "drain"), ended]);
-        }
+        await encoder.write(picture);
         progress(++done, to - from);
       });
-      ffmpeg.stdin.end();
-      const [code] = await ended;
-      if (code !== 0) throw new Error(`FFmpeg could not write ${output}: ${complaint}`);
+      await encoder.finish();
+      throwIfCancelled(signal);
     } catch (error) {
-      // FFmpeg does not heed a polite request while it waits for its next picture.
-      ffmpeg.kill("SIGKILL");
-      await ended;
-      await rm(output, { recursive: true, force: true });
+      encoder.stop();
+      await encoder.ended;
+      await remove(ctx, output);
+      // Being stopped makes FFmpeg fail, but that is not why the render ended.
+      throwIfCancelled(signal);
       throw error;
+    } finally {
+      signal.removeEventListener("abort", encoder.stop);
     }
     return { frames: to - from };
   },
 
   async still(ctx, request, { signal }) {
     const { frame, output } = request;
-    await drawFrames(ctx, request, frame, frame + 1, signal, (picture) =>
-      writeFile(output, picture),
-    );
+    throwIfCancelled(signal);
+    try {
+      await drawFrames(ctx, request, frame, frame + 1, signal, (picture) =>
+        writeFile(output, picture),
+      );
+      throwIfCancelled(signal);
+    } catch (error) {
+      await remove(ctx, output);
+      throw error;
+    }
   },
 
   async guide() {
@@ -128,6 +131,57 @@ const ENCODING: Record<RenderFormat, string[]> = {
   ],
   "png-sequence": ["-c:v", "png", "-start_number", "0"],
 };
+
+/** Starts FFmpeg reading from its standard input. */
+function startFfmpeg(ctx: EngineContext, args: string[]) {
+  const ffmpeg = spawn(ctx.ffmpegPath, ["-v", "error", ...args], {
+    stdio: ["pipe", "ignore", "pipe"],
+    windowsHide: true,
+  });
+  let complaint = "";
+  ffmpeg.stderr.on("data", (text) => {
+    complaint += text;
+  });
+  // If FFmpeg goes away while it is being written to, `ended` says why.
+  ffmpeg.stdin.on("error", () => {});
+
+  /** Why FFmpeg failed, or nothing if it did not. Never rejects, so it can be left for later. */
+  const ended = new Promise<Error | undefined>((done) => {
+    const failed = (why: string) => new Error(`FFmpeg failed (${ctx.ffmpegPath}): ${why}`);
+    ffmpeg.on("error", (error) => done(failed(error.message)));
+    ffmpeg.on("close", (code) =>
+      done(code === 0 ? undefined : failed(complaint || `it ended with ${code}`)),
+    );
+  });
+
+  return {
+    ended,
+    async write(picture: Uint8Array) {
+      const written = new Promise<undefined>((done) => {
+        ffmpeg.stdin.write(picture, () => done(undefined));
+      });
+      const failure = await Promise.race([ended, written]);
+      if (failure) throw failure;
+    },
+    async finish() {
+      ffmpeg.stdin.end();
+      const failure = await ended;
+      if (failure) throw failure;
+    },
+    // FFmpeg does not heed a polite request while it waits for its next picture.
+    stop: () => void ffmpeg.kill("SIGKILL"),
+  };
+}
+
+/** Deletes a file or folder. One that stays busy is left, so as not to hide how the work ended. */
+async function remove(ctx: EngineContext, path: string): Promise<void> {
+  try {
+    // Windows can hold on to a file for a moment after the program using it has ended.
+    await rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  } catch (error) {
+    ctx.log(`Could not delete ${path}: ${error}`);
+  }
+}
 
 function throwIfCancelled(signal: AbortSignal): void {
   if (signal.aborted) throw new RenderCancelled();
@@ -192,6 +246,6 @@ async function drawFrames(
       }
     });
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await remove(ctx, root);
   }
 }

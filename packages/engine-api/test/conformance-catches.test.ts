@@ -5,13 +5,15 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeAll, expect, test } from "vitest";
 
-// Proves that the engine tests can fail. A second Vitest runs three of them against three broken
-// engines, and each engine must fail the tests for its own fault and no other.
+// Proves that the engine tests can fail. A second Vitest runs some of them against the engines in
+// broken-engines, and each engine must fail the tests for its own fault and no other.
 
 const TESTS = {
   still: "takes a still at the asked size with a transparent background",
   range: "renders exactly those frames as prores4444",
+  rate: "keeps to a frame rate that is not a whole number",
   cancel: "stops within 5 seconds when cancelled, leaving no prores4444",
+  programs: "leaves no program running after a render is finished",
 };
 
 interface Outcome {
@@ -54,32 +56,26 @@ function runVitest(args: string[]): Promise<string> {
   });
 }
 
-function outcome(engine: string, test: keyof typeof TESTS): Outcome {
-  const found = outcomes[`${engine}: ${TESTS[test]}`];
-  if (!found) throw new Error(`No such test. There are: ${Object.keys(outcomes).join(", ")}`);
-  return found;
+/** What each test made of an engine: "passed", or why it failed. */
+function verdicts(engine: string): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(TESTS).map(([key, title]) => {
+      const found = outcomes[`${engine}: ${title}`];
+      if (!found) throw new Error(`No such test. There are: ${Object.keys(outcomes).join(", ")}`);
+      return [key, found.status === "failed" ? found.message : found.status];
+    }),
+  );
 }
 
-const passed = { status: "passed", message: "" };
-const failed = (message: RegExp) => ({
-  status: "failed",
-  message: expect.stringMatching(message),
-});
+const PASSED = Object.fromEntries(Object.keys(TESTS).map((key) => [key, "passed"]));
 
-test("an opaque background is caught", () => {
-  expect(outcome("opaque background", "still")).toEqual(failed(/that is transparent/));
-  expect(outcome("opaque background", "range")).toEqual(failed(/that is transparent/));
-  expect(outcome("opaque background", "cancel")).toEqual(passed);
-});
-
-test("a range that is one frame off is caught", () => {
-  expect(outcome("off-by-one range", "still")).toEqual(passed);
-  expect(outcome("off-by-one range", "range")).toEqual(failed(/first frame is frame 5/));
-  expect(outcome("off-by-one range", "cancel")).toEqual(passed);
-});
-
-test("a render that ignores cancelling is caught", () => {
-  expect(outcome("ignores cancel", "still")).toEqual(passed);
-  expect(outcome("ignores cancel", "range")).toEqual(passed);
-  expect(outcome("ignores cancel", "cancel")).toEqual(failed(/still rendering|carried on/));
+test.each<[string, Partial<Record<keyof typeof TESTS, RegExp>>]>([
+  ["opaque background", { still: /that is transparent/, range: /that is transparent/ }],
+  ["off-by-one range", { range: /first frame is frame 5/ }],
+  ["ignores the frame rate", { rate: /frames a second in the rendered file/ }],
+  ["ignores cancel", { cancel: /still rendering|carried on/ }],
+  ["leaves Chrome running", { programs: /programs still running/ }],
+])("an engine with this fault is caught: %s", (engine, faults) => {
+  const expected = Object.entries(faults).map(([key, why]) => [key, expect.stringMatching(why)]);
+  expect(verdicts(engine)).toEqual({ ...PASSED, ...Object.fromEntries(expected) });
 });
