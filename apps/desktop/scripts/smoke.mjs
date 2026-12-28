@@ -67,10 +67,14 @@ async function openWithDriver() {
   };
   const stopDriver = async () => {
     driver.kill();
+    // Logged, not thrown, so that it does not hide what went wrong before it.
     await until(
       () => driverError || driver.exitCode !== null || driver.signalCode !== null,
       () => "tauri-driver did not stop",
-    );
+    ).catch((error) => {
+      console.error(error.message);
+      driver.kill("SIGKILL");
+    });
   };
 
   try {
@@ -113,12 +117,21 @@ async function openWithDriver() {
   }
 }
 
+/** Connects to a page. The answer is nothing if it refuses, as a page that is loading can. */
+function connect(url) {
+  const { promise, resolve } = Promise.withResolvers();
+  const socket = new WebSocket(url);
+  socket.addEventListener("open", () => resolve(socket));
+  socket.addEventListener("close", () => resolve(undefined));
+  setTimeout(resolve, 5000).unref();
+  return promise;
+}
+
 async function openWithDevTools(port) {
   const pages = () =>
-    fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(5000) }).then(
-      (response) => response.json(),
-      () => undefined,
-    );
+    fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(5000) })
+      .then((response) => response.json())
+      .catch(() => undefined);
   if (await pages()) throw new Error(`Another program is already using port ${port}.`);
 
   const app = spawn(program, [], { stdio: "ignore" });
@@ -141,17 +154,16 @@ async function openWithDevTools(port) {
   };
 
   try {
-    const page = await until(
+    const socket = await until(
       async () => {
         if (startError) throw new Error(`The app could not be started: ${startError.message}`);
         if (app.exitCode !== null) throw new Error(`The app stopped with code ${app.exitCode}`);
-        return (await pages())?.find(({ type }) => type === "page");
+        const page = (await pages())?.find(({ type }) => type === "page");
+        return page && connect(page.webSocketDebuggerUrl);
       },
       () => `The app's window could not be reached on port ${port}`,
       OPEN_LIMIT_MS,
     );
-
-    const socket = new WebSocket(page.webSocketDebuggerUrl);
     const waiting = new Map();
     socket.addEventListener("message", ({ data }) => {
       const { id, result, error } = JSON.parse(data);
@@ -160,13 +172,6 @@ async function openWithDevTools(port) {
       if (error) answer?.reject(new Error(error.message));
       else answer?.resolve(result);
     });
-    await until(
-      () => {
-        if (socket.readyState > WebSocket.OPEN) throw new Error("The window refused to connect");
-        return socket.readyState === WebSocket.OPEN;
-      },
-      () => "The window did not connect",
-    );
 
     let lastId = 0;
     const send = (method, params) => {
@@ -220,11 +225,17 @@ async function withApp(check) {
       click: (label) =>
         app.run(`[...document.querySelectorAll("button")]
           .find((button) => button.innerText === ${JSON.stringify(label)}).click()`),
-      waitFor: (expected) =>
-        until(
-          async () => (await text()).includes(expected),
-          async () => `Expected "${expected}", but the window shows:\n${await text()}\n`,
-        ),
+      waitFor(expected) {
+        let seen;
+        return until(
+          async () => {
+            // Reading fails while the page is still loading, so that is tried again too.
+            seen = await text().catch((error) => `(It could not be read: ${error.message})`);
+            return seen.includes(expected);
+          },
+          () => `Expected "${expected}", but the window shows:\n${seen}\n`,
+        );
+      },
       async screenshot(name) {
         if (!values.screenshots) return;
         await mkdir(values.screenshots, { recursive: true });
