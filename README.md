@@ -1,0 +1,28 @@
+# MotionWright
+
+MotionWright is a free, open-source desktop app that turns a written brief into a motion graphics video.
+You edit the result by hand or by chat, with no IDE or terminal.
+It is for developers who already have an AI coding plan, and it targets Windows 10 and 11 (64-bit) first.
+
+**It is not usable yet.** The project is in its first phase and there is nothing to install.
+
+## Checks
+
+You need Node 22.24.0, pnpm 10.28.0 and Rust (the version is set in `rust-toolchain.toml`).
+Install the packages once with `pnpm install`, then run the four checks:
+
+```sh
+pnpm lint
+pnpm typecheck
+pnpm test
+cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
+```
+
+## Documents
+
+- [Product requirements](docs/product-requirements.md)
+- [Build design](docs/superpowers/specs/2026-12-28-motionwright-design.md)
+
+## Licence
+
+[Apache 2.0](LICENSE)
