@@ -4,7 +4,10 @@ export interface EngineManifest {
   id: string;
   /** The name people see. */
   name: string;
+  /** The plugin's version, which project files store. */
   version: string;
+  /** The version of the engine inside, such as that of HyperFrames. */
+  engineVersion: string;
   apiVersion: 1;
   /** The licence of the engine itself, as an SPDX expression where one exists. */
   license: string;
@@ -115,8 +118,8 @@ export interface GraphicProblem {
 }
 
 export interface GraphicDescription {
-  /** In frames. 0 when the source is too broken to tell. */
-  length: number;
+  /** In frames, at least 1. Left out, with an error among the problems, if the source cannot tell. */
+  length?: number;
   settings: Setting[];
   problems: GraphicProblem[];
 }
@@ -158,6 +161,7 @@ export interface PreparedPreview {
 }
 
 export interface RenderRequest extends GraphicTarget {
+  /** `from` and `to` lie within the graphic: the app holds a last frame itself. */
   from: number;
   /** Not included: 5 to 15 is ten frames. */
   to: number;
@@ -167,6 +171,7 @@ export interface RenderRequest extends GraphicTarget {
 }
 
 export interface StillRequest extends GraphicTarget {
+  /** Within the graphic: 0 to its length less 1. */
   frame: number;
   output: string;
 }

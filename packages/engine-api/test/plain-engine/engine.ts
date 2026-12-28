@@ -30,7 +30,15 @@ const TEMPLATES = ["blank", "title"];
 const sourceFile = (folder: string) => join(folder, "src", "index.html");
 
 export const plainEngine: Engine = {
-  manifest: { id: "plain", name: "Plain", version: "1.0.0", apiVersion: 1, license: "Apache-2.0" },
+  manifest: {
+    id: "plain",
+    name: "Plain",
+    version: "1.0.0",
+    // It has no engine inside but itself.
+    engineVersion: "1.0.0",
+    apiVersion: 1,
+    license: "Apache-2.0",
+  },
 
   async create(_ctx, { folder, length, template = "blank" }) {
     if (!TEMPLATES.includes(template)) throw new Error(`There is no template "${template}"`);
@@ -50,7 +58,6 @@ export const plainEngine: Engine = {
         if (graphic) return { ...graphic, problems: [] };
         const message = "The page does not define window.graphic and window.showFrame.";
         return {
-          length: 0,
           settings: [],
           problems: [{ severity: "error", message, file: "src/index.html" }],
         };

@@ -8,7 +8,8 @@ One of the three shared agreements in the [build design](../superpowers/specs/20
 | --- | --- | --- |
 | App | How the app and its helper are doing; start the helper again | Phase 0, built |
 | Project | Create, open, close, recent projects | Phase 1 |
-| Edits | One `apply edit` command that takes any `Edit`, plus undo and redo. Rust answers with the new state | Phase 1 |
+| Edits | One `apply edit` command that takes any `Edit`, plus undo and redo. Rust answers with the new state: the project, its graphics (each `graphic.json`) and the problems found when it was opened | Phase 1 |
+| Graphics | List templates, create, copy. Changing settings stays in Edits | Phase 1 |
 | Media | Import, list, thumbnails, waveforms | Phase 1 |
 | Preview | Prepare a graphic's preview, ask for its exact rendered version | Phase 1 |
 | Export | Start, progress, cancel | Phase 1 |
@@ -16,6 +17,15 @@ One of the three shared agreements in the [build design](../superpowers/specs/20
 | AI | Find AI tools, start a task, stream its progress, stop it | Phase 2 |
 
 `Edit` is defined in `crates/mw-project` and described in [the project format](project-format.md).
+
+## Making a graphic
+
+1. Rust picks the folder name and the id, and makes the folder.
+2. The engine's `create` fills `src/`.
+3. Rust writes `graphic.json` from what `describe` reports.
+4. The clip is added with `addClip`.
+
+If a step fails, or `describe` reports an error, Rust deletes the folder. Copying a graphic makes a new folder and id in the same way; `setClipGraphic` then points a clip at the copy.
 
 ## The pattern to copy
 
@@ -45,4 +55,4 @@ The window can call only what steps 3 and 4 name. Tests fail if the places disag
 
 ## Who may call them
 
-Only the app's own window. A graphic's preview runs in a sandboxed frame on an address of its own and cannot reach any command, because graphics may be written by an AI tool or come from a stranger.
+Only the app's own window. A graphic's preview runs in a sandboxed frame on an address of its own and must not be able to reach any command, because graphics may be written by an AI tool or come from a stranger. That still has to be [proved in WebView2](../notes/for-phase-1.md).

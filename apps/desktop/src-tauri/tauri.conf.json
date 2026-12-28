@@ -45,7 +45,10 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "resources": { "resources/runtime/": "runtime/" },
+    "resources": {
+      "resources/runtime/": "runtime/",
+      "../../../LICENSE": "LICENSE.txt"
+    },
     "windows": {
       "nsis": { "installMode": "currentUser" }
     }

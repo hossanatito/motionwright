@@ -42,6 +42,7 @@ fn tag(edit: &Edit) -> &'static str {
         Edit::SplitClip { .. } => "splitClip",
         Edit::UpdateClip { .. } => "updateClip",
         Edit::SetTransition { .. } => "setTransition",
+        Edit::SetClipGraphic { .. } => "setClipGraphic",
         Edit::SetGraphicValue { .. } => "setGraphicValue",
         Edit::ResetGraphicValue { .. } => "resetGraphicValue",
     }
@@ -132,6 +133,10 @@ fn every_edit() -> Vec<Edit> {
         Edit::SetTransition {
             clip_id,
             transition: None,
+        },
+        Edit::SetClipGraphic {
+            clip_id,
+            graphic_id,
         },
         Edit::SetGraphicValue {
             graphic_id,

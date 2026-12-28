@@ -75,7 +75,7 @@ fn every_edit_has_an_example() {
         );
     }
     // The count of `Edit` variants; `edit.rs` lists them all.
-    assert_eq!(tags.len(), 17, "{tags:?}");
+    assert_eq!(tags.len(), 18, "{tags:?}");
 }
 
 #[test]

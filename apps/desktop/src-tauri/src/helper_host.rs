@@ -11,8 +11,10 @@ use tokio::time::{sleep, timeout};
 
 use crate::commands::HelperStatus;
 
-/// How long closing the app may wait for the helper. `Helper::stop` needs up to four seconds.
-const STOP_LIMIT: Duration = Duration::from_secs(5);
+/// How long closing the app may wait for the helper. A little longer than the 7 seconds
+/// `Helper::stop` gives the helper to leave before killing it, and short enough that everything
+/// is gone within the 10 seconds that `check-window.ps1` allows.
+const STOP_LIMIT: Duration = Duration::from_secs(8);
 /// How long a helper that has been dropped is given to be killed.
 const KILL_PAUSE: Duration = Duration::from_millis(200);
 
@@ -382,6 +384,22 @@ mod tests {
         assert!((&mut running.task).await.is_ok(), "the host still runs");
         ends(connection).await;
         assert!(running.has_no_more_changes().await);
+    }
+
+    #[tokio::test]
+    async fn stop_waits_for_a_helper_that_is_still_cleaning_up() {
+        // The helper gives its cancelled jobs up to 6 seconds to stop before it leaves.
+        let script = format!(
+            r#"import {{ writeFileSync }} from "node:fs";
+            process.stdin.on("end", () => setTimeout(
+              () => writeFileSync(new URL("cleaned", import.meta.url), ""), 6000));
+            {HELPER}"#
+        );
+        let folder = folder_with(&[("helper.mjs", &script)]);
+        let mut running = Running::start(folder.path());
+        assert_eq!(running.next().await, ready());
+        running.host.stop().await;
+        assert!(folder.path().join("cleaned").exists());
     }
 
     #[tokio::test]

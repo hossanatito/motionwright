@@ -21,10 +21,10 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       # The pnpm version comes from packageManager in package.json.
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - uses: actions/setup-node@v7
         with:
@@ -58,7 +58,7 @@ jobs:
           $install = Start-Process $installer -ArgumentList '/S', "/D=$folder" -Wait -PassThru
           if ($install.ExitCode -ne 0) { throw "The installer ended with $($install.ExitCode)." }
           Get-ChildItem $folder -Recurse | Select-Object Length, FullName | Format-Table -AutoSize
-          foreach ($file in 'MotionWright.exe', 'runtime\node.exe', 'runtime\node-LICENSE.txt', 'runtime\helper.mjs') {
+          foreach ($file in 'MotionWright.exe', 'LICENSE.txt', 'runtime\node.exe', 'runtime\node-LICENSE.txt', 'runtime\helper.mjs') {
             if (-not (Test-Path "$folder\$file")) { throw "The installer left out $file." }
           }
           "INSTALLED_APP=$folder\MotionWright.exe" >> $env:GITHUB_ENV

@@ -188,6 +188,7 @@ export function defineEngineTests(
         id: expect.toSatisfy(isPlainName, "an id the project format allows"),
         name: expect.stringMatching(/\S/),
         version: expect.stringMatching(/\S/),
+        engineVersion: expect.stringMatching(/\S/),
         apiVersion: 1,
         license: expect.stringMatching(/\S/),
       });
@@ -208,6 +209,9 @@ export function defineEngineTests(
       expect(description.problems).toContainEqual(
         expect.objectContaining({ severity: "error", message: expect.stringMatching(/\S/) }),
       );
+      // `graphic.json` allows no length of 0, so a source that cannot tell gives none.
+      const length = "a length of at least 1, or none";
+      expect(description.length ?? 1, length).toBeGreaterThanOrEqual(1);
     });
 
     test("previews in an isolated page with no network", async () => {
