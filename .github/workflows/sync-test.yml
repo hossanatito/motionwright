@@ -201,6 +201,10 @@ jobs:
             if ($run[1].problems) { $lines += @('', "Problems with the $($run[0]):") + @($run[1].problems | ForEach-Object { "- $_" }) }
           }
           $lines >> $env:GITHUB_STEP_SUMMARY
+          # Also in the log, for anyone who can read only that.
+          $lines | ForEach-Object { Write-Host $_ }
+          Write-Host 'The whole report:'
+          Write-Host ($report | ConvertTo-Json -Depth 10 -Compress)
 
       - uses: actions/upload-artifact@v7
         if: always()
