@@ -31,12 +31,13 @@ import {
   type Setting,
   emptyRun,
   makeReport,
-  picturesOfNoUse,
   problemsIn,
   replayProblems,
   runPasses,
+  uselessPictures,
 } from "./report.ts";
 import { ClickCheckError, Sound, clicksInClip } from "./sound.ts";
+import { Steering } from "./steer.ts";
 
 const PICTURE_EVERY_MS = 500;
 /** Videos start unevenly, and have settled into even playing by this frame. */
@@ -309,10 +310,11 @@ async function playRun(test: Test, kind: RunKind, progress: Progress): Promise<R
       // Sound is judged here only. Taking pictures, below, can itself make it skip.
       if (lostSound) trouble.lostSound = true;
 
+      const minute = { ...result, problems: [...result.problems] };
       const checked = Math.min(REPLAY_SECONDS * FRAME_RATE, manifest.frames);
       result.playingChecks = await photographWhilePlaying(test, layers, checked, share(0.72, 0.88));
+      trouble.pictures.push(...uselessPictures(kind, minute, result.playingChecks));
       for (const problem of replayProblems(result.playingChecks)) addProblem(problem);
-      trouble.pictures.push({ run: kind, taken: result.playingChecks.length, unusable: picturesOfNoUse(result, result.playingChecks) });
       progress(0.88, `Checking ${name} against the exported video`);
       result.pictureChecks = await photographPaused(test, layers, addProblem);
     }
@@ -345,6 +347,7 @@ async function play(test: Test, layers: Layer[], frames: number, progress: (shar
   const { sound, manifest, trouble } = test;
   await Promise.all(layers.map((layer) => layer.show(0)));
   const videos = layers.filter(isVideo);
+  Steering.together(videos.map(({ steering }) => steering));
   await Promise.all(videos.map((video) => video.element.play()));
   await until(
     () => videos.every((video) => video.shown >= SETTLED_AT_FRAME),

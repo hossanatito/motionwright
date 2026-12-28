@@ -108,8 +108,12 @@ const NUDGE = 0.05;
  * Chrome shows a video in a fixed rhythm of refreshes, so a correction moves what is seen by a whole
  * frame at once. Within half a frame it could only make things worse, and at just over half it would
  * soon be undone. Three quarters is also where a video starts to come a whole frame early at 60 Hz.
+ * The same holds between two videos, which `Steering` sees to.
  */
-const CORRECT_FROM_FRAMES = 0.75;
+export const CORRECT_FROM_FRAMES = 0.75;
+
+/** The speed that brings a video back to the clock. */
+export const nudge = (aheadFrames: number): number => (aheadFrames > 0 ? 1 - NUDGE : 1 + NUDGE);
 
 /**
  * How fast a video should play next, given how many frames it is ahead of the
@@ -117,7 +121,7 @@ const CORRECT_FROM_FRAMES = 0.75;
  */
 export function nextRate(aheadFrames: number, rate: number): number | "seek" {
   if (Math.abs(aheadFrames) > 3) return "seek";
-  if (Math.abs(aheadFrames) >= CORRECT_FROM_FRAMES) return aheadFrames > 0 ? 1 - NUDGE : 1 + NUDGE;
+  if (Math.abs(aheadFrames) >= CORRECT_FROM_FRAMES) return nudge(aheadFrames);
   const stillCatchingUp = (rate > 1 && aheadFrames < -0.1) || (rate < 1 && aheadFrames > 0.1);
   return stillCatchingUp ? rate : 1;
 }

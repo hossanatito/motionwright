@@ -4,38 +4,88 @@ import { Steering } from "./steer.ts";
 
 const FRAME_MS = 1000 / 30;
 
-/**
- * A video played for `ms` on a screen of `hz`. It starts `ahead` frames off the clock, and its frames
- * come on the screen at the first refresh after they are due. `currentTime` is `misleading` frames
- * away from what is shown. `noise` is how far a frame's time may be out, in frames. `rhythm` 2 lets
- * a new frame come only with every second refresh, as Chrome does with a 30-frame video at 60 Hz.
- */
-function play({ hz = 60, ms = 10_000, ahead = 0, misleading = 0, noise = 0, phase = 0, rhythm = 1, stallAt = Infinity }) {
-  const steering = new Steering(hz);
-  const refresh = 1000 / hz;
-  let video = ahead + phase / FRAME_MS;
-  let rate = 1;
-  let shown = Math.floor(video);
-  const decisions: { at: number; next: number | "seek" }[] = [];
-  let random = 1;
-  steering.restart(-1);
-  steering.startCounting();
-  let at = phase;
-  let count = 0;
-  for (; at < ms; at += refresh) {
-    const clock = at / FRAME_MS;
-    if (count++ % rhythm === 0 && Math.floor(video + 1e-6) > shown && at < stallAt) {
-      shown = Math.floor(video + 1e-6);
-      random = (random * 48271) % 2147483647;
-      steering.announce(shown, at + (random / 2147483647 - 0.5) * 2 * noise * FRAME_MS);
-    }
-    const next = steering.decide({ now: at, position: clock / 30, currentTime: (video + misleading) / 30, rate });
-    if (next !== rate) decisions.push({ at, next });
-    if (next === "seek") return { decisions, video: video - clock, steering };
-    rate = next;
-    video += (refresh / FRAME_MS) * rate;
+interface Start {
+  hz?: number;
+  /** How many frames off the clock it starts. */
+  ahead?: number;
+  /** How far `currentTime` is from what is shown, in frames. */
+  misleading?: number;
+  /** How far a frame's time may be out, in frames. */
+  noise?: number;
+  /** When the first refresh comes, in ms. */
+  phase?: number;
+  /** 2 lets a new frame come only with every second refresh, as Chrome does with a 30-frame video at 60 Hz. */
+  rhythm?: number;
+  /** Which refreshes those are. */
+  beat?: number;
+  stallAt?: number;
+}
+
+let random = 1;
+const upTo = (most: number) => (((random = (random * 48271) % 2147483647) / 2147483647) * 2 - 1) * most;
+
+/** A video whose frames come on the screen at the first refresh after they are due. */
+class SimulatedVideo {
+  readonly steering: Steering;
+  readonly decisions: { at: number; next: number | "seek" }[] = [];
+  readonly #start: Required<Start>;
+  #place: number;
+  #rate = 1;
+  #refreshes = 0;
+  shown: number;
+
+  constructor(start: Start) {
+    this.#start = { hz: 60, ahead: 0, misleading: 0, noise: 0, phase: 0, rhythm: 1, beat: 0, stallAt: Infinity, ...start };
+    this.steering = new Steering(this.#start.hz);
+    this.#place = this.#start.ahead + this.#start.phase / FRAME_MS;
+    this.shown = Math.floor(this.#place);
+    this.steering.restart(-1);
+    this.steering.startCounting();
   }
-  return { decisions, video: video - at / FRAME_MS, steering };
+
+  refresh(at: number): void {
+    const { hz, misleading, noise, rhythm, beat, stallAt } = this.#start;
+    const due = Math.floor(this.#place + 1e-6);
+    if (this.#refreshes++ % rhythm === beat && due > this.shown && at < stallAt) {
+      this.shown = due;
+      this.steering.announce(due, at + upTo(noise) * FRAME_MS);
+    }
+    const next = this.steering.decide({ now: at, position: at / 1000, currentTime: (this.#place + misleading) / 30, rate: this.#rate });
+    if (next !== this.#rate) this.decisions.push({ at, next });
+    this.#rate = next === "seek" ? 1 : next;
+    this.#place += (1000 / hz / FRAME_MS) * this.#rate;
+  }
+
+  /** How far ahead of the clock it is, whatever is shown. */
+  aheadAt = (at: number) => this.#place - at / FRAME_MS;
+}
+
+/** One video, for `ms` or until its first jump. */
+function play({ ms = 10_000, ...start }: Start & { ms?: number }) {
+  random = 1;
+  const video = new SimulatedVideo(start);
+  let at = start.phase ?? 0;
+  while (at < ms && video.decisions.at(-1)?.next !== "seek") {
+    video.refresh(at);
+    at += 1000 / (start.hz ?? 60);
+  }
+  return { decisions: video.decisions, video: video.aheadAt(at), steering: video.steering };
+}
+
+/** Three videos on one screen. Counts the refreshes at which the test would call them off, after `settled` ms. */
+function playTogether(ahead: number[], start: Start, ms = 25_000, settled = 5000) {
+  random = 1;
+  const videos = ahead.map((ahead, index) => new SimulatedVideo({ ...start, ahead, beat: index % (start.rhythm ?? 1) }));
+  Steering.together(videos.map(({ steering }) => steering));
+  let off = 0;
+  for (let at = start.phase ?? 0; at < ms; at += 1000 / (start.hz ?? 60)) {
+    for (const video of videos) video.refresh(at);
+    const shown = videos.map((video) => video.shown);
+    const clock = Math.floor(at / FRAME_MS + 1e-6);
+    const apart = Math.max(...shown) - Math.min(...shown) > 1 || shown.some((frame) => Math.abs(frame - clock) > 1);
+    if (at > settled && apart) off++;
+  }
+  return { off, decisions: videos.map((video) => video.decisions) };
 }
 
 describe("Steering", () => {
@@ -78,6 +128,88 @@ describe("Steering", () => {
         expect(decisions.length).toBeLessThanOrEqual(2);
         expect(Math.abs(steering.result().averageOffsetFrames)).toBeLessThan(0.8);
       }
+    }
+  });
+
+  describe("keeps three videos together", () => {
+    const starts = [[0.7, -0.7, 0], [0.6, -0.6, 0.1], [0.5, -0.65, -0.2], [-0.7, 0.4, 0.4], [0.7, 0.7, -0.4], [-0.6, -0.6, 0.6], [0, 0, 0]];
+
+    it.each([
+      { hz: 50 },
+      { hz: 59.94 },
+      { hz: 60 },
+      { hz: 60, rhythm: 2 },
+      { hz: 75 },
+      { hz: 120 },
+      { hz: 144 },
+      { hz: 165 },
+    ])("on a $hz Hz screen (rhythm $rhythm)", (screen) => {
+      for (const ahead of starts) {
+        for (const phase of [0, 4, 8, 12, 20, 28]) {
+          for (const noise of [0, 0.2]) {
+            const { off, decisions } = playTogether(ahead, { ...screen, phase, noise });
+            const which = `started at ${ahead}, phase ${phase}, noise ${noise}`;
+            expect(off, `moments off, ${which}`).toBe(0);
+            for (const changes of decisions) expect(changes.length, `changes of speed, ${which}`).toBeLessThanOrEqual(4);
+          }
+        }
+      }
+    });
+
+    it("by moving only the one that is further from the clock, towards the clock", () => {
+      const { decisions } = playTogether([0.6, -0.3, 0], { hz: 165 });
+      expect(decisions.map((changes) => changes.map(({ next }) => next))).toEqual([[0.95, 1], [], []]);
+    });
+
+    it("by moving only one when both are as far from it", () => {
+      const { decisions } = playTogether([0.5, -0.5], { hz: 165 });
+      expect(decisions.map((changes) => changes.length).sort()).toEqual([0, 2]);
+    });
+
+    const show = (steering: Steering, from: number, to: number, early: number) => {
+      for (let frame = from; frame < to; frame++) steering.announce(frame, (frame - early) * FRAME_MS + 1000 / 120);
+    };
+
+    it("without moving the second while the first is on its way", () => {
+      const [first, second] = [new Steering(60), new Steering(60)];
+      Steering.together([first, second]);
+      for (const steering of [first, second]) steering.restart(0);
+      show(first, 1, 6, 0.35);
+      show(second, 1, 6, -0.35);
+      expect([first.decide(at(5)), second.decide(at(5))]).toEqual([1, 1]);
+      show(first, 6, 12, 0.45);
+      show(second, 6, 12, -0.45);
+      // `second` is as far off, but `first` has just been told to slow down.
+      expect([first.decide(at(11)), second.decide(at(11))]).toEqual([0.95, 1]);
+    });
+
+    it("without following one that stands still", () => {
+      const [still, playing] = [new Steering(60), new Steering(60)];
+      Steering.together([still, playing]);
+      for (const steering of [still, playing]) steering.restart(0);
+      show(still, 1, 6, -0.35);
+      show(playing, 1, 6, 0.3);
+      expect([still.decide(at(5)), playing.decide(at(5))]).toEqual([1, 1]);
+      // Now 0.9 frame from where the other was, but that one has stopped since.
+      show(playing, 6, 13, 0.55);
+      still.decide(at(12));
+      expect(playing.decide(at(12))).toBe(1);
+    });
+  });
+
+  it("does not take a video for stalled after a pause of the page, while its next frame is waiting", () => {
+    for (const pause of [90, 105, 130, 160, 400]) {
+      const steering = new Steering(60);
+      steering.restart(0);
+      showFrames(steering, 1, 11);
+      expect(steering.decide(at(10))).toBe(1);
+      const now = 10 * FRAME_MS + 20 + pause;
+      const due = Math.floor(now / FRAME_MS);
+      steering.announce(due, now + 8);
+      const moment = (now: number) => ({ now, position: now / 1000, currentTime: now / 1000, rate: 1 });
+      expect(steering.decide(moment(now)), `${pause} ms`).toBe(1);
+      expect(steering.decide(moment(now + 17)), `${pause} ms, one refresh later`).toBe(1);
+      expect(steering.result().seeks).toBe(0);
     }
   });
 

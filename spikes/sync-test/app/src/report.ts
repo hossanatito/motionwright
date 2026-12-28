@@ -12,6 +12,7 @@ import {
   type Reason,
   type PerLayer,
   type RunKind,
+  type TakenPictures,
   type Trouble,
   invalidReasons,
 } from "./measure.ts";
@@ -143,28 +144,45 @@ function lyingIn({ markers, reported }: PlayingCheck): LayerName[] {
   return wrongAt.sort((a, b) => a.length - b.length)[0] ?? [];
 }
 
-/** The layers were apart, and every one reported its frame truly. */
-const trulyApart = (check: PlayingCheck): boolean => check.spread !== null && check.spread > FRAMES_ALLOWED && lyingIn(check).length === 0;
+const nothingRead = ({ markers }: PlayingCheck): boolean => LAYERS.every((layer) => markers[layer] === null);
+
+/** The layers were more than one frame apart in the picture. */
+const apart = ({ spread }: PlayingCheck): boolean => spread !== null && spread > FRAMES_ALLOWED;
+
+/** At some moment while the picture was taken, the layers themselves reported that they were. */
+const saidSo = ({ reported }: PlayingCheck): boolean => reported.some((reports) => Math.max(...reports) - Math.min(...reports) > FRAMES_ALLOWED);
+
+/** Every layer reported its frame truly, and that they were apart. */
+const trulyApart = (check: PlayingCheck): boolean => apart(check) && lyingIn(check).length === 0 && saidSo(check);
 
 /**
- * A run is measured by what its layers report, and the pictures of the replay are there to show that
- * such reports are true. So only a layer that shows another frame than it reports fails here.
+ * A run is measured by what its layers report, and the pictures of the replay are there to show that such
+ * reports are true. So a layer fails here that shows another frame than it reports, or none while others
+ * can be read, and so do layers that are apart without a word of it.
  */
 export function replayProblems(checks: PlayingCheck[]): string[] {
-  return LAYERS.flatMap((layer) => {
-    const count = checks.filter((check) => lyingIn(check).includes(layer)).length;
-    return count > 0 ? [`${LAYER_WORDS[layer]} showed another frame than it reported in ${count} of ${checks.length} pictures of the replay.`] : [];
-  });
+  const counted = (wrong: (check: PlayingCheck) => boolean, problem: (share: string) => string) => {
+    const count = checks.filter(wrong).length;
+    return count > 0 ? [problem(`in ${count} of ${checks.length} pictures of the replay`)] : [];
+  };
+  return [
+    ...LAYERS.flatMap((layer) => [
+      ...counted((check) => lyingIn(check).includes(layer), (share) => `${LAYER_WORDS[layer]} showed another frame than it reported ${share}.`),
+      ...counted((check) => check.markers[layer] === null && !nothingRead(check), (share) => `${LAYER_WORDS[layer]} could not be read ${share}, while another layer could.`),
+    ]),
+    ...counted((check) => apart(check) && lyingIn(check).length === 0 && !saidSo(check), (share) => `layers were more than one frame apart ${share}, and none of them reported it.`),
+  ];
 }
 
-type Off = Pick<Measured, "samples" | "samplesOverOneFrame">;
-
-/** Layers that are off most of the time are not off because of the pictures. */
-const mostlyOff = ({ samples, samplesOverOneFrame }: Off): boolean => samplesOverOneFrame > samples / 2;
-
-/** Pictures that cannot show whether the layers report truly at the usual pace: unreadable, or slowed by the picture-taking. */
-export const picturesOfNoUse = (measured: Off, checks: PlayingCheck[]): number =>
-  checks.filter((check) => check.spread === null || (trulyApart(check) && !mostlyOff(measured))).length;
+/**
+ * How many pictures cannot show whether the layers report truly at the usual pace: without any number,
+ * or slowed by the picture-taking. Nothing for a run whose measured minute, `minute`, has failed
+ * already: that needs no pictures, and must not turn into a run that does not count.
+ */
+export function uselessPictures(run: RunKind, minute: Pick<RunResult, "samplesOverOneFrame" | "problems">, checks: PlayingCheck[]): TakenPictures[] {
+  if (minute.samplesOverOneFrame > 0 || minute.problems.length > 0) return [];
+  return [{ run, taken: checks.length, unusable: checks.filter((check) => nothingRead(check) || trulyApart(check)).length }];
+}
 
 /** What a measured run's numbers show to be broken, apart from layers that were off. */
 export function problemsIn({ framesShown, framesExpected }: Pick<Measured, "framesShown" | "framesExpected">): string[] {
@@ -253,7 +271,7 @@ function describeMeasured(run: RunResult): string[] {
   return lines;
 }
 
-function describeReplay({ playingChecks, ...measured }: RunResult): string[] {
+function describeReplay({ playingChecks, samplesOverOneFrame }: RunResult): string[] {
   const taken = playingChecks.length;
   if (taken === 0) return [];
   const lines = [];
@@ -261,14 +279,14 @@ function describeReplay({ playingChecks, ...measured }: RunResult): string[] {
   if (replayProblems(playingChecks).length === 0) {
     lines.push(`${taken} pictures from a separate ${REPLAY_SECONDS}-second replay show the frames that the layers reported.`);
   }
-  const apart = playingChecks.filter(trulyApart);
-  if (apart.length > 0) {
-    const widest = Math.max(...apart.map(({ spread }) => spread ?? 0));
-    const why = mostlyOff(measured) ? "as in the measured minute" : "because taking pictures slowed the replay. This does not count against the run";
-    lines.push(`in ${apart.length} of the ${taken} pictures layers were up to ${frames(widest)} apart, and said so, ${why}.`);
+  const listed = playingChecks.filter(trulyApart);
+  if (listed.length > 0) {
+    const widest = Math.max(...listed.map(({ spread }) => spread ?? 0));
+    const why = samplesOverOneFrame > 0 ? "as in the measured minute" : "because taking pictures slowed the replay. This does not count against the run";
+    lines.push(`in ${listed.length} of the ${taken} pictures layers were up to ${frames(widest)} apart, and said so, ${why}.`);
   }
-  const unread = playingChecks.filter((check) => check.spread === null).length;
-  if (unread > 0) lines.push(`a frame number could not be read in ${unread} of the ${taken} pictures from the replay.`);
+  const unread = playingChecks.filter(nothingRead).length;
+  if (unread > 0) lines.push(`no frame number could be read in ${unread} of the ${taken} pictures from the replay.`);
   return lines;
 }
 
