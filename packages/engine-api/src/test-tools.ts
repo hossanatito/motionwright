@@ -90,16 +90,20 @@ function isFile(path: string): boolean {
 }
 
 /**
- * Starts Chrome with no way out to the network. `127.0.0.1` still works. Aborting `signal` ends it,
- * also while it is still starting.
+ * Starts Chrome with no way out to the network. `127.0.0.1` still works. Aborting `signal` ends it
+ * and all its programs at once, also while it is still starting. `profile` is a folder for its
+ * files, which the caller deletes; without one, a temporary folder is made and deleted.
  */
 export function launchChrome(
   chromePath: string,
-  { signal, args = [] }: { signal?: AbortSignal; args?: string[] } = {},
+  { signal, profile, args = [] }: { signal?: AbortSignal; profile?: string; args?: string[] } = {},
 ): Promise<Browser> {
   return puppeteer.launch({
     executablePath: chromePath,
     signal,
+    userDataDir: profile,
+    // Nothing uses the first page, and a Chrome that ends during this wait is not noticed.
+    waitForInitialPage: false,
     // The page's own policy is not enough: a preconnect link, WebRTC and a refused navigation all
     // still reach the network.
     args: [

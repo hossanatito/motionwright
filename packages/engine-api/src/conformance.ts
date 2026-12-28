@@ -27,7 +27,9 @@ const FRAME_RATE = { num: 30, den: 1 };
 const ODD_FRAME_RATE = { num: 30000, den: 1001 };
 const SMALL: Size = { width: 640, height: 360 };
 /** Long enough that a render of the whole graphic is still going when it is cancelled. */
-const LENGTH = 150;
+const LENGTH = 90;
+/** The seconds an engine has to answer a cancel, with its clean-up done. */
+const CANCEL_LIMIT = 5;
 /** For one test or hook on a slow machine. The whole suite takes well under a minute on most. */
 const TIMEOUT = 60_000;
 
@@ -56,6 +58,8 @@ export function defineEngineTests(
     let template: string | undefined;
     let browser: Browser;
     let root: string;
+    /** What the engine has logged, to go with a failure. */
+    const logged: string[] = [];
     /** A project folder holding one graphic, which no test changes. */
     let projectFolder: string;
     let folder: string;
@@ -65,7 +69,11 @@ export function defineEngineTests(
       engine = given.engine;
       template = given.template;
       root = await mkdtemp(join(tmpdir(), "mw-engine-"));
-      ctx = { ...given.ctx, workDir: await newFolder("work") };
+      const log = (message: string) => {
+        logged.push(message);
+        given.ctx.log(message);
+      };
+      ctx = { ...given.ctx, workDir: await newFolder("work"), log };
       browser = await launchChrome(ctx.chromePath);
       projectFolder = await newFolder("project");
       folder = join(projectFolder, "graphics", "title");
@@ -125,6 +133,34 @@ export function defineEngineTests(
       } finally {
         await page.close();
       }
+    }
+
+    /** Cancels some work, and expects it to end as it should, in time, with nothing in `outputs`. */
+    async function expectCancelled(
+      cancel: AbortController,
+      work: Promise<unknown>,
+      outputs: string,
+    ): Promise<void> {
+      // Gives an engine that carries on a chance to end before the next test looks for its programs.
+      onTestFinished(async () => {
+        await Promise.race([Promise.allSettled([work]), wait(20_000)]);
+      }, TIMEOUT);
+      logged.length = 0;
+      const asked = performance.now();
+      cancel.abort();
+      // Well past the limit, so that a failure can say how long it really took.
+      const outcome = await Promise.race([
+        work.then(
+          () => "it carried on to the end",
+          (error) => error,
+        ),
+        wait(30_000).then(() => "it had not stopped after 30 seconds"),
+      ]);
+      const seconds = (performance.now() - asked) / 1000;
+      const story = `after ${seconds.toFixed(1)} seconds; the engine logged: ${logged.join("; ")}`;
+      expect(outcome, story).toMatchObject({ name: "RenderCancelled" });
+      expect(seconds, `seconds to stop, ${story}`).toBeLessThan(CANCEL_LIMIT);
+      expect(await readdir(outputs), "files left behind").toEqual([]);
     }
 
     async function settingId(type: Setting["type"]): Promise<string> {
@@ -269,37 +305,24 @@ export function defineEngineTests(
       const outputs = await newFolder(`cancelled-${as.format}`);
       const cancel = new AbortController();
       const firstFrame = Promise.withResolvers<void>();
-      const outcome = engine
-        .render(
-          ctx,
-          {
-            ...target(),
-            from: 0,
-            to: LENGTH,
-            format: as.format,
-            output: join(outputs, `graphic${as.extension}`),
+      const render = engine.render(
+        ctx,
+        {
+          ...target(),
+          from: 0,
+          to: LENGTH,
+          format: as.format,
+          output: join(outputs, `graphic${as.extension}`),
+        },
+        {
+          signal: cancel.signal,
+          progress: (done) => {
+            if (done > 0) firstFrame.resolve();
           },
-          {
-            signal: cancel.signal,
-            progress: (done) => {
-              if (done > 0) firstFrame.resolve();
-            },
-          },
-        )
-        .then(
-          () => "it carried on to the end",
-          (error) => error,
-        );
-      // Gives an engine that carries on a chance to end before its files are taken from under it.
-      onTestFinished(async () => {
-        await Promise.race([outcome, wait(20_000)]);
-      }, TIMEOUT);
-
-      await Promise.race([firstFrame.promise, outcome]);
-      cancel.abort();
-      const late = wait(5000).then(() => "it was still rendering 5 seconds later");
-      expect(await Promise.race([outcome, late])).toMatchObject({ name: "RenderCancelled" });
-      expect(await readdir(outputs), "files left behind").toEqual([]);
+        },
+      );
+      await Promise.race([firstFrame.promise, render]);
+      await expectCancelled(cancel, render, outputs);
     });
 
     test("stops a render that is cancelled on its last frame", async () => {
@@ -325,29 +348,27 @@ export function defineEngineTests(
       await still(10);
       const usual = Date.now() - began;
 
-      for (const share of [0, 0.5, 0.9]) {
+      for (const share of [0, 0.25, 0.5, 0.75, 0.9]) {
         const output = join(outputs, "graphic.png");
         const cancel = new AbortController();
         let ended = false;
-        const outcome = engine
-          .still(ctx, { ...target(), frame: 10, output }, { signal: cancel.signal })
-          .then(
-            () => "it carried on to the end",
-            (error) => error,
-          )
-          .finally(() => {
-            ended = true;
-          });
+        const picture = engine.still(
+          ctx,
+          { ...target(), frame: 10, output },
+          { signal: cancel.signal },
+        );
+        const end = () => {
+          ended = true;
+        };
+        picture.then(end, end);
         await wait(usual * share);
         // A still that was quicker than the first one was not cancelled, and may leave its file.
         if (ended && share > 0) {
+          await picture;
           await rm(output, { force: true });
           continue;
         }
-        cancel.abort();
-        const late = wait(5000).then(() => "it was still working 5 seconds later");
-        expect(await Promise.race([outcome, late])).toMatchObject({ name: "RenderCancelled" });
-        expect(await readdir(outputs), "files left behind").toEqual([]);
+        await expectCancelled(cancel, picture, outputs);
       }
     });
 

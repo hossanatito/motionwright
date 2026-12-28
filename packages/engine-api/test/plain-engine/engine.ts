@@ -1,6 +1,7 @@
 // The smallest engine that passes the engine tests. A graphic is one HTML file that defines
 // `window.graphic` (its length and settings) and `window.showFrame(n)`.
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
+import { once } from "node:events";
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -39,11 +40,10 @@ export const plainEngine: Engine = {
   },
 
   async describe(ctx, { folder }) {
-    return withPage(
-      ctx,
-      sourceFile(folder),
-      { size: { width: 640, height: 360 } },
-      async (page) => {
+    const profile = await mkdtemp(join(ctx.workDir, "chrome-"));
+    const options = { size: { width: 640, height: 360 }, profile };
+    try {
+      return await withPage(ctx, sourceFile(folder), options, async (page) => {
         const graphic = await page.evaluate(() => {
           const { graphic, showFrame } = globalThis as unknown as Partial<GraphicPage>;
           return showFrame && graphic;
@@ -55,8 +55,10 @@ export const plainEngine: Engine = {
           settings: [],
           problems: [{ severity: "error", message, file: "src/index.html" }],
         };
-      },
-    );
+      });
+    } finally {
+      await remove(ctx, profile);
+    }
   },
 
   async preparePreview(ctx, target) {
@@ -180,13 +182,23 @@ function startFfmpeg(ctx: EngineContext, args: string[]) {
   };
 }
 
-/** Deletes a file or folder. One that stays busy is left, so as not to hide how the work ended. */
+/**
+ * Deletes a file or folder. Windows can hold on to a file for a moment after the program using it
+ * has ended. One that stays busy is left, so as not to hide how the work ended or hold it up.
+ */
 async function remove(ctx: EngineContext, path: string): Promise<void> {
-  try {
-    // Windows can hold on to a file for a moment after the program using it has ended.
-    await rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-  } catch (error) {
-    ctx.log(`Could not delete ${path}: ${error}`);
+  const deadline = performance.now() + 1500;
+  for (;;) {
+    try {
+      await rm(path, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      if (performance.now() > deadline) {
+        ctx.log(`Could not delete ${path}: ${error}`);
+        return;
+      }
+      await wait(50);
+    }
   }
 }
 
@@ -218,19 +230,47 @@ async function buildPage(ctx: EngineContext, target: GraphicTarget): Promise<str
 async function withPage<T>(
   ctx: EngineContext,
   file: string,
-  { size, signal }: { size: Size; signal?: AbortSignal },
+  { size, profile, signal }: { size: Size; profile: string; signal?: AbortSignal },
   use: (page: Page) => Promise<T>,
 ): Promise<T> {
-  const browser = await launchChrome(ctx.chromePath, { signal });
-  try {
+  const stop = new AbortController();
+  const browser = await launchChrome(ctx.chromePath, {
+    signal: AbortSignal.any(signal ? [signal, stop.signal] : [stop.signal]),
+    profile,
+  });
+  const ended = programEnd(browser.process() as ChildProcess);
+  const work = async () => {
     const page = await browser.newPage();
     await page.setViewport(size);
     page.on("pageerror", (error) => ctx.log(`${basename(file)}: ${error}`));
     await page.goto(pathToFileURL(file).href);
-    return await use(page);
+    return use(page);
+  };
+  const gone = async () => {
+    await ended;
+    throw new Error("Chrome ended before the work was done");
+  };
+  try {
+    // Puppeteer does not always notice that Chrome has ended: opening a page then takes it 30
+    // seconds to give up.
+    return await Promise.race([work(), gone()]);
   } finally {
-    await browser.close();
+    // Chrome is ended and not asked to close, since on Windows it can agree to and then stay.
+    // Nothing is lost, as its profile is thrown away.
+    const asked = performance.now();
+    stop.abort();
+    const inTime = await Promise.race([ended.then(() => true), wait(2000).then(() => false)]);
+    const took = Math.round(performance.now() - asked);
+    ctx.log(`Chrome ${inTime ? "ended" : "had not ended"} ${took} ms after being stopped`);
   }
+}
+
+function wait(milliseconds: number): Promise<void> {
+  return new Promise((done) => setTimeout(done, milliseconds));
+}
+
+async function programEnd(program: ChildProcess): Promise<void> {
+  if (program.exitCode === null && program.signalCode === null) await once(program, "exit");
 }
 
 async function drawFrames(
@@ -244,7 +284,8 @@ async function drawFrames(
   throwIfCancelled(signal);
   const root = await buildPage(ctx, target);
   try {
-    await withPage(ctx, join(root, "index.html"), { size: target.size, signal }, async (page) => {
+    const options = { size: target.size, profile: join(root, "chrome"), signal };
+    await withPage(ctx, join(root, "index.html"), options, async (page) => {
       await page.evaluate(() => (globalThis as unknown as GraphicPage).loaded);
       for (let frame = from; frame < to; frame++) {
         throwIfCancelled(signal);
