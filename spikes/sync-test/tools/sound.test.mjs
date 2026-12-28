@@ -36,6 +36,14 @@ test("a missing click and an extra click are found", () => {
 
 test("sound more than one frame shorter or longer than the picture is found", () => {
   assert.deepEqual(soundProblems("sound", good.subarray(0, good.length - 1500), FRAMES), []);
-  assert.match(soundProblems("sound", good.subarray(0, good.length - 1700), FRAMES).join(), /longer or shorter/);
-  assert.match(soundProblems("sound", good, FRAMES - 2).join(), /longer or shorter/);
+  assert.match(soundProblems("sound", good.subarray(0, good.length - 1700), FRAMES).join(), /ends 35 ms before the picture/);
+  assert.match(soundProblems("sound", good, FRAMES - 2).join(), /ends 67 ms after the picture/);
+});
+
+test("sound that starts late in its file is reported by its true amount", () => {
+  assert.deepEqual(soundProblems("sound", good, FRAMES, 0.004), []);
+  const problems = soundProblems("sound", good, FRAMES, 0.02);
+  assert.equal(problems.length, 3);
+  assert.match(problems[0], /second 0.*20\.0 ms/);
+  assert.match(soundProblems("sound", good, FRAMES, 0.05).join(), /ends 50 ms after the picture/);
 });

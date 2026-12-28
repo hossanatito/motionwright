@@ -14,7 +14,7 @@ Needs Node 22.24, FFmpeg and Chrome. It uses the ones on the system, or those na
 npm ci
 npm test
 node tools/build-material.mjs --seconds 60 --out app/public/material
-node tools/check-material.mjs app/public/material
+node tools/check-material.mjs app/public/material --seconds 60
 ```
 
 Set `PUPPETEER_SKIP_DOWNLOAD=1` before `npm ci` to stop a package fetching a second Chrome. Use `--seconds 4` while working on it. The large ProRes masters stay in `.work/`; nothing generated is committed.

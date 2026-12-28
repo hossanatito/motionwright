@@ -132,13 +132,14 @@
         find("#marker").style.top = `${MARKERS.hyperframes.y}px`;
 
         // GSAP sets this like any animated property, so the number drawn is the
-        // time the timeline was moved to, not the time it was asked for.
+        // time the timeline was moved to, not the time it was asked for. A time past
+        // the end shows as one more than the last frame, so it cannot go unnoticed.
         const counter = {
           get frame() {
             return 0;
           },
           set frame(value) {
-            const frame = Math.min(Math.round(value), seconds * FPS - 1);
+            const frame = Math.round(value);
             drawMarker(find("#marker"), frame);
             find("#digits").textContent = String(frame).padStart(4, "0");
           },

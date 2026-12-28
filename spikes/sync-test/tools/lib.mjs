@@ -1,7 +1,7 @@
 // Small helpers shared by the tools: finding programs, running them, reading options.
 
 import { spawn } from "node:child_process";
-import { accessSync, constants, existsSync } from "node:fs";
+import { accessSync, constants, existsSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -116,7 +116,7 @@ export async function ffprobe(args) {
 /** Marks H.264 or VP9 as ordinary HD colour, so every player shows the same colours. */
 export const BT709_TAGS = ["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"];
 
-/** True when the file was started with `node file.mjs`, not imported. */
+/** True when the file was started with `node file.mjs`, not imported. Real paths, as either may go through a link. */
 export function isMain(moduleUrl) {
-  return process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(moduleUrl);
+  return process.argv[1] !== undefined && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(moduleUrl));
 }

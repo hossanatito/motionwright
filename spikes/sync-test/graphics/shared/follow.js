@@ -2,6 +2,22 @@
 // page never plays by itself; it only answers its host.
 
 /**
+ * Resolves once the page's changes are on their way to the screen. An animation
+ * frame runs before the browser lays out and paints, so it alone is too early; a
+ * task sent from inside it runs after that refresh is done.
+ */
+function afterPaint() {
+  return new Promise((resolve) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => {
+      port1.close();
+      resolve();
+    };
+    requestAnimationFrame(() => port2.postMessage(null));
+  });
+}
+
+/**
  * @param {{ length: number, showFrame: (frame: number) => void | Promise<void> }} options
  */
 export function follow({ length, showFrame }) {
@@ -18,7 +34,7 @@ export function follow({ length, showFrame }) {
       wanted = null;
       try {
         await showFrame(frame);
-        await new Promise((resolve) => requestAnimationFrame(resolve));
+        await afterPaint();
         say({ type: "shown", frame });
       } catch (error) {
         say({ type: "problem", message: String(error?.message ?? error) });
