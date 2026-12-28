@@ -232,11 +232,13 @@ test.each(["stop", "everything"] as const)(
   async (ignores) => {
     chrome.ignores = ignores;
     ffmpeg.stuck = true;
+    const logged: string[] = [];
+    const logging = { ...ctx, log: (line: string) => void logged.push(line) };
     for (const work of [
-      (signal: AbortSignal) => plainEngine.render(ctx, request, { signal, progress() {} }),
+      (signal: AbortSignal) => plainEngine.render(logging, request, { signal, progress() {} }),
       (signal: AbortSignal) =>
         plainEngine.still(
-          ctx,
+          logging,
           { ...request, frame: 0, output: join(root, "stuck.png") },
           { signal },
         ),
@@ -254,6 +256,9 @@ test.each(["stop", "everything"] as const)(
         cancel.abort();
         const late = new Promise((done) => setTimeout(done, 4000, "it was still waiting"));
         expect(await Promise.race([outcome, late])).toMatchObject({ name: "RenderCancelled" });
+        // What is left behind has to be findable in the log.
+        const reason = ignores === "stop" ? "Programs had not ended" : "The work had not stopped";
+        expect(logged.splice(0).join("\n")).toContain(reason);
       } finally {
         busy.on = false;
         await (chrome.last as Browser | undefined)?.close();

@@ -204,10 +204,15 @@ async function runJob<T>(
   };
   const timeLeft = (limit: number) => stoppedAt + limit - performance.now();
 
+  let workEnded = false;
   /** Ends the wait for work that carries on after it has been stopped. */
   const stuck = new Promise<never>((_, reject) => {
     stop.signal.addEventListener("abort", async () => {
       await wait(LIMITS.programs);
+      if (!workEnded) {
+        // Said here because a Chrome that is still starting is not among `programs` yet.
+        ctx.log("The work had not stopped in time, so a program or a file may be left behind");
+      }
       reject(new Error("The work did not stop when it was told to"));
     });
   });
@@ -226,7 +231,10 @@ async function runJob<T>(
   if (signal?.aborted) stopAll();
   try {
     const job = { folder, signal: stop.signal, programs };
-    const result = await Promise.race([work(job), stuck]).finally(clearUp);
+    const working = work(job).finally(() => {
+      workEnded = true;
+    });
+    const result = await Promise.race([working, stuck]).finally(clearUp);
     if (signal) throwIfCancelled(signal);
     return result;
   } catch (error) {
