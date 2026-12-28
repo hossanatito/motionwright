@@ -2,7 +2,7 @@
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "MotionWright",
   "mainBinaryName": "MotionWright",
-  "identifier": "org.motionwright.app",
+  "identifier": "org.motionwright.desktop",
   "build": {
     "beforeDevCommand": "pnpm prepare-runtime && pnpm dev",
     "devUrl": "http://localhost:1420",

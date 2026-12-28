@@ -3,6 +3,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmod, copyFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 // Node for Windows, and the licence text that has to come with it.
@@ -25,6 +26,7 @@ const helperPackage = path("../../../packages/helper/");
 
 // Tauri names the system it is building for. Run by hand, this prepares for the current one.
 const target = process.env.TAURI_ENV_PLATFORM ?? process.platform;
+const ATTEMPTS = 5;
 const forWindows = target === "windows" || target === "win32";
 
 await mkdir(runtime, { recursive: true });
@@ -39,14 +41,30 @@ async function download({ name, url, sha256: expected }) {
   if (existing && sha256(existing) === expected) return;
 
   console.log(`Downloading ${url}`);
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`${url} answered ${response.status}`);
-  const file = Buffer.from(await response.arrayBuffer());
+  const file = await fetchFile(url);
   const found = sha256(file);
   if (found !== expected) {
     throw new Error(`${url} is not the expected file: its SHA-256 is ${found}`);
   }
   await writeFile(destination, file);
+}
+
+/** Fetches a file, trying again when the server or the connection fails for a moment. */
+async function fetchFile(url) {
+  for (let attempt = 1; ; attempt++) {
+    let problem;
+    try {
+      const response = await fetch(url);
+      if (response.ok) return Buffer.from(await response.arrayBuffer());
+      problem = new Error(`${url} answered ${response.status}`);
+      if (response.status < 500 && response.status !== 429) attempt = ATTEMPTS;
+    } catch (error) {
+      problem = error;
+    }
+    if (attempt >= ATTEMPTS) throw problem;
+    console.log(`${problem.message}. Trying again.`);
+    await sleep(attempt * 3000);
+  }
 }
 
 async function copyRunningNode(destination) {
