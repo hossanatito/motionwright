@@ -1,0 +1,93 @@
+name: Windows app
+
+on:
+  push:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  installer:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      # With no toolchain named, rustup installs what rust-toolchain.toml asks for.
+      - name: Install Rust
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+
+      # The pnpm version comes from packageManager in package.json.
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Build the installer
+        run: pnpm --filter @motionwright/desktop tauri build --bundles nsis
+
+      - name: Install tauri-driver
+        run: cargo install tauri-driver --version 2.2.0 --locked
+
+      # The driver must have the same major version as WebView2, which the app's window uses.
+      # The runner's own driver is made for its Edge browser, which can be a version apart.
+      - name: Find an Edge driver for WebView2
+        run: |
+          $clients = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients'
+          $webview = (Get-ItemProperty "$clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}").pv
+          $driver = Join-Path $env:EDGEWEBDRIVER 'msedgedriver.exe'
+          $driverVersion = [regex]::Match((& $driver --version), '\d+(\.\d+)+').Value
+          Write-Host "WebView2 is $webview. The runner's Edge driver is $driverVersion."
+          if ($driverVersion.Split('.')[0] -ne $webview.Split('.')[0]) {
+            $folder = Join-Path $env:RUNNER_TEMP 'edgedriver'
+            $url = "https://msedgedriver.microsoft.com/$webview/edgedriver_win64.zip"
+            Write-Host "Downloading $url"
+            Invoke-WebRequest $url -OutFile "$folder.zip"
+            Expand-Archive "$folder.zip" $folder
+            $driver = Join-Path $folder 'msedgedriver.exe'
+          }
+          "EDGE_DRIVER=$driver" >> $env:GITHUB_ENV
+
+      - name: Check the built app
+        run: >
+          node apps/desktop/scripts/smoke.mjs target/release/MotionWright.exe
+          --native-driver $env:EDGE_DRIVER --screenshots smoke-screenshots/built
+
+      # The folder has a space and an accented letter, as a user's own folder can.
+      - name: Install the app
+        run: |
+          $folder = Join-Path $env:RUNNER_TEMP 'Zoë Smith\MotionWright'
+          $installer = (Get-Item target/release/bundle/nsis/*-setup.exe).FullName
+          # The installer needs /D last and without quotes.
+          $install = Start-Process $installer -ArgumentList '/S', "/D=$folder" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "The installer ended with $($install.ExitCode)." }
+          Get-ChildItem $folder -Recurse | Select-Object Length, FullName | Format-Table -AutoSize
+          "INSTALLED_APP=$folder\MotionWright.exe" >> $env:GITHUB_ENV
+
+      - name: Check the installed app
+        run: >
+          node apps/desktop/scripts/smoke.mjs $env:INSTALLED_APP
+          --native-driver $env:EDGE_DRIVER --screenshots smoke-screenshots/installed
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: MotionWright-Windows-installer
+          path: target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: Windows-app-screenshots
+          path: smoke-screenshots
+          if-no-files-found: ignore
