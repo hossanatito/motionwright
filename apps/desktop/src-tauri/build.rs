@@ -1,0 +1,11 @@
+fn main() {
+    // `prepare-runtime.mjs` fills this folder before the app is built or run. Compiling and
+    // testing need it only to exist.
+    std::fs::create_dir_all("resources/runtime").expect("could not create resources/runtime");
+
+    // Naming the commands here means the window may call only those that
+    // `capabilities/default.json` allows. Every new command goes in both places.
+    let commands = tauri_build::AppManifest::new().commands(&["app_status", "retry_helper"]);
+    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(commands))
+        .expect("could not prepare the Tauri build");
+}

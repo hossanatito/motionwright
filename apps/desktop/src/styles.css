@@ -1,0 +1,79 @@
+:root {
+  color-scheme: dark;
+  background: #17181a;
+  color: #e6e7e9;
+  font:
+    16px / 1.5 system-ui,
+    sans-serif;
+}
+
+body {
+  margin: 0;
+}
+
+main {
+  box-sizing: border-box;
+  min-height: 100vh;
+  padding: 48px;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 12px;
+  text-align: center;
+}
+
+h1 {
+  margin: 0;
+  font-size: 32px;
+  font-weight: 600;
+}
+
+p {
+  margin: 0;
+  color: #b4b7bc;
+}
+
+[role="alert"] {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  max-width: 60ch;
+}
+
+[role="alert"] > p:first-child {
+  color: #e6e7e9;
+}
+
+.reason {
+  font-size: 14px;
+  /* The reason can hold a long file path. */
+  overflow-wrap: anywhere;
+}
+
+button {
+  margin-top: 12px;
+  padding: 8px 20px;
+  border: 0;
+  border-radius: 6px;
+  background: #e6e7e9;
+  color: #17181a;
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+button:hover {
+  background: #fff;
+}
+
+button:focus-visible {
+  outline: 2px solid #8ab4f8;
+  outline-offset: 2px;
+}
+
+footer {
+  position: fixed;
+  inset: auto 0 24px;
+  color: #8b8f96;
+  font-size: 13px;
+}
