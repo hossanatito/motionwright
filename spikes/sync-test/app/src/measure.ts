@@ -11,8 +11,8 @@ export const FRAMES_ALLOWED = 1;
 const STRETCHES_LISTED = 40;
 /** At 60 refreshes a second this means that at least one was skipped. */
 const LATE_REFRESH_MS = 25;
-/** A layer that is not moving with the clock by now fails its run. */
-const LEAD_IN_LIMIT_MS = 1000;
+/** A layer that is not moving with the clock by now fails its run. A video three frames off needs all of it to catch up. */
+const LEAD_IN_LIMIT_MS = 2000;
 /** Of the screen, and of the window during each run. */
 const SLOWEST_REFRESH_HZ = 50;
 const SAMPLES_WANTED = 0.95;
@@ -31,7 +31,10 @@ export type OffStretch = PerLayer<number> & {
   ms: number;
   /** It began right after a refresh that came late. */
   afterLateRefresh: boolean;
-  /** It began with every layer off, and none away from the others: the clock had jumped. */
+  /**
+   * It began with every layer off and none away from the others, so the clock had jumped. Not after a
+   * late refresh: then everything is behind together simply because nothing was drawn.
+   */
   allTogether: boolean;
   clock: number;
   sinceLastRefreshMs: number;
@@ -73,6 +76,12 @@ const widestGap = (shown: PerLayer<number>): number => {
   return Math.max(...frames) - Math.min(...frames);
 };
 
+const furthestFromClock = ({ clock, shown }: Sample): number => Math.max(...LAYERS.map((layer) => Math.abs(clock - shown[layer])));
+
+/** What every moment of a run is held to. */
+const staysTogether = (sample: Sample): boolean =>
+  furthestFromClock(sample) <= FRAMES_ALLOWED && widestGap(sample.shown) <= FRAMES_ALLOWED;
+
 const rounded = (value: number, digits: number) => Number(value.toFixed(digits));
 
 export class Measurement {
@@ -94,17 +103,16 @@ export class Measurement {
     this.#to = to;
   }
 
-  add({ at, clock, shown }: Sample): void {
+  add(sample: Sample): void {
+    const { at, clock, shown } = sample;
     const sinceLastRefreshMs = this.#firstAt === null ? 0 : at - this.#lastAt;
     this.#firstAt ??= at;
     this.#lastAt = at;
     this.#samples++;
 
-    let fromClock = 0;
     let closest = Infinity;
     for (const layer of LAYERS) {
       const gap = Math.abs(clock - shown[layer]);
-      fromClock = Math.max(fromClock, gap);
       closest = Math.min(closest, gap);
       this.#worst[layer] = Math.max(this.#worst[layer], gap);
       if (shown[layer] >= this.#from && shown[layer] < this.#to) this.#seen[layer].add(shown[layer]);
@@ -112,18 +120,19 @@ export class Measurement {
     const between = widestGap(shown);
     this.#worstBetween = Math.max(this.#worstBetween, between);
 
-    if (fromClock <= FRAMES_ALLOWED && between <= FRAMES_ALLOWED) {
+    if (staysTogether(sample)) {
       this.#endStretch(at);
       return;
     }
     this.#over++;
+    const afterLateRefresh = sinceLastRefreshMs > LATE_REFRESH_MS;
     this.#stretch ??= {
       startedAt: at,
       found: {
         second: rounded(clock / FRAME_RATE, 2),
         ms: 0,
-        afterLateRefresh: sinceLastRefreshMs > LATE_REFRESH_MS,
-        allTogether: closest > FRAMES_ALLOWED && between <= FRAMES_ALLOWED,
+        afterLateRefresh,
+        allTogether: !afterLateRefresh && closest > FRAMES_ALLOWED && between <= FRAMES_ALLOWED,
         clock,
         ...shown,
         sinceLastRefreshMs: Math.round(sinceLastRefreshMs),
@@ -175,11 +184,11 @@ export class LeadIn {
   #startedAt: number | null = null;
 
   /** Whether measuring begins with this refresh. */
-  isOver({ at, clock, shown }: Sample): boolean {
+  isOver(sample: Sample): boolean {
+    const { at, clock, shown } = sample;
     this.#startedAt ??= at;
-    const behind = LAYERS.filter((layer) => Math.abs(clock - shown[layer]) > FRAMES_ALLOWED);
-    if (behind.length > 0 && at - this.#startedAt < LEAD_IN_LIMIT_MS) return false;
-    this.late = behind;
+    if (!staysTogether(sample) && at - this.#startedAt < LEAD_IN_LIMIT_MS) return false;
+    this.late = LAYERS.filter((layer) => Math.abs(clock - shown[layer]) > FRAMES_ALLOWED);
     return true;
   }
 }
@@ -233,6 +242,8 @@ export interface Trouble {
   noSoundOutput: boolean;
   /** Why the sound did not start. */
   soundNeverStarted: string | null;
+  /** Why the app could not check the clicks, through no fault of the computer's sound. */
+  clickCheckFailed: string | null;
   refreshHz: number;
   /** How often the window was drawn in each run that was measured. */
   drawn: DrawnRun[];
@@ -253,6 +264,7 @@ export const NO_TROUBLE: Trouble = {
   lostSound: false,
   noSoundOutput: false,
   soundNeverStarted: null,
+  clickCheckFailed: null,
   refreshHz: 0,
   drawn: [],
   smallMarkers: false,
@@ -302,6 +314,11 @@ export function invalidReasons(trouble: Trouble): Reason[] {
       trouble.soundNeverStarted !== null,
       `The sound did not start, so the test ran on the system timer and cannot judge sound. ${trouble.soundNeverStarted}`,
       OWN_SPEAKERS,
+    ],
+    [
+      trouble.clickCheckFailed !== null,
+      `The app's own click check does not work here, so the test cannot judge sound. ${trouble.clickCheckFailed}`,
+      "This is a fault in the app and not in the computer's sound. Please send this result.",
     ],
     [trouble.lostSound, "The sound stopped or skipped during the test.", OWN_SPEAKERS],
     [refreshHz === 0 && trouble.brokeOff === null, "The screen's refresh rate could not be measured.", `${LEAVE_ALONE} The screen must stay on.`],

@@ -33,7 +33,7 @@ import {
   problemsIn,
   runPasses,
 } from "./report.ts";
-import { Sound, clicksInClip } from "./sound.ts";
+import { ClickCheckError, Sound, clicksInClip } from "./sound.ts";
 
 const PICTURE_EVERY_MS = 500;
 /** Videos start unevenly, and have settled into even playing by this frame. */
@@ -130,10 +130,10 @@ async function fillReport(host: Host, stage: HTMLElement, progress: Progress, st
     const clip = await load(host, "sound.wav");
     if (state.machine.soundOutput === false) {
       trouble.noSoundOutput = true;
-      trouble.soundNeverStarted = await clickCheckProblem(clip).catch(words);
+      trouble.clickCheckFailed = await clickCheckProblem(clip).catch(words);
     } else {
       sound = await Sound.open(clip).catch((error) => {
-        trouble.soundNeverStarted = words(error);
+        trouble[error instanceof ClickCheckError ? "clickCheckFailed" : "soundNeverStarted"] = words(error);
         return null;
       });
     }
@@ -168,7 +168,7 @@ async function load(host: Host, name: string): Promise<ArrayBuffer> {
 async function clickCheckProblem(clip: ArrayBuffer): Promise<string | null> {
   const { clicks, seconds } = await clicksInClip(clip);
   const { problems } = checkClicks(clicks, 0, seconds);
-  return problems.length > 0 ? `The click check does not work here: ${problems.join(" ")}` : null;
+  return problems.length > 0 ? problems.join(" ") : null;
 }
 
 /** Reads the manifest, and makes sure that a file missing from the app is not mistaken for a failed test. */
@@ -387,7 +387,7 @@ async function play(test: Test, layers: Layer[], frames: number, progress: (shar
   const soundDriftMs = sound ? Math.round(clock.driftMs * 10) / 10 : null;
   const problems = layers
     .filter(({ name }) => leadIn.late.includes(name))
-    .map(({ title }) => `${title} was not moving with the clock a second after it started.`);
+    .map(({ title }) => `${title} was not moving with the clock two seconds after it started.`);
   let soundClicks: SoundClicks | null = null;
   if (sound) {
     const { problems: wrong, ...clicks } = checkClicks(sound.clicks.map((at) => clock.clipSecondAt(at)), from, frames / FRAME_RATE);

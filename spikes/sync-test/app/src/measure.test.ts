@@ -83,6 +83,11 @@ describe("Measurement", () => {
     expect(offStretches).toMatchObject({ count: 1, allTogether: 1 });
   });
 
+  it("does not blame the clock after a late refresh, when nothing was drawn and so everything is behind", () => {
+    const { offStretches } = runAt60(600, (index) => (index === 200 ? together(98) : undefined), [200]);
+    expect(offStretches).toMatchObject({ count: 1, afterLateRefresh: 1, allTogether: 0 });
+  });
+
   it("still knows it when the layers then return to the clock one by one", () => {
     const { offStretches } = runAt60(600, (index) => (index >= 200 && index < 206 ? { ...together(90), ...(index > 201 ? { remotion: 101 } : {}) } : undefined));
     expect(offStretches).toMatchObject({ count: 1, allTogether: 1 });
@@ -142,8 +147,16 @@ describe("LeadIn", () => {
     expect(play(300)).toEqual({ clock: 15, late: [] });
   });
 
-  it("waits a second at most, and names the layer that did not get there", () => {
-    expect(play(5000)).toEqual({ clock: 36, late: ["hyperframes"] });
+  it("waits two seconds at most, and names the layer that did not get there", () => {
+    expect(play(1900)).toEqual({ clock: 63, late: [] });
+    expect(play(5000)).toEqual({ clock: 66, late: ["hyperframes"] });
+  });
+
+  it("waits for layers that are each close to the clock but not to each other, as measuring would count them as off", () => {
+    const leadIn = new LeadIn();
+    expect(leadIn.isOver({ at: 0, clock: 6, shown: { footage: 7, hyperframes: 5, remotion: 6 } })).toBe(false);
+    expect(leadIn.isOver({ at: 16, clock: 6, shown: { footage: 7, hyperframes: 6, remotion: 6 } })).toBe(true);
+    expect(leadIn.late).toEqual([]);
   });
 });
 
@@ -215,6 +228,7 @@ describe("invalidReasons", () => {
     ["the sound was lost", { lostSound: true }, /sound/i],
     ["there is nowhere to play sound", { noSoundOutput: true }, /no sound output/],
     ["the sound never started", { soundNeverStarted: "It is in use." }, /did not start.*It is in use/],
+    ["the click check does not work", { clickCheckFailed: "It did not load." }, /click check.*It did not load/],
     ["the screen is too slow", { refreshHz: 49.9 }, /49\.9/],
     ["the screen's rate is unknown", { refreshHz: 0 }, /refresh/],
     ["markers are too small", { smallMarkers: true }, /small/],
@@ -248,6 +262,7 @@ describe("invalidReasons", () => {
   it("gives advice with every reason", () => {
     for (const { advice } of reasonsWithAdvice({ ...drawn({ drawnHz: 20 }), hidden: true, lostSound: true, refreshHz: 30 })) expect(advice.length).toBeGreaterThan(10);
     expect(reasonsWithAdvice({ ...fine, lostSound: true })[0]!.advice).toMatch(/Bluetooth/);
+    expect(reasonsWithAdvice({ ...fine, clickCheckFailed: "It did not load." })[0]!.advice).not.toMatch(/speakers|Bluetooth/);
     expect(reasonsWithAdvice(drawn({ drawnHz: 20 }))[0]!.advice).toBe(ADVICE_FOR_BUSY_PC);
     expect(ADVICE_FOR_BUSY_PC).toMatch(/charger/);
   });

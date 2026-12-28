@@ -5,10 +5,18 @@ import { until } from "./layers.ts";
 
 const TAP_ADDRESS = new URL("./click-tap.js", import.meta.url).href;
 
+/** The part that finds the clicks could not be loaded. That says nothing about the computer's sound. */
+export class ClickCheckError extends Error {}
+
 /** Listens to what is sent to `context`'s output, beside it, and calls `onClick` with the second of each click. */
 async function makeTap(context: BaseAudioContext, onClick: (at: number) => void): Promise<AudioNode> {
-  await context.audioWorklet.addModule(TAP_ADDRESS);
-  const tap = new AudioWorkletNode(context, "click-tap");
+  let tap: AudioWorkletNode;
+  try {
+    await context.audioWorklet.addModule(TAP_ADDRESS);
+    tap = new AudioWorkletNode(context, "click-tap");
+  } catch (error) {
+    throw new ClickCheckError(error instanceof Error ? error.message : String(error));
+  }
   tap.port.onmessage = ({ data }) => onClick(data);
   // It gives out silence. Without a way to the output it would not be run at all.
   tap.connect(context.destination);

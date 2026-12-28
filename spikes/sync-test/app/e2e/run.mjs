@@ -7,7 +7,7 @@
 //   --pictures <folder> also keeps every picture taken of the window
 
 import assert from "node:assert/strict";
-import { cp, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -72,11 +72,11 @@ const windowPolicy = (graphicPort, filesPort) =>
  * Runs the test once and gives back its report.
  * `click` starts it with the button; otherwise it starts itself, as with `--auto`.
  */
-async function runOnce({ material = MATERIAL, soundOutput = true, click = false, pages = {}, files = {}, inPage, during } = {}) {
+async function runOnce({ material = MATERIAL, soundOutput = true, click = false, pages = {}, files = {}, app: appFiles = {}, inPage, during } = {}) {
   const open = { "access-control-allow-origin": "*" };
   const graphic = await serve(path.join(material, "preview"), { ...open, "content-security-policy": PREVIEW_POLICY }, pages);
   const filesServer = await serve(material, open, files);
-  const app = await serve(path.join(APP, "dist"), { "content-security-policy": windowPolicy(graphic.port, filesServer.port) });
+  const app = await serve(path.join(APP, "dist"), { "content-security-policy": windowPolicy(graphic.port, filesServer.port) }, appFiles);
   const browser = await chromium.launch({
     executablePath: chromePath(),
     // A real 125% scale, as many laptops have. Playwright's own pretended scale cuts off the graphics' frames.
@@ -197,7 +197,7 @@ function assertMeasured(run, frames, problem = undefined) {
   assert.equal(run.problems[0], problem);
   assert.ok(run.samples > frames / 2, `only ${run.samples} samples`);
   assert.equal(run.measuredFrom + run.framesExpected, frames);
-  assert.ok(run.framesExpected > frames - 60 && run.framesExpected <= frames, `framesExpected is ${run.framesExpected}`);
+  assert.ok(run.framesExpected > frames - 90 && run.framesExpected <= frames, `framesExpected is ${run.framesExpected}`);
   assert.ok(run.playingChecks.length >= 2, `only ${run.playingChecks.length} pictures while playing`);
   for (const { clock } of run.playingChecks) assert.ok(clock.asked >= run.measuredFrom - 30 && clock.answered >= clock.asked, JSON.stringify(clock));
   for (const { markers } of [...run.playingChecks, ...run.pictureChecks]) {
@@ -245,7 +245,7 @@ const checks = {
     console.log(JSON.stringify(summary(report), null, 2));
     assert.equal(report.verdict, "fail");
     for (const run of Object.values(report.runs)) {
-      assertMeasured(run, manifest.frames, "footage was not moving with the clock a second after it started.");
+      assertMeasured(run, manifest.frames, "footage was not moving with the clock two seconds after it started.");
       assert.equal(run.pass, false);
       assert.ok(run.worstGapFrames.footage >= 2);
       assert.ok(run.samplesOverOneFrame > run.samples / 2, "the delay was there on every refresh, but was not counted");
@@ -282,7 +282,7 @@ const checks = {
   },
 
   "a live page that does not get moving fails its run by name": async () => {
-    const { report } = await runOnce({ pages: await graphicWith("hyperframes", 1600) });
+    const { report } = await runOnce({ pages: await graphicWith("hyperframes", 2600) });
     console.log(JSON.stringify(summary(report), null, 2));
     const { live, swapped } = report.runs;
     assert.match(live.problems.join(), /HyperFrames was not moving with the clock/);
@@ -309,6 +309,15 @@ const checks = {
     }
   },
 
+  "a click check that cannot be loaded is not blamed on the speakers": async () => {
+    const tap = (await readdir(path.join(APP, "dist/assets"))).find((name) => name.startsWith("click-tap"));
+    const { report } = await runOnce({ app: { [`assets/${tap}`]: Buffer.from("not a script") } });
+    console.log(JSON.stringify(summary(report), null, 2));
+    assert.equal(report.verdict, "not-valid");
+    assert.deepEqual(report.invalidReasons.map(({ reason }) => /own click check does not work/.test(reason)), [true]);
+    assert.doesNotMatch(report.invalidReasons[0].advice, /speakers|Bluetooth/);
+  },
+
   "a disturbed run counts for nothing, and one broken graphic does not stop the rest": async () => {
     const broken = '<!doctype html><script>parent.postMessage({ mw: 1, type: "problem", message: "It broke." }, "*")</script>';
     const { report } = await runOnce({
@@ -328,7 +337,7 @@ const checks = {
     for (const words of [/no sound output/, /minimised/, /changed size/]) {
       assert.ok(report.invalidReasons.some(({ reason }) => words.test(reason)), `no reason matches ${words}`);
     }
-    assert.ok(!report.invalidReasons.some(({ reason }) => /did not start/.test(reason)), "the click check does not work without a sound output");
+    assert.ok(!report.invalidReasons.some(({ reason }) => /click check/.test(reason)), "the click check does not work without a sound output");
     assert.match(report.runs.live.problems.join(), /It broke/);
     assert.equal(report.runs.live.pass, false);
     assert.ok(report.runs.swapped.samples > 0);
