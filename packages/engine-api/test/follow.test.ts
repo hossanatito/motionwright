@@ -431,11 +431,14 @@ test("Chrome lets neither packets nor name lookups out for WebRTC", async () => 
   try {
     const open = await callFrom((args) => puppeteer.launch({ executablePath: chromePath, args }));
     expect(open.packets, "packets from a Chrome with no block").toBeGreaterThan(0);
-    expect(open.lookups, "lookups by a Chrome with no block").toEqual([
-      "name-in-stun.example",
-      "name-in-turn.example",
-      "name-in-turns.example",
-    ]);
+    // Some machines also try each name with their network's own ending added.
+    expect(open.lookups, "lookups by a Chrome with no block").toEqual(
+      expect.arrayContaining([
+        "name-in-stun.example",
+        "name-in-turn.example",
+        "name-in-turns.example",
+      ]),
+    );
     expect(await callFrom((args) => launchChrome(chromePath, { args }))).toEqual({
       packets: 0,
       lookups: [],
