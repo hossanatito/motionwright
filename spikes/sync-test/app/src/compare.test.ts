@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { markerSquares } from "../../graphics/shared/marker.js";
-import { type Picture, differentShare, readMarkers, shrink, tooSmallToRead } from "./compare.ts";
+import { type Picture, differentShare, placeInPicture, readMarkers, shrink, tooSmallToRead } from "./compare.ts";
 
 function picture(width: number, height: number, colour: (x: number, y: number) => number[]): Picture {
   const data = new Uint8ClampedArray(width * height * 4);
@@ -56,6 +56,23 @@ describe("differentShare", () => {
     const expected = picture(400, 200, (x, y) => pattern(x + 0.5, y + 0.5));
     expect(differentShare(shown, { x: 50, y: 20, width: 600, height: 300 }, expected)).toBeLessThan(0.02);
     expect(differentShare(shown, { x: 80, y: 20, width: 600, height: 300 }, expected)).toBeGreaterThan(0.04);
+  });
+});
+
+describe("placeInPicture", () => {
+  const stage = { x: 10, y: 20, width: 800, height: 450 };
+  const place = (width: number, height: number, scaling: number) =>
+    placeInPicture({ width, height }, { width: 1000, height: 600, scaling }, stage);
+
+  it("finds the stage in a picture with more pixels than the page counts", () => {
+    expect(place(1500, 900, 1.5)).toEqual({ x: 15, y: 30, width: 1200, height: 675 });
+  });
+
+  it("allows for rounding, which grows with Windows scaling", () => {
+    expect(() => place(1000, 602, 1)).not.toThrow();
+    expect(() => place(1000, 603, 1)).toThrow(/does not match/);
+    expect(() => place(2000, 1204, 2)).not.toThrow();
+    expect(() => place(2000, 1205, 2)).toThrow(/does not match/);
   });
 });
 

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import { FramesOnScreen, Measurement, NO_TROUBLE, invalidReasons, refreshRate, spreadOf } from "./measure.ts";
+import { ADVICE_FOR_BUSY_PC, FramesOnScreen, LeadIn, Measurement, NO_TROUBLE, invalidReasons as reasonsWithAdvice, refreshRate, spreadOf } from "./measure.ts";
+
+const invalidReasons = (trouble: Parameters<typeof reasonsWithAdvice>[0]) => reasonsWithAdvice(trouble).map(({ reason }) => reason);
 
 const together = (frame: number) => ({ footage: frame, hyperframes: frame, remotion: frame });
 
@@ -20,8 +22,15 @@ describe("Measurement", () => {
   it("counts a refresh once however many layers were off", () => {
     const run = new Measurement(0, 10);
     run.add({ at: 0, clock: 5, shown: { footage: 1, hyperframes: 1, remotion: 9 } });
-    run.add({ at: 16, clock: 5, shown: { footage: 4, hyperframes: 6, remotion: 5 } });
+    run.add({ at: 16, clock: 5, shown: { footage: 5, hyperframes: 6, remotion: 5 } });
     expect(run.result().samplesOverOneFrame).toBe(1);
+  });
+
+  it("counts layers more than a frame apart, even when each is within a frame of the clock", () => {
+    const run = new Measurement(0, 10);
+    run.add({ at: 0, clock: 5, shown: { footage: 4, hyperframes: 6, remotion: 5 } });
+    run.add({ at: 16, clock: 5, shown: { footage: 4, hyperframes: 5, remotion: 5 } });
+    expect(run.result()).toMatchObject({ samplesOverOneFrame: 1, worstBetweenLayers: 2, worstGapFrames: { footage: 1, hyperframes: 1, remotion: 0 } });
   });
 
   it("counts the frames shown by the layer that showed fewest", () => {
@@ -37,14 +46,104 @@ describe("Measurement", () => {
     expect(run.result().framesShown).toBe(1);
   });
 
-  it("keeps details of the moments that were off, with the wait since the refresh before", () => {
+  it("says at which frame it began", () => {
+    expect(new Measurement(9, 1800).result().measuredFrom).toBe(9);
+  });
+
+  /** A run at 60 refreshes a second in which `off` says how the layers were off at a refresh, if at all. */
+  function runAt60(refreshes: number, off: (index: number) => Partial<ReturnType<typeof together>> | undefined, late: number[] = []) {
+    const run = new Measurement(0, refreshes / 2);
+    let at = 0;
+    for (let index = 0; index < refreshes; index++) {
+      at += late.includes(index) ? 60 : 1000 / 60;
+      const clock = Math.floor(index / 2);
+      run.add({ at, clock, shown: { ...together(clock), ...off(index) } });
+    }
+    return run.result();
+  }
+
+  it("groups moments that were off into stretches", () => {
+    // Off at refresh 100 alone, and from 200 for six refreshes. The second follows a late refresh.
+    const { samplesOverOneFrame, offStretches } = runAt60(600, (index) => (index === 100 || (index >= 200 && index < 206) ? { footage: 40 } : undefined), [200]);
+    expect(samplesOverOneFrame).toBe(7);
+    expect(offStretches).toMatchObject({ count: 2, longestMs: 100, afterLateRefresh: 1, allTogether: 0 });
+    expect(offStretches.first).toEqual([
+      { second: 1.67, ms: 17, afterLateRefresh: false, allTogether: false, clock: 50, footage: 40, hyperframes: 50, remotion: 50, sinceLastRefreshMs: 17 },
+      { second: 3.33, ms: 100, afterLateRefresh: true, allTogether: false, clock: 100, footage: 40, hyperframes: 100, remotion: 100, sinceLastRefreshMs: 60 },
+    ]);
+  });
+
+  it("counts a stretch that lasts to the end of the run", () => {
+    const { offStretches } = runAt60(600, (index) => (index >= 594 ? { footage: 40 } : undefined));
+    expect(offStretches).toMatchObject({ count: 1, longestMs: 100 });
+  });
+
+  it("knows a stretch in which every layer was off by the same, which points at the clock", () => {
+    const { offStretches } = runAt60(600, (index) => (index >= 200 && index < 206 ? together(90) : undefined));
+    expect(offStretches).toMatchObject({ count: 1, allTogether: 1 });
+  });
+
+  it("still knows it when the layers then return to the clock one by one", () => {
+    const { offStretches } = runAt60(600, (index) => (index >= 200 && index < 206 ? { ...together(90), ...(index > 201 ? { remotion: 101 } : {}) } : undefined));
+    expect(offStretches).toMatchObject({ count: 1, allTogether: 1 });
+  });
+
+  it("does not blame the clock when one layer was close enough to it", () => {
+    // The layers are together, but the footage is within its one frame.
+    const { offStretches } = runAt60(600, (index) => (index === 200 ? { footage: 99, hyperframes: 98, remotion: 98 } : undefined));
+    expect(offStretches).toMatchObject({ count: 1, allTogether: 0 });
+  });
+
+  it("does not blame the clock when every layer was off in its own way", () => {
+    const { offStretches } = runAt60(600, (index) => (index === 200 ? { footage: 90, hyperframes: 95, remotion: 103 } : undefined));
+    expect(offStretches).toMatchObject({ count: 1, allTogether: 0 });
+  });
+
+  it("counts every stretch but lists only the first 40", () => {
+    const { offStretches } = runAt60(600, (index) => (index % 4 === 2 ? { remotion: 500 } : undefined));
+    expect(offStretches.count).toBe(150);
+    expect(offStretches.first).toHaveLength(40);
+  });
+
+  it("works out how often the window was drawn, and how many refreshes that should have made", () => {
+    expect(runAt60(600, () => undefined)).toMatchObject({ samples: 600, drawnHz: 60, samplesExpected: 600 });
+    const halved = new Measurement(0, 300);
+    for (let frame = 0; frame < 300; frame++) halved.add({ at: frame * (1000 / 30), clock: frame, shown: together(frame) });
+    expect(halved.result()).toMatchObject({ samples: 300, drawnHz: 30, samplesExpected: 300 });
+    // 60 a second, but nothing at all for most of the run.
     const run = new Measurement(0, 1800);
-    run.add({ at: 1000, clock: 30, shown: together(30) });
-    run.add({ at: 1200, clock: 36, shown: { ...together(36), remotion: 30 } });
-    expect(run.result().offMoments).toEqual([{ clock: 36, footage: 36, hyperframes: 36, remotion: 30, sinceLastRefreshMs: 200 }]);
-    for (let frame = 100; frame < 200; frame++) run.add({ at: frame * 33, clock: frame, shown: together(0) });
-    expect(run.result().offMoments).toHaveLength(40);
-    expect(run.result().samplesOverOneFrame).toBe(101);
+    for (let index = 0; index < 60; index++) run.add({ at: index * (1000 / 60), clock: 0, shown: together(0) });
+    expect(run.result()).toMatchObject({ samples: 60, drawnHz: 60, samplesExpected: 3600 });
+  });
+});
+
+describe("LeadIn", () => {
+  /**
+   * Plays a lead-in from frame 6 at 60 refreshes a second. The videos are moving already; a live page
+   * still shows frame 0, and first answers after `answersAfterMs`, from then on one frame late.
+   */
+  function play(answersAfterMs: number) {
+    const leadIn = new LeadIn();
+    for (let refresh = 0; refresh < 600; refresh++) {
+      const at = 5000 + refresh * (1000 / 60);
+      const clock = 6 + Math.floor(refresh / 2);
+      const shown = { footage: clock, hyperframes: at - 5000 < answersAfterMs ? 0 : clock - 1, remotion: clock };
+      if (leadIn.isOver({ at, clock, shown })) return { clock, late: leadIn.late };
+    }
+    throw new Error("The lead-in never ended.");
+  }
+
+  it("ends at once when every layer is moving with the clock", () => {
+    expect(play(0)).toEqual({ clock: 6, late: [] });
+  });
+
+  it("waits for a live page that answers its first moving frame late", () => {
+    expect(play(10)).toEqual({ clock: 6, late: [] });
+    expect(play(300)).toEqual({ clock: 15, late: [] });
+  });
+
+  it("waits a second at most, and names the layer that did not get there", () => {
+    expect(play(5000)).toEqual({ clock: 36, late: ["hyperframes"] });
   });
 });
 
@@ -115,7 +214,7 @@ describe("invalidReasons", () => {
     ["the window stopped being drawn", { stoppedDrawing: true }, /stopped/],
     ["the sound was lost", { lostSound: true }, /sound/i],
     ["there is nowhere to play sound", { noSoundOutput: true }, /no sound output/],
-    ["the sound never started", { soundNeverStarted: true }, /sound/i],
+    ["the sound never started", { soundNeverStarted: "It is in use." }, /did not start.*It is in use/],
     ["the screen is too slow", { refreshHz: 49.9 }, /49\.9/],
     ["the screen's rate is unknown", { refreshHz: 0 }, /refresh/],
     ["markers are too small", { smallMarkers: true }, /small/],
@@ -127,6 +226,30 @@ describe("invalidReasons", () => {
     const reasons = invalidReasons({ ...fine, ...trouble });
     expect(reasons).toHaveLength(1);
     expect(reasons[0]).toMatch(words);
+  });
+
+  const drawn = (changes: object) => ({ ...fine, drawn: [{ run: "live" as const, drawnHz: 60, samples: 3580, samplesExpected: 3580, ...changes }] });
+
+  it("wants the window drawn at least 50 times a second in each run", () => {
+    expect(invalidReasons(drawn({}))).toEqual([]);
+    expect(invalidReasons(drawn({ drawnHz: 50 }))).toEqual([]);
+    const [reason, ...others] = invalidReasons(drawn({ drawnHz: 49.9 }));
+    expect(others).toEqual([]);
+    expect(reason).toMatch(/live graphics.*49\.9 times a second.*too busy/);
+    expect(invalidReasons(drawn({ run: "swapped", drawnHz: 30 }))[0]).toMatch(/rendered graphics.*30 times/);
+  });
+
+  it("wants about as many refreshes as that rate makes, so a few good ones cannot pass", () => {
+    expect(invalidReasons(drawn({ samples: 3402 }))).toEqual([]);
+    expect(invalidReasons(drawn({ samples: 3400 }))).toHaveLength(1);
+    expect(invalidReasons(drawn({ samples: 60 }))[0]).toMatch(/live graphics.*60 of about 3580.*too busy/);
+  });
+
+  it("gives advice with every reason", () => {
+    for (const { advice } of reasonsWithAdvice({ ...drawn({ drawnHz: 20 }), hidden: true, lostSound: true, refreshHz: 30 })) expect(advice.length).toBeGreaterThan(10);
+    expect(reasonsWithAdvice({ ...fine, lostSound: true })[0]!.advice).toMatch(/Bluetooth/);
+    expect(reasonsWithAdvice(drawn({ drawnHz: 20 }))[0]!.advice).toBe(ADVICE_FOR_BUSY_PC);
+    expect(ADVICE_FOR_BUSY_PC).toMatch(/charger/);
   });
 
   it("does not blame the screen when the test broke off before looking at it", () => {

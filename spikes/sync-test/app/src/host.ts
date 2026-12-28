@@ -21,6 +21,8 @@ export interface Host {
 }
 
 declare global {
+  /** The commit the app was built from, or "local". Filled in by vite.config.ts. */
+  const __BUILD__: string;
   interface Window {
     syncTestHost?: Host;
     /** Set by the program when it was started with `--auto`. */

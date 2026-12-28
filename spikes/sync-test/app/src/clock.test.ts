@@ -75,6 +75,14 @@ describe("PlayClock", () => {
     expect(clock.lostSound).toBe(false);
   });
 
+  it("knows which second of the clip a moment of the output holds", () => {
+    const sound = fakeSound();
+    const clock = new PlayClock((now) => sound.read(now));
+    clock.startAt(1000, 0.2, 5.1);
+    expect(clock.clipSecondAt(5.1)).toBeCloseTo(0.2);
+    expect(clock.clipSecondAt(6.9)).toBeCloseTo(2);
+  });
+
   it("follows the sound, not the system timer, when the two run at different speeds", () => {
     const sound = fakeSound();
     const clock = new PlayClock((now) => sound.read(now));

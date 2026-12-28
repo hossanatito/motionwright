@@ -1,25 +1,40 @@
 // The whole test: prepare, play both versions while measuring, photograph the
 // window while playing and while paused, and put the report together.
 
+import { type SoundClicks, checkClicks } from "./clicks.ts";
 import { FRAME_RATE, PlayClock, audibleTime, frameAt, reportsTime } from "./clock.ts";
-import { type Picture, type Rect, decodePng, differentShare, readMarkers, tooSmallToRead } from "./compare.ts";
+import { type Picture, type Rect, decodePng, differentShare, placeInPicture, readMarkers, tooSmallToRead } from "./compare.ts";
 import type { Host } from "./host.ts";
 import { type Layer, LayerError, LivePage, VideoLayer, until } from "./layers.ts";
-import { LAYERS, Measurement, NO_TROUBLE, type Markers, type PerLayer, type Trouble, refreshRate, spreadOf, watchWindow } from "./measure.ts";
+import {
+  LAYERS,
+  LeadIn,
+  type Markers,
+  Measurement,
+  NO_TROUBLE,
+  type PerLayer,
+  RUN_WORDS,
+  type RunKind,
+  type Trouble,
+  refreshRate,
+  spreadOf,
+  watchWindow,
+} from "./measure.ts";
 import {
   type Machine,
   type PictureCheck,
   type PlayingCheck,
+  REPLAY_SECONDS,
   type Report,
-  type RunKind,
   type RunResult,
+  type Setting,
   emptyRun,
   makeReport,
+  problemsIn,
   runPasses,
 } from "./report.ts";
-import { Sound } from "./sound.ts";
+import { Sound, clicksInClip } from "./sound.ts";
 
-const PLAYING_PICTURES_SECONDS = 15;
 const PICTURE_EVERY_MS = 500;
 /** Videos start unevenly, and have settled into even playing by this frame. */
 const SETTLED_AT_FRAME = 6;
@@ -63,13 +78,13 @@ function nextRefresh(): Promise<number | null> {
 /** Never rejects, and always ends: whatever goes wrong or gets stuck ends up in the report. */
 export function runTest(host: Host, stage: HTMLElement, progress: Progress): Promise<Report> {
   const state: State = {
-    machine: { cpu: "", gpu: "unknown", memoryGb: 0, os: "", webview: "", soundOutput: null },
-    trouble: { ...NO_TROUBLE },
+    machine: { cpu: "", gpu: "unknown", memoryGb: 0, os: "", webview: "", soundOutput: null, soundMuted: null, onBattery: null },
+    setting: { build: __BUILD__, startedAt: new Date().toISOString(), window: windowSize(), shownAt: { width: 0, height: 0 } },
+    trouble: { ...NO_TROUBLE, drawn: [] },
     live: emptyRun(),
     swapped: emptyRun(),
-    shownAt: { width: 0, height: 0 },
   };
-  const report = () => makeReport(state.machine, state.trouble, state.live, state.swapped, state.shownAt);
+  const report = () => makeReport(state.machine, state.setting, state.trouble, state.live, state.swapped);
   return new Promise((resolve) => {
     const giveUp = setTimeout(() => {
       state.trouble.brokeOff ??= "It took far too long.";
@@ -85,11 +100,13 @@ export function runTest(host: Host, stage: HTMLElement, progress: Progress): Pro
 /** What the report is made of, filled in as the test goes along. */
 interface State {
   machine: Machine;
+  setting: Setting;
   trouble: Trouble;
   live: RunResult;
   swapped: RunResult;
-  shownAt: { width: number; height: number };
 }
+
+const windowSize = () => ({ width: window.innerWidth, height: window.innerHeight, scaling: window.devicePixelRatio });
 
 async function fillReport(host: Host, stage: HTMLElement, progress: Progress, state: State): Promise<void> {
   const { trouble } = state;
@@ -105,15 +122,20 @@ async function fillReport(host: Host, stage: HTMLElement, progress: Progress, st
     Object.assign(state.machine, await host.machineInfo());
     const manifest = await readManifest(host);
     await windowSettled();
+    state.setting.window = windowSize();
     fitStage(stage, manifest);
     stopWatching = watchWindow(trouble);
     trouble.refreshHz = await measureRefresh();
 
+    const clip = await load(host, "sound.wav");
     if (state.machine.soundOutput === false) {
       trouble.noSoundOutput = true;
+      trouble.soundNeverStarted = await clickCheckProblem(clip).catch(words);
     } else {
-      sound = await Sound.open(await load(host, "sound.wav")).catch(() => null);
-      trouble.soundNeverStarted = sound === null;
+      sound = await Sound.open(clip).catch((error) => {
+        trouble.soundNeverStarted = words(error);
+        return null;
+      });
     }
 
     stopPulse = keepFullRefresh();
@@ -121,7 +143,7 @@ async function fillReport(host: Host, stage: HTMLElement, progress: Progress, st
     const picture = await photograph(test);
     if (picture) {
       const place = stagePlace(stage, picture);
-      state.shownAt = { width: Math.round(place.width), height: Math.round(place.height) };
+      state.setting.shownAt = { width: Math.round(place.width), height: Math.round(place.height) };
       trouble.smallMarkers = tooSmallToRead(place, manifest.width);
     }
 
@@ -140,6 +162,13 @@ async function load(host: Host, name: string): Promise<ArrayBuffer> {
   const answer = await fetch(host.materialAddress + name).catch(() => null);
   if (!answer?.ok) throw new Error(`The file ${name} that belongs to the test is missing.`);
   return answer.arrayBuffer();
+}
+
+/** On a computer without a sound output, such as those that build the app, this is all of the click check that can run. */
+async function clickCheckProblem(clip: ArrayBuffer): Promise<string | null> {
+  const { clicks, seconds } = await clicksInClip(clip);
+  const { problems } = checkClicks(clicks, 0, seconds);
+  return problems.length > 0 ? `The click check does not work here: ${problems.join(" ")}` : null;
 }
 
 /** Reads the manifest, and makes sure that a file missing from the app is not mistaken for a failed test. */
@@ -183,15 +212,7 @@ function fitStage(stage: HTMLElement, { width, height }: Manifest): void {
   stage.style.cssText = `width:${width}px;height:${height}px;left:${left}px;top:${top}px;transform:scale(${finalScale})`;
 }
 
-/** Where the stage is in a picture of the window. The picture may count pixels differently from the page. */
-function stagePlace(stage: HTMLElement, picture: Picture): Rect {
-  const scale = picture.width / window.innerWidth;
-  if (Math.abs(picture.height - window.innerHeight * scale) > 2) {
-    throw new Error(`a picture of ${picture.width}×${picture.height} does not match a window of ${window.innerWidth}×${window.innerHeight}.`);
-  }
-  const { x, y, width, height } = stage.getBoundingClientRect();
-  return { x: x * scale, y: y * scale, width: width * scale, height: height * scale };
-}
+const stagePlace = (stage: HTMLElement, picture: Picture): Rect => placeInPicture(picture, windowSize(), stage.getBoundingClientRect());
 
 /** On a quiet page, so that a computer too busy to keep up is not taken for a slow screen. */
 async function measureRefresh(): Promise<number> {
@@ -257,7 +278,7 @@ function makeLayers(kind: RunKind, { host }: Test, onProblem: (problem: string) 
 
 async function playRun(test: Test, kind: RunKind, progress: Progress): Promise<RunResult> {
   const { stage, manifest, trouble } = test;
-  const name = kind === "live" ? "live graphics" : "rendered graphics";
+  const name = RUN_WORDS[kind];
   const result = emptyRun();
   const addProblem = (problem: string) => {
     if (!result.problems.includes(problem) && result.problems.length < 20) result.problems.push(problem);
@@ -274,12 +295,17 @@ async function playRun(test: Test, kind: RunKind, progress: Progress): Promise<R
     if (prepared.every((layer) => layer.status === "fulfilled")) {
       const share = (from: number, to: number) => (position: number) =>
         progress(from + (to - from) * position, `Playing ${name}`);
-      const { measured, lostSound } = await play(test, layers, manifest.frames, share(0.08, 0.72));
+      const { measured, problems, lostSound } = await play(test, layers, manifest.frames, share(0.08, 0.72));
       Object.assign(result, measured);
+      for (const problem of [...problems, ...problemsIn(measured)]) addProblem(problem);
+      if (measured.samples > 0) {
+        const { drawnHz, samples, samplesExpected } = measured;
+        trouble.drawn.push({ run: kind, drawnHz, samples, samplesExpected });
+      }
       // Sound is judged here only. Taking pictures, below, can itself make it skip.
       if (lostSound) trouble.lostSound = true;
 
-      const checked = Math.min(PLAYING_PICTURES_SECONDS * FRAME_RATE, manifest.frames);
+      const checked = Math.min(REPLAY_SECONDS * FRAME_RATE, manifest.frames);
       result.playingChecks = await photographWhilePlaying(test, layers, checked, share(0.72, 0.88));
       progress(0.88, `Checking ${name} against the exported video`);
       result.pictureChecks = await photographPaused(test, layers, addProblem);
@@ -294,13 +320,18 @@ async function playRun(test: Test, kind: RunKind, progress: Progress): Promise<R
 
 const isVideo = (layer: Layer): layer is VideoLayer => layer instanceof VideoLayer;
 
+/** Where the clock is, for whoever is not on it. Null until measuring begins. */
+interface Reached {
+  frame: number | null;
+}
+
 /**
  * Plays from the first frame up to `frames` with every layer following the clock,
  * and measures on every refresh. Pressing play takes a video a moment, so the
- * sound joins the footage where it then is: measuring starts with the sound, less
- * than half a second in.
+ * sound joins the footage where it then is. Measuring starts once the sound has,
+ * and every layer moves with it: usually less than half a second in.
  */
-async function play(test: Test, layers: Layer[], frames: number, progress: (share: number) => void) {
+async function play(test: Test, layers: Layer[], frames: number, progress: (share: number) => void, now: Reached = { frame: null }) {
   const { sound, manifest, trouble } = test;
   await Promise.all(layers.map((layer) => layer.show(0)));
   const videos = layers.filter(isVideo);
@@ -312,21 +343,22 @@ async function play(test: Test, layers: Layer[], frames: number, progress: (shar
   );
 
   const clock = new PlayClock(sound?.read ?? null);
-  const now = performance.now();
+  const startedAt = performance.now();
   const position = videos[0]!.position;
   let from = position;
   if (sound) {
     const reading = sound.read();
     const startAt = sound.nextStart();
-    from = position + startAt - audibleTime(reading, now, reportsTime(reading));
+    from = position + startAt - audibleTime(reading, startedAt, reportsTime(reading));
     sound.play(startAt, from);
-    clock.startAt(now, from, startAt);
+    clock.startAt(startedAt, from, startAt);
   } else {
-    clock.startAt(now, position, 0);
+    clock.startAt(startedAt, position, 0);
   }
 
   const firstFrame = Math.ceil(from * FRAME_RATE);
-  const measurement = new Measurement(firstFrame, frames);
+  const leadIn = new LeadIn();
+  let measurement: Measurement | null = null;
   const refreshSeconds = 1 / (trouble.refreshHz || 60);
   let nextProgress = 0;
   while (true) {
@@ -337,7 +369,10 @@ async function play(test: Test, layers: Layer[], frames: number, progress: (shar
     const frame = frameAt(reached, FRAME_RATE, manifest.frames);
     if (refreshed && frame >= firstFrame) {
       const [footage, hyperframes, remotion] = layers.map((layer) => layer.shown) as [number, number, number];
-      measurement.add({ at, clock: frame, shown: { footage, hyperframes, remotion } });
+      const sample = { at, clock: frame, shown: { footage, hyperframes, remotion } };
+      if (measurement === null && leadIn.isOver(sample)) measurement = new Measurement(frame, frames);
+      measurement?.add(sample);
+      if (measurement) now.frame = frame;
     }
     // What is asked for now reaches the screen at the next refresh at the earliest.
     const due = frameAt(reached + refreshSeconds, FRAME_RATE, manifest.frames);
@@ -350,22 +385,33 @@ async function play(test: Test, layers: Layer[], frames: number, progress: (shar
   sound?.stop();
   for (const video of videos) video.element.pause();
   const soundDriftMs = sound ? Math.round(clock.driftMs * 10) / 10 : null;
-  return { measured: { ...measurement.result(), soundDriftMs }, lostSound: clock.lostSound };
+  const problems = layers
+    .filter(({ name }) => leadIn.late.includes(name))
+    .map(({ title }) => `${title} was not moving with the clock a second after it started.`);
+  let soundClicks: SoundClicks | null = null;
+  if (sound) {
+    const { problems: wrong, ...clicks } = checkClicks(sound.clicks.map((at) => clock.clipSecondAt(at)), from, frames / FRAME_RATE);
+    soundClicks = clicks;
+    problems.push(...wrong);
+  }
+  const measured = (measurement ?? new Measurement(firstFrame, frames)).result();
+  return { measured: { ...measured, soundDriftMs, soundClicks }, problems, lostSound: clock.lostSound };
 }
 
 /** Plays again with a picture about twice a second. Kept apart from the measured run, which pictures could slow. */
 async function photographWhilePlaying(test: Test, layers: Layer[], frames: number, progress: (share: number) => void): Promise<PlayingCheck[]> {
   const { host, trouble } = test;
-  const pictures: ArrayBuffer[] = [];
+  const pictures: { bytes: ArrayBuffer; clock: PlayingCheck["clock"] }[] = [];
   let playing = true;
-  let reached = 0;
+  const now: Reached = { frame: null };
   const taking = (async () => {
     while (playing && trouble.noPictures === null) {
       const started = performance.now();
-      if (reached > 0) {
+      const asked = now.frame;
+      if (asked !== null) {
         try {
-          const picture = await host.capture();
-          if (playing) pictures.push(picture);
+          const bytes = await host.capture();
+          if (playing) pictures.push({ bytes, clock: { asked, answered: now.frame ?? asked } });
         } catch (error) {
           trouble.noPictures ??= words(error);
         }
@@ -374,10 +420,7 @@ async function photographWhilePlaying(test: Test, layers: Layer[], frames: numbe
     }
   })();
   try {
-    await play(test, layers, frames, (share) => {
-      reached = share;
-      progress(share);
-    });
+    await play(test, layers, frames, progress, now);
   } finally {
     playing = false;
     await taking;
@@ -385,10 +428,10 @@ async function photographWhilePlaying(test: Test, layers: Layer[], frames: numbe
 
   if (trouble.noPictures === null && pictures.length < frames / FRAME_RATE / 2) trouble.tooFewPictures = true;
   const checks: PlayingCheck[] = [];
-  for (const bytes of pictures) {
+  for (const { bytes, clock } of pictures) {
     const picture = await decodePng(bytes);
     const markers = markersIn(test, picture, stagePlace(test.stage, picture));
-    checks.push({ markers, spread: spreadOf(markers) });
+    checks.push({ markers, spread: spreadOf(markers), clock });
   }
   return checks;
 }

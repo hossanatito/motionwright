@@ -37,8 +37,16 @@ h1 {
 #verdict[data-verdict="not-valid"] {
   color: #f2c566;
 }
-#details {
+h2 {
+  margin: 28px 0 8px;
+  font-size: 20px;
+}
+ul {
+  margin: 0;
   padding-left: 20px;
+}
+.warning {
+  color: #f2c566;
 }
 #computer {
   color: #a9abb0;
@@ -73,6 +81,7 @@ button:focus-visible {
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
+  margin-top: 28px;
 }
 .test {
   display: flex;
