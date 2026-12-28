@@ -115,6 +115,8 @@ export async function ffprobe(args) {
 
 /** Marks H.264 or VP9 as ordinary HD colour, so every player shows the same colours. */
 export const BT709_TAGS = ["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"];
+/** The same marks on the pictures themselves. FFmpeg 8 takes them from there and ignores the settings above. */
+export const BT709_FILTER = "setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709";
 
 /** True when the file was started with `node file.mjs`, not imported. Real paths, as either may go through a link. */
 export function isMain(moduleUrl) {

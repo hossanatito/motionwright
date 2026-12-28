@@ -6,7 +6,7 @@ import path from "node:path";
 
 import { FPS, HEIGHT, MARKERS, WIDTH } from "../graphics/shared/layout.js";
 import { MARKER_BITS, MARKER_SQUARE } from "../graphics/shared/marker.js";
-import { BT709_TAGS, FONT_FOLDER, ffmpeg, isMain, readOptions } from "./lib.mjs";
+import { BT709_FILTER, BT709_TAGS, FONT_FOLDER, ffmpeg, isMain, readOptions } from "./lib.mjs";
 
 const FONT = "inter-latin-700-normal.woff";
 
@@ -30,7 +30,7 @@ export async function makeFootage({ seconds, out }) {
     `color=c=0x1c2430:s=150x150:r=${FPS},format=gbrp[box]`,
     `[field][bar]overlay=x='mod(n*12,${WIDTH})':y=0:format=gbrp[a]`,
     `[a][box]overlay=x='(W-w)/2+700*sin(n/40)':y='(H-h)/2+330*cos(n/27)':format=gbrp[b]`,
-    `[b]${marker.join(",")},drawtext=fontfile=${FONT}:text='%{eif\\:n\\:d\\:4}':x=${x}:y=${y - 104}:fontsize=96:fontcolor=white:borderw=4:bordercolor=black,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p[picture]`,
+    `[b]${marker.join(",")},drawtext=fontfile=${FONT}:text='%{eif\\:n\\:d\\:4}':x=${x}:y=${y - 104}:fontsize=96:fontcolor=white:borderw=4:bordercolor=black,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,${BT709_FILTER}[picture]`,
   ].join(";");
 
   const file = path.join(out, "footage.mp4");
