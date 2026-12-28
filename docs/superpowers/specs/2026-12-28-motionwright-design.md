@@ -33,6 +33,8 @@ The owner wants it built in phases whose parts can be built in parallel by sub-a
 - **Installers are unsigned until Phase 6.** Windows will show a SmartScreen warning on each test build until then.
 - **One developer, no deadline.** Every phase must leave `main` working.
 - **Licences.** The app is Apache 2.0. HyperFrames (Apache 2.0) ships inside it. Remotion is not open source, so it is downloaded only when the user turns it on. FFmpeg and Chrome are downloaded as separate programs on first launch, never linked into the app.
+- **Remotion goes ahead before its makers are asked.** The owner is the only user until release, and will confirm with Remotion before then that an open-source app may offer it as an add-on. No release that offers Remotion ships without that answer. If the answer is no, Phase 5's Remotion part is dropped; nothing in Phases 1 to 4 depends on it.
+- **The test machine** is the owner's Windows PC with a 10th-generation Intel Core i5, which is close to the PRD's "ordinary laptop".
 - **Pinned versions.** HyperFrames is locked to one tested version (0.10.80 at the time of writing) and upgraded on purpose.
 
 ## Approaches
@@ -241,7 +243,7 @@ Phases follow the PRD's stages. Inside a phase the listed parts are built in par
 | 3. Creating | 4 | Brand kit · three style takes · website link | The PRD's "done when" for each; an early preview is shared |
 | 4. Shorts and data | 5 | Every size · captions · data import | The PRD's "done when" for each |
 | 5. More tools | 6 | Remotion with Auto · Codex · OpenCode | Remotion passes the engine tests; each AI tool completes a build |
-| 6. Plugins and release | 7 | Template and graphics packs · transitions and effects · signed installer and updates | Three sample plugins install from a Git link; a signed installer updates itself |
+| 6. Plugins and release | 7 | Template and graphics packs · transitions and effects · signed installer and updates | Three sample plugins install from a Git link; a signed installer updates itself; Remotion's makers have answered |
 | 7. macOS beta | 8 | Volunteer testing and fixes | Volunteers export a video on their Macs |
 
 ### How every phase runs
@@ -265,6 +267,7 @@ Phases follow the PRD's stages. Inside a phase the listed parts are built in par
 - If only the live run fails to stay in sync, Tauri stays and the editor plays pre-rendered graphics only.
 - GitHub runs it automatically, but its Windows machines are slow and have no graphics card, so the result that counts is the one on the owner's PC.
 - If the swapped-in run fails, work stops and Electron is revisited, as the PRD says.
+- The result screen also records the processor, graphics chip, memory, screen refresh rate and Windows version, so a pass can be judged against an ordinary laptop.
 - Remotion is installed only inside this throwaway folder, for this test.
 
 **App skeleton.** The repository layout above, an empty Tauri window that starts the Node helper and shows that it answered, the Cargo and pnpm workspaces, formatting and lint rules, the Apache 2.0 licence, and GitHub workflows that test on Linux and Windows and attach a Windows installer.
@@ -283,4 +286,4 @@ Phases follow the PRD's stages. Inside a phase the listed parts are built in par
 
 ## Decisions made by the builder, not the owner
 
-The owner chose the phase split, GitHub builds, and pull requests into `main`. Everything else in this document is the builder's call and is open to correction: the sync test's two runs and what counts as a match, the Mac check being advisory until Phase 7, transitions as mattes and effects as overlays, Rust owning the project state, whole-frame time, settings as data, the preview page that follows the clock, sound leading the clock, JSON messages to the helper, and the repository layout.
+The owner chose the phase split, GitHub builds, pull requests into `main`, and going ahead with Remotion before asking its makers. Everything else in this document is the builder's call and is open to correction: the sync test's two runs and what counts as a match, the Mac check being advisory until Phase 7, transitions as mattes and effects as overlays, Rust owning the project state, whole-frame time, settings as data, the preview page that follows the clock, sound leading the clock, JSON messages to the helper, and the repository layout.
