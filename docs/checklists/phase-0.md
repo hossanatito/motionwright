@@ -1,6 +1,6 @@
 # Phase 0: checks on your PC
 
-Two small apps to try. About 15 minutes, most of it waiting.
+Two small apps to try. About 20 minutes, most of it waiting.
 
 - **MotionWright** is the empty app. It proves that an installer made by GitHub works on your PC.
 - **MotionWright Sync Test** is a throwaway. It finds out whether graphics, video and sound stay together in this kind of window. Your PC's answer decides how the editor's preview is built.
@@ -21,11 +21,11 @@ Each download is a zip file. Right-click it and choose **Extract All**. If a nam
 
 1. Double-click the file whose name ends in `-setup.exe`.
 2. Windows will probably show a blue box, **Windows protected your PC**. That is expected: the installer is not signed yet, which comes just before release. Press **More info**, then **Run anyway**. Do this only for files you downloaded from your own repository.
-3. Follow the steps. It should not ask for an administrator's password.
+3. Follow the steps and leave everything as it is. It should not ask for an administrator's password.
 
 ## 3. Check MotionWright
 
-- [ ] A window opens and says **Getting MotionWright ready…**, then **MotionWright is ready**. The first start can take 10 seconds or so.
+- [ ] A window opens and says **MotionWright is ready**. Before that it may say **Getting MotionWright ready…**, for 10 seconds or so the first time, or too briefly to see.
 - [ ] No black window with text appears, not even for a moment.
 - [ ] Close it and open it again from the Start menu. It says it is ready again.
 
@@ -45,10 +45,23 @@ While it plays, please notice:
 
 ## 5. Send the result
 
-Press **Copy result** and paste it in the chat. It holds the measurements and a description of your PC: processor, graphics chip, memory, screen refresh rate and Windows version. It holds no files or names. Add anything you noticed.
+1. Press **Copy result** and paste it in the chat. Do this before the next step, because a new run replaces it.
+2. Press **Run it again** and send that result too. Two or three results show whether a problem is steady or was only one hiccup.
 
-A result that is not a pass is still useful. It changes how the preview is built, and is much cheaper to learn now.
+At the top you will see one of these:
+
+| It says | It means |
+| --- | --- |
+| **Passed** | Everything stayed together. The plan stands as it is |
+| **Passed with rendered graphics only** | Also fine. The editor will play ready-made versions of the graphics |
+| **Did not pass** | Something fell behind. Send it anyway; one hiccup in a minute is enough to cause this |
+| **This run does not count** | Something disturbed the test, and the lines below say what. Fix that and run it again |
+
+The result holds the measurements and a description of your PC: processor, graphics chip, memory, screen refresh rate and Windows version. It holds no files or names. Add anything you noticed.
 
 ## 6. Remove them
 
-**Settings → Apps → Installed apps**, find each name, press the three dots, then **Uninstall**. You can keep MotionWright: a later build installs over it.
+- **Windows 11:** **Settings → Apps → Installed apps**, find each name, press the three dots, then **Uninstall**.
+- **Windows 10:** **Settings → Apps → Apps & features**, press each name, then **Uninstall**.
+
+You can keep MotionWright: a later build installs over it.
