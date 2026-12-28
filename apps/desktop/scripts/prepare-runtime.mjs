@@ -5,8 +5,19 @@ import { createHash } from "node:crypto";
 import { chmod, copyFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
-const NODE_URL = "https://nodejs.org/dist/v22.24.0/win-x64/node.exe";
-const NODE_SHA256 = "f691be7921d1e32d13307f3ed4ef16958d2ea36b69586c5a51043cbd220ca825";
+// Node for Windows, and the licence text that has to come with it.
+const WINDOWS_DOWNLOADS = [
+  {
+    name: "node.exe",
+    url: "https://nodejs.org/dist/v22.24.0/win-x64/node.exe",
+    sha256: "f691be7921d1e32d13307f3ed4ef16958d2ea36b69586c5a51043cbd220ca825",
+  },
+  {
+    name: "node-LICENSE.txt",
+    url: "https://raw.githubusercontent.com/nodejs/node/v22.24.0/LICENSE",
+    sha256: "c738ae413cf561f174e34f6961f8ca458aae2369a73640dda6234c629b98bcc4",
+  },
+];
 
 const path = (relative) => fileURLToPath(new URL(relative, import.meta.url));
 const runtime = path("../src-tauri/resources/runtime/");
@@ -19,22 +30,23 @@ const forWindows = target === "windows" || target === "win32";
 await mkdir(runtime, { recursive: true });
 execFileSync(process.execPath, ["build.mjs"], { cwd: helperPackage, stdio: "inherit" });
 await copyFile(`${helperPackage}dist/helper.mjs`, `${runtime}helper.mjs`);
-if (forWindows) await downloadNode(`${runtime}node.exe`);
+if (forWindows) await Promise.all(WINDOWS_DOWNLOADS.map(download));
 else await copyRunningNode(`${runtime}node`);
 
-async function downloadNode(destination) {
+async function download({ name, url, sha256: expected }) {
+  const destination = `${runtime}${name}`;
   const existing = await readFile(destination).catch(() => undefined);
-  if (existing && sha256(existing) === NODE_SHA256) return;
+  if (existing && sha256(existing) === expected) return;
 
-  console.log(`Downloading ${NODE_URL}`);
-  const response = await fetch(NODE_URL);
-  if (!response.ok) throw new Error(`${NODE_URL} answered ${response.status}`);
-  const node = Buffer.from(await response.arrayBuffer());
-  const found = sha256(node);
-  if (found !== NODE_SHA256) {
-    throw new Error(`The downloaded Node is not the expected file: its SHA-256 is ${found}`);
+  console.log(`Downloading ${url}`);
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`${url} answered ${response.status}`);
+  const file = Buffer.from(await response.arrayBuffer());
+  const found = sha256(file);
+  if (found !== expected) {
+    throw new Error(`${url} is not the expected file: its SHA-256 is ${found}`);
   }
-  await writeFile(destination, node);
+  await writeFile(destination, file);
 }
 
 async function copyRunningNode(destination) {
