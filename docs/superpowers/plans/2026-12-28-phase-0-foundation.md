@@ -44,7 +44,7 @@
 | D. Sync test | 6, 7, 8 | `spikes/sync-test`, `.github/workflows/sync-test.yml` |
 | Join | 9 | Merge, `docs/agreements/commands.md`, hands-on checklist |
 
-Track D shares no file with any other task, so it starts alongside Task 1. Tracks A, B and C start when Task 1 is merged. Each track has its own git worktree and branch, and no track edits another's folders. Lockfile conflicts at the join are settled by regenerating the lockfile, not by hand.
+Track D shares no file with any other task, so it starts alongside Task 1. Tracks A, B and C start when Task 1 is merged. Each track has its own git worktree and local branch, and no track edits another's folders. Only the controller pushes, and only to `update/keen-maxwell-re6jf3`. Lockfile conflicts at the join are settled by regenerating the lockfile, not by hand.
 
 ---
 
@@ -325,7 +325,7 @@ If something in HyperFrames or Remotion does not work as the spec says, record e
 - Create: `.github/workflows/sync-test.yml`
 
 - [ ] **Step 1: Write the workflow** on `windows-2025`, for pushes that change `spikes/sync-test/**` or this file, and by hand. It installs FFmpeg and uses the image's Chrome; makes 60 seconds of material on Windows, which proves rendering and export there; runs `check-material`; builds the installer (`MotionWright Sync Test`, identifier `org.motionwright.synctest`); runs the built program with `--auto` and a 10-minute limit; writes the report's main numbers to the job summary; uploads the installer as `MotionWright-Sync-Test-installer` and the report as `sync-test-report`. A bad verdict on this machine is shown, not failed, because GitHub's machines have no graphics card. A missing report fails.
-- [ ] **Step 2: Push the track's branch** and follow the run through `gh api repos/hossanatito/motionwright/actions/runs`. Fix and push until the job passes.
+- [ ] **Step 2: The controller merges the track** into `update/keen-maxwell-re6jf3`, pushes it, and follows the run through `gh api repos/hossanatito/motionwright/actions/runs`. Fixes go back to the track and are merged again until the job passes.
 - [ ] **Step 3: Download the report** and record its numbers.
 
 ---
