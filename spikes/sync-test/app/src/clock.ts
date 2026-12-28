@@ -104,6 +104,12 @@ export class PlayClock {
 }
 
 const NUDGE = 0.05;
+/**
+ * Chrome shows a video in a fixed rhythm of refreshes, so a correction moves what is seen by a whole
+ * frame at once. Within half a frame it could only make things worse, and at just over half it would
+ * soon be undone. Three quarters is also where a video starts to come a whole frame early at 60 Hz.
+ */
+const CORRECT_FROM_FRAMES = 0.75;
 
 /**
  * How fast a video should play next, given how many frames it is ahead of the
@@ -111,7 +117,7 @@ const NUDGE = 0.05;
  */
 export function nextRate(aheadFrames: number, rate: number): number | "seek" {
   if (Math.abs(aheadFrames) > 3) return "seek";
-  if (Math.abs(aheadFrames) >= 0.5) return aheadFrames > 0 ? 1 - NUDGE : 1 + NUDGE;
+  if (Math.abs(aheadFrames) >= CORRECT_FROM_FRAMES) return aheadFrames > 0 ? 1 - NUDGE : 1 + NUDGE;
   const stillCatchingUp = (rate > 1 && aheadFrames < -0.1) || (rate < 1 && aheadFrames > 0.1);
   return stillCatchingUp ? rate : 1;
 }

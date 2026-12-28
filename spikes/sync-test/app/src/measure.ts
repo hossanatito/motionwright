@@ -230,6 +230,13 @@ export function refreshRate(times: number[]): number {
 export type RunKind = "live" | "swapped";
 export type DrawnRun = Pick<Measured, "drawnHz" | "samples" | "samplesExpected"> & { run: RunKind };
 
+/** The pictures taken while a run was played again, and how many of them prove nothing. */
+export interface TakenPictures {
+  run: RunKind;
+  taken: number;
+  unusable: number;
+}
+
 export const RUN_WORDS: Record<RunKind, string> = { live: "live graphics", swapped: "rendered graphics" };
 
 /** Everything that can make a run worthless, whatever its numbers. */
@@ -247,10 +254,11 @@ export interface Trouble {
   refreshHz: number;
   /** How often the window was drawn in each run that was measured. */
   drawn: DrawnRun[];
+  pictures: TakenPictures[];
   smallMarkers: boolean;
   /** Why the window could not be photographed. */
   noPictures: string | null;
-  /** Pictures in which no layer at all could be read, so the picture itself is at fault. */
+  /** Paused pictures in which no layer at all could be read, so the picture itself is at fault. */
   unreadablePictures: number;
   tooFewPictures: boolean;
   brokeOff: string | null;
@@ -267,6 +275,7 @@ export const NO_TROUBLE: Trouble = {
   clickCheckFailed: null,
   refreshHz: 0,
   drawn: [],
+  pictures: [],
   smallMarkers: false,
   noPictures: null,
   unreadablePictures: 0,
@@ -295,6 +304,12 @@ function tooSeldomDrawn({ run, drawnHz, samples, samplesExpected }: DrawnRun): R
         : null;
   if (found === null) return [];
   return [{ reason: `With ${RUN_WORDS[run]}, ${found}. A computer that is too busy to draw can cause this.`, advice: ADVICE_FOR_BUSY_PC }];
+}
+
+function tooFewOfUse({ run, taken, unusable }: TakenPictures): Reason[] {
+  if (unusable <= taken / 2) return [];
+  const why = "taking them slowed the playing, or a frame number could not be read";
+  return [{ reason: `With ${RUN_WORDS[run]}, ${unusable} of the ${taken} pictures of the replay prove nothing: ${why}.`, advice: ADVICE_FOR_BUSY_PC }];
 }
 
 export function invalidReasons(trouble: Trouble): Reason[] {
@@ -332,7 +347,11 @@ export function invalidReasons(trouble: Trouble): Reason[] {
     [trouble.unreadablePictures > 0, `No frame number could be read in ${trouble.unreadablePictures} of the pictures of the window.`, SAME_AGAIN],
     [trouble.tooFewPictures, "Too few pictures of the window could be taken while it was playing.", ADVICE_FOR_BUSY_PC],
   ];
-  return [...checks.filter(([found]) => found).map(([, reason, advice]) => ({ reason, advice })), ...trouble.drawn.flatMap(tooSeldomDrawn)];
+  return [
+    ...checks.filter(([found]) => found).map(([, reason, advice]) => ({ reason, advice })),
+    ...trouble.drawn.flatMap(tooSeldomDrawn),
+    ...trouble.pictures.flatMap(tooFewOfUse),
+  ];
 }
 
 /** Notes in `trouble` whatever happens to the window from now on. Returns how to stop watching. */

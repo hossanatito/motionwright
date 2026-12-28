@@ -26,6 +26,7 @@ Things learned or put off while building the foundation. The Phase 1 plan must p
 - **Several videos at once:** Chrome halves the window's refresh rate when two or more videos of the same frame rate are showing. A 2-pixel video of another rate prevents it.
 - **A video's frame is announced before it can be seen.** Count it from its `expectedDisplayTime`.
 - **A video that has fallen behind** must seek to where the clock will be when the seek ends, or it never catches up.
+- **Steer a playing video by the frames shown**, from `requestVideoFrameCallback`, and not by `currentTime`. While `currentTime` stayed within 0.1 frame of the clock, the frame Chrome showed sat up to 0.8 behind or 0.7 ahead of it for many seconds. What is shown moves by a whole frame at a time, so correct only from about three quarters of a frame: correcting at half changed the speed up to 25 times in 4 seconds and skipped frames.
 - **Transparent VP9** needs FFmpeg's `libvpx-vp9` decoder; its own decoder drops the transparency. Newer FFmpeg versions also need every colour mark set by hand.
 - **Keeping Chrome warm** between stills would need a `close` in the engine interface. Today each still starts Chrome.
 - **Checks on GitHub's Windows machines** run as an administrator, where WebView2 ignores its environment variables. `windows-app.yml` opens the debugging port with a machine policy instead.

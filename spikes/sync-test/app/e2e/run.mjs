@@ -199,7 +199,10 @@ function assertMeasured(run, frames, problem = undefined) {
   assert.equal(run.measuredFrom + run.framesExpected, frames);
   assert.ok(run.framesExpected > frames - 90 && run.framesExpected <= frames, `framesExpected is ${run.framesExpected}`);
   assert.ok(run.playingChecks.length >= 2, `only ${run.playingChecks.length} pictures while playing`);
-  for (const { clock } of run.playingChecks) assert.ok(clock.asked >= run.measuredFrom - 30 && clock.answered >= clock.asked, JSON.stringify(clock));
+  for (const { clock, reported } of run.playingChecks) {
+    assert.ok(reported.length > 0, "a picture without the layers' reports");
+    assert.ok(clock.asked >= run.measuredFrom - 30 && clock.answered >= clock.asked, JSON.stringify(clock));
+  }
   for (const { markers } of [...run.playingChecks, ...run.pictureChecks]) {
     for (const layer of LAYERS) assert.ok(Number.isInteger(markers[layer]), `${layer} could not be read: ${JSON.stringify(markers)}`);
   }
@@ -219,25 +222,38 @@ const checks = {
       assertMeasured(run, manifest.frames);
       assert.deepEqual(run.pictureChecks.map((check) => check.frame), manifest.sampleFrames);
       assert.ok(Number.isFinite(run.soundDriftMs));
+      for (const video of Object.values(run.steering)) assert.ok(Math.abs(video.averageOffsetFrames) < 1, JSON.stringify(video));
       assert.deepEqual({ ...run.soundClicks, worstOffMs: 0 }, { expected: manifest.seconds - 1, heard: manifest.seconds - 1, worstOffMs: 0 });
       assert.ok(run.soundClicks.worstOffMs < 1);
     }
+    assert.deepEqual(Object.values(report.runs).map(({ steering }) => Object.keys(steering)), [["footage"], LAYERS]);
     for (const { frame, markers, differentShare } of report.runs.swapped.pictureChecks) {
       assert.deepEqual(markers, { footage: frame, hyperframes: frame, remotion: frame });
       assert.ok(differentShare <= 0.01, `frame ${frame}: ${differentShare} of the picture differs`);
     }
-    assert.ok(report.runs.swapped.playingChecks.every((check) => check.spread <= 1), "the swapped run's layers were apart in a picture");
   },
 
   "a layer that runs 3 frames late fails, and says so": async (manifest) => {
     const { report } = await runOnce({
       inPage: () => {
-        // The footage tells the page it is 3 frames further than it is, so the page leaves it behind.
-        const real = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "currentTime");
-        Object.defineProperty(HTMLMediaElement.prototype, "currentTime", {
-          ...real,
+        // The footage tells the page it is 3 frames further than it is, so the clock starts ahead of it, and
+        // while playing it cannot be moved or sped up: it is really late, says so, and steering does not help.
+        const media = HTMLMediaElement.prototype;
+        const [time, speed] = ["currentTime", "playbackRate"].map((name) => Object.getOwnPropertyDescriptor(media, name));
+        const isFootage = (video) => video.src.endsWith("footage.mp4");
+        Object.defineProperty(media, "currentTime", {
+          ...time,
           get() {
-            return real.get.call(this) + (this.src.endsWith("footage.mp4") ? 0.1 : 0);
+            return time.get.call(this) + (isFootage(this) ? 0.1 : 0);
+          },
+          set(value) {
+            if (!isFootage(this) || this.paused) time.set.call(this, value);
+          },
+        });
+        Object.defineProperty(media, "playbackRate", {
+          ...speed,
+          set(value) {
+            if (!isFootage(this)) speed.set.call(this, value);
           },
         });
       },
@@ -262,6 +278,7 @@ const checks = {
       console.log(JSON.stringify(summary(report), null, 2));
       assert.equal(report.verdict, "fail");
       const { swapped } = report.runs;
+      for (const run of Object.values(report.runs)) assert.match(run.problems.join(), /Footage showed another frame than it reported/);
       assert.ok(swapped.samplesOverOneFrame < swapped.samples / 2, "this footage should look fine by its own account");
       assert.ok(median(swapped.playingChecks.map(behind)) >= 2);
       assert.ok(swapped.pictureChecks.some((check) => check.markers.footage === check.frame - 3));

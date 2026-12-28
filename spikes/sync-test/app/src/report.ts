@@ -10,10 +10,12 @@ import {
   type OffStretches,
   RUN_WORDS,
   type Reason,
+  type PerLayer,
   type RunKind,
   type Trouble,
   invalidReasons,
 } from "./measure.ts";
+import type { SteeringNumbers } from "./steer.ts";
 
 /** How long the version is played again for pictures, after the run that is measured. */
 export const REPLAY_SECONDS = 15;
@@ -56,13 +58,20 @@ export interface PlayingCheck {
   spread: number | null;
   /** The clock's frame when the picture was asked for and when it had come. */
   clock: { asked: number; answered: number };
+  /** What the layers reported at each refresh from just before the picture was asked for to just after it had come. */
+  reported: Reports[];
 }
+
+/** The frames that the layers reported at one moment, in the order of `LAYERS`. Short, because there are many. */
+export type Reports = [footage: number, hyperframes: number, remotion: number];
 
 export interface RunResult extends Measured {
   /** Null when the run had no sound to follow. */
   soundDriftMs: number | null;
   /** Clicks found on the way to the sound output. Null without sound. */
   soundClicks: SoundClicks | null;
+  /** How the videos were kept on time while measuring. */
+  steering: Partial<PerLayer<SteeringNumbers>>;
   pictureChecks: PictureCheck[];
   playingChecks: PlayingCheck[];
   /** What broke, in words. Any entry fails the run. */
@@ -82,6 +91,8 @@ export interface Report extends Setting {
   verdict: Verdict;
 }
 
+const LAYER_WORDS: Record<LayerName, string> = { footage: "Footage", hyperframes: "HyperFrames", remotion: "Remotion" };
+
 export const DIFFERENT_SHARE_ALLOWED = 0.01;
 /** Of the frames a run covers, the share that every layer must have shown. */
 const FRAMES_WANTED = 0.95;
@@ -99,6 +110,7 @@ export const emptyRun = (problems: string[] = []): RunResult => ({
   offStretches: { count: 0, longestMs: 0, afterLateRefresh: 0, allTogether: 0, first: [] },
   soundDriftMs: null,
   soundClicks: null,
+  steering: {},
   pictureChecks: [],
   playingChecks: [],
   problems,
@@ -111,7 +123,48 @@ const PAUSED_ALLOWED: Record<RunKind, number> = { live: FRAMES_ALLOWED, swapped:
 const pausedWrong = (kind: RunKind, { frame, markers }: PictureCheck): boolean =>
   LAYERS.some((layer) => markers[layer] === null || Math.abs(markers[layer] - frame) > PAUSED_ALLOWED[kind]);
 
-const playingWrong = ({ spread }: PlayingCheck): boolean => spread === null || spread > FRAMES_ALLOWED;
+/**
+ * The layers whose number in the picture does not fit what they reported, give or take one frame.
+ * A picture can take several frames' time to make, but it shows one moment of it. So all layers must
+ * fit the same moment, and the best fitting one counts. Where reports jumped, because the window was
+ * not drawn for a while, the picture may show anything between the two.
+ */
+function lyingIn({ markers, reported }: PlayingCheck): LayerName[] {
+  const wrongAt = reported.map((reports, moment) => {
+    const following = reported[moment + 1];
+    const jumped = following?.some((frame, index) => Math.abs(frame - reports[index]!) > 1);
+    const next = following && jumped ? following : reports;
+    return LAYERS.filter((layer, index) => {
+      const shown = markers[layer];
+      const [from, to] = [Math.min(reports[index]!, next[index]!), Math.max(reports[index]!, next[index]!)];
+      return shown !== null && (shown < from - FRAMES_ALLOWED || shown > to + FRAMES_ALLOWED);
+    });
+  });
+  return wrongAt.sort((a, b) => a.length - b.length)[0] ?? [];
+}
+
+/** The layers were apart, and every one reported its frame truly. */
+const trulyApart = (check: PlayingCheck): boolean => check.spread !== null && check.spread > FRAMES_ALLOWED && lyingIn(check).length === 0;
+
+/**
+ * A run is measured by what its layers report, and the pictures of the replay are there to show that
+ * such reports are true. So only a layer that shows another frame than it reports fails here.
+ */
+export function replayProblems(checks: PlayingCheck[]): string[] {
+  return LAYERS.flatMap((layer) => {
+    const count = checks.filter((check) => lyingIn(check).includes(layer)).length;
+    return count > 0 ? [`${LAYER_WORDS[layer]} showed another frame than it reported in ${count} of ${checks.length} pictures of the replay.`] : [];
+  });
+}
+
+type Off = Pick<Measured, "samples" | "samplesOverOneFrame">;
+
+/** Layers that are off most of the time are not off because of the pictures. */
+const mostlyOff = ({ samples, samplesOverOneFrame }: Off): boolean => samplesOverOneFrame > samples / 2;
+
+/** Pictures that cannot show whether the layers report truly at the usual pace: unreadable, or slowed by the picture-taking. */
+export const picturesOfNoUse = (measured: Off, checks: PlayingCheck[]): number =>
+  checks.filter((check) => check.spread === null || (trulyApart(check) && !mostlyOff(measured))).length;
 
 /** What a measured run's numbers show to be broken, apart from layers that were off. */
 export function problemsIn({ framesShown, framesExpected }: Pick<Measured, "framesShown" | "framesExpected">): string[] {
@@ -120,8 +173,8 @@ export function problemsIn({ framesShown, framesExpected }: Pick<Measured, "fram
 }
 
 /**
- * The layers' own account and the pictures must both be good, so a layer that says
- * the right frame while showing another still fails. How a live page's edges and
+ * The layers' own account must be good and the pictures must bear it out, so a layer
+ * that says the right frame while showing another still fails. How a live page's edges and
  * shades differ from the export is listed but does not fail it.
  */
 export function runPasses(kind: RunKind, run: Omit<RunResult, "pass">): boolean {
@@ -131,7 +184,7 @@ export function runPasses(kind: RunKind, run: Omit<RunResult, "pass">): boolean 
     measured &&
     run.problems.length === 0 &&
     run.samplesOverOneFrame === 0 &&
-    !run.playingChecks.some(playingWrong) &&
+    replayProblems(run.playingChecks).length === 0 &&
     !run.pictureChecks.some((check) => pausedWrong(kind, check)) &&
     looksRight
   );
@@ -161,7 +214,6 @@ export function makeReport(machine: Machine, setting: Setting, trouble: Trouble,
   };
 }
 
-const LAYER_WORDS: Record<LayerName, string> = { footage: "Footage", hyperframes: "HyperFrames", remotion: "Remotion" };
 const frames = (count: number) => `${count} ${count === 1 ? "frame" : "frames"}`;
 const BEGINNINGS_SHOWN = 5;
 
@@ -189,19 +241,34 @@ function describeMeasured(run: RunResult): string[] {
   }
   if (run.soundDriftMs !== null) lines.push(`the sound's clock and the computer's were at most ${Math.abs(run.soundDriftMs)} ms apart.`);
   if (run.soundClicks) lines.push(`${run.soundClicks.heard} of ${run.soundClicks.expected} clicks were sent to the sound output on time.`);
+  for (const layer of LAYERS) {
+    const video = run.steering[layer];
+    if (!video) continue;
+    const side = video.averageOffsetFrames < 0 ? "behind" : "ahead";
+    lines.push(
+      `the ${LAYER_WORDS[layer]} video was ${Math.abs(video.averageOffsetFrames)} frames ${side} on average and ` +
+        `${video.largestOffsetFrames} off at most, with ${video.rateChanges} changes of speed and ${video.seeks} jumps.`,
+    );
+  }
   return lines;
 }
 
-function describeReplay({ playingChecks, samplesOverOneFrame }: RunResult): string[] {
-  if (playingChecks.length === 0) return [];
-  if (samplesOverOneFrame > 0 && !playingChecks.some(playingWrong)) return [`pictures from a separate ${REPLAY_SECONDS}-second replay were fine.`];
-  const spreads = playingChecks.map((check) => check.spread).filter((spread) => spread !== null);
-  const unread = playingChecks.length - spreads.length;
+function describeReplay({ playingChecks, ...measured }: RunResult): string[] {
+  const taken = playingChecks.length;
+  if (taken === 0) return [];
   const lines = [];
-  if (spreads.length > 0) {
-    lines.push(`in ${playingChecks.length} pictures from a separate ${REPLAY_SECONDS}-second replay, layers were at most ${frames(Math.max(...spreads))} apart.`);
+  // The layers that did not are named among the problems.
+  if (replayProblems(playingChecks).length === 0) {
+    lines.push(`${taken} pictures from a separate ${REPLAY_SECONDS}-second replay show the frames that the layers reported.`);
   }
-  if (unread > 0) lines.push(`a layer could not be read in ${unread} of the ${playingChecks.length} pictures from the replay.`);
+  const apart = playingChecks.filter(trulyApart);
+  if (apart.length > 0) {
+    const widest = Math.max(...apart.map(({ spread }) => spread ?? 0));
+    const why = mostlyOff(measured) ? "as in the measured minute" : "because taking pictures slowed the replay. This does not count against the run";
+    lines.push(`in ${apart.length} of the ${taken} pictures layers were up to ${frames(widest)} apart, and said so, ${why}.`);
+  }
+  const unread = playingChecks.filter((check) => check.spread === null).length;
+  if (unread > 0) lines.push(`a frame number could not be read in ${unread} of the ${taken} pictures from the replay.`);
   return lines;
 }
 

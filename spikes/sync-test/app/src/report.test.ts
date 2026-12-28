@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
 
-import { NO_TROUBLE } from "./measure.ts";
-import { type RunResult, type Verdict, describeResult, judge, makeReport, problemsIn, resultText, runPasses } from "./report.ts";
+import { NO_TROUBLE, spreadOf } from "./measure.ts";
+import { type Reports, type RunResult, type Verdict, describeResult, judge, makeReport, picturesOfNoUse, problemsIn, replayProblems, resultText, runPasses } from "./report.ts";
 
 const same = (frame: number) => ({ footage: frame, hyperframes: frame, remotion: frame });
 
 const noStretches = { count: 0, longestMs: 0, afterLateRefresh: 0, allTogether: 0, first: [] };
 const clock = { asked: 10, answered: 12 };
+/** Reports in which all layers go from one frame to another together. */
+const saying = (from: number, to = from) => Array.from({ length: to - from + 1 }, (_, index): Reports => [from + index, from + index, from + index]);
+const steering = { footage: { averageOffsetFrames: -0.12, largestOffsetFrames: 0.8, seeks: 0, rateChanges: 2 } };
 
 const good = (): Omit<RunResult, "pass"> => ({
   samples: 3600,
@@ -20,9 +23,10 @@ const good = (): Omit<RunResult, "pass"> => ({
   framesExpected: 1795,
   soundDriftMs: 0.4,
   pictureChecks: [0, 45].map((frame) => ({ frame, markers: same(frame), differentShare: 0.001 })),
-  playingChecks: [10, 25].map((frame) => ({ markers: same(frame), spread: 0, clock })),
+  playingChecks: [10, 25].map((frame) => ({ markers: same(frame), spread: 0, clock, reported: saying(frame) })),
   offStretches: noStretches,
   soundClicks: { expected: 59, heard: 59, worstOffMs: 0.1 },
+  steering,
   problems: [],
 });
 const run = (kind: "live" | "swapped", changes: Partial<RunResult> = {}): RunResult => {
@@ -49,9 +53,7 @@ describe("runPasses", () => {
     // One refresh over one frame, by the layers' own account.
     fails({ samplesOverOneFrame: 1, worstGapFrames: { footage: 2, hyperframes: 0, remotion: 0 } });
     // The layers say all is well, and the picture shows otherwise.
-    fails({ playingChecks: [{ markers: { footage: 10, hyperframes: 12, remotion: 10 }, spread: 2, clock }] });
-    // A layer that is not in the picture at all.
-    fails({ playingChecks: [{ markers: { footage: 10, hyperframes: null, remotion: 10 }, spread: null, clock }] });
+    fails({ playingChecks: [{ markers: { footage: 10, hyperframes: 12, remotion: 10 }, spread: 2, clock, reported: saying(10) }] });
     // Paused on frame 45 and showing something else.
     fails({ pictureChecks: [{ frame: 45, markers: { ...same(45), remotion: 41 }, differentShare: 0 }] });
     fails({ pictureChecks: [{ frame: 45, markers: { ...same(45), remotion: null }, differentShare: 0 }] });
@@ -63,7 +65,7 @@ describe("runPasses", () => {
   });
 
   it("allows one frame between layers in a picture", () => {
-    expect(runPasses("live", { ...good(), playingChecks: [{ markers: { footage: 10, hyperframes: 11, remotion: 10 }, spread: 1, clock }] })).toBe(true);
+    expect(runPasses("live", { ...good(), playingChecks: [{ markers: { footage: 10, hyperframes: 11, remotion: 10 }, spread: 1, clock, reported: saying(10) }] })).toBe(true);
   });
 
   it("holds only the swapped run to the exported picture", () => {
@@ -109,6 +111,78 @@ describe("makeReport", () => {
 
   it("is not valid on a 30 Hz screen, whatever the numbers", () => {
     expect(makeReport(machine, setting, { ...fine, refreshHz: 30 }, run("live"), run("swapped"))).toMatchObject({ valid: false, verdict: "not-valid" });
+  });
+});
+
+describe("the replay's pictures", () => {
+  const picture = (markers: RunResult["playingChecks"][number]["markers"], reported = saying(10)) => ({ markers, spread: spreadOf(markers), clock, reported });
+  const honest = picture({ footage: 10, hyperframes: 11, remotion: 10 });
+
+  it("fails a layer that shows another frame than it reported, by name, though all the reports agree", () => {
+    const checks = [honest, picture({ footage: 8, hyperframes: 10, remotion: 10 }), picture({ footage: 12, hyperframes: 10, remotion: 10 })];
+    expect(replayProblems(checks)).toEqual([expect.stringMatching(/^Footage.*2 of 3 pictures/)]);
+    expect(runPasses("live", { ...good(), playingChecks: checks })).toBe(false);
+  });
+
+  it("fails layers that lie together", () => {
+    expect(replayProblems([picture(same(7))])).toHaveLength(3);
+  });
+
+  it("allows one frame around what was reported while the picture was taken", () => {
+    expect(replayProblems([picture(same(9), saying(10, 14)), picture(same(15), saying(10, 14)), picture(same(12), saying(10, 14))])).toEqual([]);
+    expect(replayProblems([picture(same(8), saying(10, 14))])).toHaveLength(3);
+    expect(replayProblems([picture(same(16), saying(10, 14))])).toHaveLength(3);
+  });
+
+  it("finds a lie even when a picture takes so long that the layer reported that frame at another moment", () => {
+    const footageAt = (frame: number) => [picture({ footage: frame, hyperframes: 14, remotion: 14 }, saying(10, 20))];
+    expect(replayProblems(footageAt(11))).toEqual([expect.stringMatching(/^Footage/)]);
+    expect(replayProblems(footageAt(17))).toEqual([expect.stringMatching(/^Footage/)]);
+    expect(replayProblems(footageAt(13))).toEqual([]);
+  });
+
+  it("does not call it a lie when the window was not drawn for a while, and the frame was between two reports", () => {
+    const reports: Reports[] = [[10, 10, 10], [16, 11, 11]];
+    expect(replayProblems([picture({ footage: 13, hyperframes: 10, remotion: 10 }, reports)])).toEqual([]);
+  });
+
+  const apart = picture({ footage: 13, hyperframes: 10, remotion: 10 }, [[13, 10, 10]]);
+
+  it("does not fail layers that were apart and said so", () => {
+    expect(replayProblems([apart])).toEqual([]);
+    expect(runPasses("live", { ...good(), playingChecks: [honest, apart] })).toBe(true);
+  });
+
+  const minute = (samplesOverOneFrame: number) => ({ samples: 3600, samplesOverOneFrame });
+
+  it("does not blame the picture-taking for layers that were apart most of the measured minute too", () => {
+    expect(picturesOfNoUse(minute(1800), [apart])).toBe(1);
+    expect(picturesOfNoUse(minute(1801), [apart])).toBe(0);
+    const always = describeResult(makeReport(machine, setting, fine, run("live", { samplesOverOneFrame: 3600, playingChecks: [apart] }), run("swapped"))).measurements.join("\n");
+    expect(always).toMatch(/in 1 of the 1 pictures layers were up to 3 frames apart, and said so, as in the measured minute/);
+    expect(always).not.toMatch(/slowed|not count against/);
+  });
+
+  it("counts pictures of slowed moments and unreadable ones as of no use", () => {
+    expect(picturesOfNoUse(minute(0), [honest, apart, picture({ footage: null, hyperframes: 10, remotion: 10 }), honest])).toBe(2);
+    expect(picturesOfNoUse(minute(0), [picture({ footage: 13, hyperframes: 10, remotion: 10 })])).toBe(0); // A lie is of use.
+  });
+
+  it("does not fail a layer that could not be read, which has said nothing wrong", () => {
+    expect(replayProblems([picture({ footage: 10, hyperframes: null, remotion: 10 })])).toEqual([]);
+  });
+
+  it("are described in plain words", () => {
+    const text = (checks: RunResult["playingChecks"]) =>
+      describeResult(makeReport(machine, setting, fine, run("live", { playingChecks: checks, problems: replayProblems(checks) }), run("swapped"))).measurements.join("\n");
+    expect(text([honest, honest])).toMatch(/Live graphics: 2 pictures from a separate 15-second replay show the frames that the layers reported/);
+    const slowed = text([honest, apart]);
+    expect(slowed).toMatch(/in 1 of the 2 pictures layers were up to 3 frames apart, and said so.*taking pictures slowed.*not count against/);
+    expect(slowed).toMatch(/show the frames that the layers reported/);
+    const lying = text([honest, picture({ footage: 7, hyperframes: 10, remotion: 10 })]);
+    expect(lying).toMatch(/Live graphics: Footage showed another frame than it reported/);
+    expect(lying).not.toMatch(/Live graphics: \d+ pictures.*show the frames/);
+    expect(text([honest, picture({ footage: null, hyperframes: 10, remotion: 10 })])).toMatch(/could not be read in 1 of the 2 pictures/);
   });
 });
 
@@ -191,12 +265,8 @@ describe("describeResult", () => {
     expect(text).toMatch(/Live graphics: .*began at frame 21/);
   });
 
-  it("does not claim that the replay's pictures show the measured minute", () => {
-    expect(words({}, run("live"), run("swapped", late))).toMatch(/Rendered graphics: pictures from a separate 15-second replay were fine/);
-    const seen = { ...late, playingChecks: [{ markers: { footage: 10, hyperframes: 14, remotion: 10 }, spread: 4, clock }] };
-    const text = words({}, run("live"), run("swapped", seen));
-    expect(text).toMatch(/pictures.*4 frames apart/i);
-    expect(text).not.toMatch(/replay were fine/);
+  it("says how each video was kept on time", () => {
+    expect(words({}, run("live"), run("swapped"))).toMatch(/Live graphics: the Footage video was 0\.12 frames behind on average and 0\.8 off at most, with 2 changes of speed and 0 jumps/);
   });
 
   it("lists live pictures that were one frame off while paused, though they do not fail", () => {

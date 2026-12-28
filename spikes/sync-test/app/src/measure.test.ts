@@ -259,6 +259,15 @@ describe("invalidReasons", () => {
     expect(invalidReasons(drawn({ samples: 60 }))[0]).toMatch(/live graphics.*60 of about 3580.*too busy/);
   });
 
+  it("wants at least half of a run's pictures to be of use", () => {
+    const pictures = (unusable: number) => ({ ...fine, pictures: [{ run: "swapped" as const, unusable, taken: 28 }] });
+    expect(invalidReasons(pictures(14))).toEqual([]);
+    const [found, ...others] = reasonsWithAdvice(pictures(15));
+    expect(others).toEqual([]);
+    expect(found!.reason).toMatch(/rendered graphics, 15 of the 28 pictures/);
+    expect(found!.advice).toBe(ADVICE_FOR_BUSY_PC);
+  });
+
   it("gives advice with every reason", () => {
     for (const { advice } of reasonsWithAdvice({ ...drawn({ drawnHz: 20 }), hidden: true, lostSound: true, refreshHz: 30 })) expect(advice.length).toBeGreaterThan(10);
     expect(reasonsWithAdvice({ ...fine, lostSound: true })[0]!.advice).toMatch(/Bluetooth/);

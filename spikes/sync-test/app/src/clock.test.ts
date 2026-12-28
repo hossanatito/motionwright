@@ -152,13 +152,13 @@ describe("PlayClock", () => {
 });
 
 describe("nextRate", () => {
-  it("leaves a video alone while it is within half a frame", () => {
-    expect(nextRate(0.4, 1)).toBe(1);
-    expect(nextRate(-0.4, 1)).toBe(1);
+  it("leaves a video alone while it could not be shown closer to its time", () => {
+    expect(nextRate(0.74, 1)).toBe(1);
+    expect(nextRate(-0.74, 1)).toBe(1);
   });
 
   it("slows a video that is ahead and speeds up one that is behind, by 5% at most", () => {
-    expect(nextRate(0.5, 1)).toBe(0.95);
+    expect(nextRate(0.75, 1)).toBe(0.95);
     expect(nextRate(-2.9, 1)).toBe(1.05);
   });
 

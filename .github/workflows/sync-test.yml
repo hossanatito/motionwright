@@ -214,6 +214,8 @@ jobs:
             "| Frames shown | $($live.framesShown) of $($live.framesExpected) | $($swapped.framesShown) of $($swapped.framesExpected) |"
             "| Sound drift in ms | $($live.soundDriftMs) | $($swapped.soundDriftMs) |"
             "| Clicks sent to the sound output on time | $($live.soundClicks.heard) of $($live.soundClicks.expected) | $($swapped.soundClicks.heard) of $($swapped.soundClicks.expected) |"
+            "| Footage video off by, in frames, on average and at most | $($live.steering.footage.averageOffsetFrames), $($live.steering.footage.largestOffsetFrames) | $($swapped.steering.footage.averageOffsetFrames), $($swapped.steering.footage.largestOffsetFrames) |"
+            "| Its changes of speed, and its jumps | $($live.steering.footage.rateChanges), $($live.steering.footage.seeks) | $($swapped.steering.footage.rateChanges), $($swapped.steering.footage.seeks) |"
             "| Widest spread in one photograph, in frames | $(& $worstSpread $live) | $(& $worstSpread $swapped) |"
             "| Photographs with a layer that could not be read | $(& $unread $live) | $(& $unread $swapped) |"
             "| Largest difference from the export, as a share of the picture | $(& $worstPicture $live) | $(& $worstPicture $swapped) |"

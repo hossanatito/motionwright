@@ -26,11 +26,14 @@ import {
   type PlayingCheck,
   REPLAY_SECONDS,
   type Report,
+  type Reports,
   type RunResult,
   type Setting,
   emptyRun,
   makeReport,
+  picturesOfNoUse,
   problemsIn,
+  replayProblems,
   runPasses,
 } from "./report.ts";
 import { ClickCheckError, Sound, clicksInClip } from "./sound.ts";
@@ -80,7 +83,7 @@ export function runTest(host: Host, stage: HTMLElement, progress: Progress): Pro
   const state: State = {
     machine: { cpu: "", gpu: "unknown", memoryGb: 0, os: "", webview: "", soundOutput: null, soundMuted: null, onBattery: null },
     setting: { build: __BUILD__, startedAt: new Date().toISOString(), window: windowSize(), shownAt: { width: 0, height: 0 } },
-    trouble: { ...NO_TROUBLE, drawn: [] },
+    trouble: { ...NO_TROUBLE, drawn: [], pictures: [] },
     live: emptyRun(),
     swapped: emptyRun(),
   };
@@ -264,13 +267,14 @@ async function photograph({ host, trouble }: Test): Promise<Picture | null> {
   }
 }
 
-function makeLayers(kind: RunKind, { host }: Test, onProblem: (problem: string) => void): Layer[] {
+function makeLayers(kind: RunKind, { host, trouble }: Test, onProblem: (problem: string) => void): Layer[] {
+  const refreshHz = trouble.refreshHz || 60;
   const graphic = (name: "hyperframes" | "remotion", title: string) =>
     kind === "live"
       ? new LivePage(name, `${host.graphicAddress}${name}/index.html`, title, onProblem)
-      : new VideoLayer(name, `${host.materialAddress}${name}.webm`, title);
+      : new VideoLayer(name, `${host.materialAddress}${name}.webm`, title, refreshHz);
   return [
-    new VideoLayer("footage", `${host.materialAddress}footage.mp4`, "footage"),
+    new VideoLayer("footage", `${host.materialAddress}footage.mp4`, "footage", refreshHz),
     graphic("hyperframes", "HyperFrames"),
     graphic("remotion", "Remotion"),
   ];
@@ -307,6 +311,8 @@ async function playRun(test: Test, kind: RunKind, progress: Progress): Promise<R
 
       const checked = Math.min(REPLAY_SECONDS * FRAME_RATE, manifest.frames);
       result.playingChecks = await photographWhilePlaying(test, layers, checked, share(0.72, 0.88));
+      for (const problem of replayProblems(result.playingChecks)) addProblem(problem);
+      trouble.pictures.push({ run: kind, taken: result.playingChecks.length, unusable: picturesOfNoUse(result, result.playingChecks) });
       progress(0.88, `Checking ${name} against the exported video`);
       result.pictureChecks = await photographPaused(test, layers, addProblem);
     }
@@ -323,7 +329,11 @@ const isVideo = (layer: Layer): layer is VideoLayer => layer instanceof VideoLay
 /** Where the clock is, for whoever is not on it. Null until measuring begins. */
 interface Reached {
   frame: number | null;
+  /** While a picture is being taken: what the layers have reported at each refresh since. */
+  reports: Reports[];
 }
+
+const reportsOf = (layers: Layer[]) => layers.map((layer) => layer.shown) as Reports;
 
 /**
  * Plays from the first frame up to `frames` with every layer following the clock,
@@ -331,7 +341,7 @@ interface Reached {
  * sound joins the footage where it then is. Measuring starts once the sound has,
  * and every layer moves with it: usually less than half a second in.
  */
-async function play(test: Test, layers: Layer[], frames: number, progress: (share: number) => void, now: Reached = { frame: null }) {
+async function play(test: Test, layers: Layer[], frames: number, progress: (share: number) => void, now: Reached = { frame: null, reports: [] }) {
   const { sound, manifest, trouble } = test;
   await Promise.all(layers.map((layer) => layer.show(0)));
   const videos = layers.filter(isVideo);
@@ -356,6 +366,8 @@ async function play(test: Test, layers: Layer[], frames: number, progress: (shar
     clock.startAt(startedAt, position, 0);
   }
 
+  for (const { steering } of videos) steering.restart(startedAt);
+
   const firstFrame = Math.ceil(from * FRAME_RATE);
   const leadIn = new LeadIn();
   let measurement: Measurement | null = null;
@@ -368,9 +380,13 @@ async function play(test: Test, layers: Layer[], frames: number, progress: (shar
     if (reached * FRAME_RATE >= frames) break;
     const frame = frameAt(reached, FRAME_RATE, manifest.frames);
     if (refreshed && frame >= firstFrame) {
-      const [footage, hyperframes, remotion] = layers.map((layer) => layer.shown) as [number, number, number];
+      const [footage, hyperframes, remotion] = reportsOf(layers);
       const sample = { at, clock: frame, shown: { footage, hyperframes, remotion } };
-      if (measurement === null && leadIn.isOver(sample)) measurement = new Measurement(frame, frames);
+      now.reports.push([footage, hyperframes, remotion]);
+      if (measurement === null && leadIn.isOver(sample)) {
+        measurement = new Measurement(frame, frames);
+        for (const { steering } of videos) steering.startCounting();
+      }
       measurement?.add(sample);
       if (measurement) now.frame = frame;
     }
@@ -394,24 +410,30 @@ async function play(test: Test, layers: Layer[], frames: number, progress: (shar
     soundClicks = clicks;
     problems.push(...wrong);
   }
+  const steering = Object.fromEntries(videos.map((video) => [video.name, video.steering.result()]));
   const measured = (measurement ?? new Measurement(firstFrame, frames)).result();
-  return { measured: { ...measured, soundDriftMs, soundClicks }, problems, lostSound: clock.lostSound };
+  return { measured: { ...measured, soundDriftMs, soundClicks, steering }, problems, lostSound: clock.lostSound };
 }
 
 /** Plays again with a picture about twice a second. Kept apart from the measured run, which pictures could slow. */
 async function photographWhilePlaying(test: Test, layers: Layer[], frames: number, progress: (share: number) => void): Promise<PlayingCheck[]> {
   const { host, trouble } = test;
-  const pictures: { bytes: ArrayBuffer; clock: PlayingCheck["clock"] }[] = [];
+  const pictures: ({ bytes: ArrayBuffer } & Pick<PlayingCheck, "clock" | "reported">)[] = [];
   let playing = true;
-  const now: Reached = { frame: null };
+  const now: Reached = { frame: null, reports: [] };
   const taking = (async () => {
     while (playing && trouble.noPictures === null) {
       const started = performance.now();
       const asked = now.frame;
       if (asked !== null) {
         try {
+          now.reports = [reportsOf(layers)];
           const bytes = await host.capture();
-          if (playing) pictures.push({ bytes, clock: { asked, answered: now.frame ?? asked } });
+          const answered = now.frame ?? asked;
+          // A page reports a frame just after drawing it, so the picture can be one report ahead.
+          await nextRefresh();
+          const reported = [...now.reports, reportsOf(layers)].filter((reports, index, all) => String(reports) !== String(all[index - 1]));
+          if (playing) pictures.push({ bytes, clock: { asked, answered }, reported });
         } catch (error) {
           trouble.noPictures ??= words(error);
         }
@@ -428,10 +450,10 @@ async function photographWhilePlaying(test: Test, layers: Layer[], frames: numbe
 
   if (trouble.noPictures === null && pictures.length < frames / FRAME_RATE / 2) trouble.tooFewPictures = true;
   const checks: PlayingCheck[] = [];
-  for (const { bytes, clock } of pictures) {
+  for (const { bytes, ...when } of pictures) {
     const picture = await decodePng(bytes);
-    const markers = markersIn(test, picture, stagePlace(test.stage, picture));
-    checks.push({ markers, spread: spreadOf(markers), clock });
+    const markers = readMarkers(picture, stagePlace(test.stage, picture), test.manifest.width, test.manifest.markers);
+    checks.push({ markers, spread: spreadOf(markers), ...when });
   }
   return checks;
 }

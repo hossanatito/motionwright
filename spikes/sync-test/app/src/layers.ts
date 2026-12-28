@@ -1,8 +1,9 @@
 // The three things on the stage. Each can be asked to show one frame and wait for
 // it, or to follow the clock while playing, and says which frame it last confirmed.
 
-import { FRAME_RATE, nextRate } from "./clock.ts";
+import { FRAME_RATE } from "./clock.ts";
 import { FramesOnScreen, type LayerName } from "./measure.ts";
+import { Steering } from "./steer.ts";
 
 const LOAD_LIMIT_MS = 30_000;
 const SHOW_LIMIT_MS = 5_000;
@@ -98,6 +99,7 @@ export class LivePage implements Layer {
 /** Footage, or a graphic's rendered version. */
 export class VideoLayer implements Layer {
   readonly element = document.createElement("video");
+  readonly steering: Steering;
   readonly #frames = new FramesOnScreen();
   /** How long the last seek while playing took. The clock moves on meanwhile, so the next one aims ahead by it. */
   #seekSeconds = 0.1;
@@ -106,7 +108,9 @@ export class VideoLayer implements Layer {
     readonly name: LayerName,
     address: string,
     readonly title: string,
+    refreshHz: number,
   ) {
+    this.steering = new Steering(refreshHz);
     const video = this.element;
     video.muted = true;
     video.playsInline = true;
@@ -114,7 +118,9 @@ export class VideoLayer implements Layer {
     video.disablePictureInPicture = true;
     video.src = address;
     const onFrame = (_now: number, { mediaTime, expectedDisplayTime }: VideoFrameCallbackMetadata) => {
-      this.#frames.announce(Math.round(mediaTime * FRAME_RATE), expectedDisplayTime);
+      const frame = Math.round(mediaTime * FRAME_RATE);
+      this.#frames.announce(frame, expectedDisplayTime);
+      this.steering.announce(frame, expectedDisplayTime);
       video.requestVideoFrameCallback(onFrame);
     };
     video.requestVideoFrameCallback(onFrame);
@@ -166,11 +172,12 @@ export class VideoLayer implements Layer {
   follow(position: number, _due: number): void {
     const video = this.element;
     if (video.seeking || video.ended) return;
-    const next = nextRate((video.currentTime - position) * FRAME_RATE, video.playbackRate);
+    const now = performance.now();
+    const next = this.steering.decide({ now, position, currentTime: video.currentTime, rate: video.playbackRate });
     if (next === "seek") {
-      const startedAt = performance.now();
       video.onseeked = () => {
-        this.#seekSeconds = (performance.now() - startedAt) / 1000;
+        this.#seekSeconds = (performance.now() - now) / 1000;
+        this.steering.restart(performance.now());
         video.onseeked = null;
       };
       video.playbackRate = 1;
