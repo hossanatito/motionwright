@@ -13,11 +13,31 @@ interface Program {
  */
 export async function childPrograms(except?: number): Promise<string[]> {
   const { programs, lister } = await listPrograms();
-  const children = (parent: number): Program[] =>
-    programs
-      .filter(({ pid, parent: of }) => of === parent && pid !== except && pid !== lister)
-      .flatMap((program) => [program, ...children(program.pid)]);
-  return children(process.pid).map(({ pid, name }) => `${name} (${pid})`);
+  return startedBy(process.pid, programs, [except, lister]).map(
+    ({ pid, name }) => `${name} (${pid})`,
+  );
+}
+
+/** The programs in a list that `root` started, directly or not, without `leaveOut` and theirs. */
+export function startedBy(
+  root: number,
+  programs: Program[],
+  leaveOut: (number | undefined)[],
+): Program[] {
+  // Windows gives the number of a program that has ended to a new one, and does not correct its
+  // children, so a program can seem to be its own ancestor.
+  const visited = new Set([root, ...leaveOut]);
+  const found: Program[] = [];
+  const visit = (parent: number) => {
+    for (const program of programs) {
+      if (program.parent !== parent || visited.has(program.pid)) continue;
+      visited.add(program.pid);
+      found.push(program);
+      visit(program.pid);
+    }
+  };
+  visit(root);
+  return found;
 }
 
 async function listPrograms(): Promise<{ programs: Program[]; lister: number | undefined }> {

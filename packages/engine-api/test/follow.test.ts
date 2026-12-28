@@ -1,5 +1,5 @@
 import { createSocket } from "node:dgram";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import puppeteer, { type Browser } from "puppeteer-core";
@@ -14,8 +14,8 @@ import {
 
 // Both follow files run here as they do in the app: one in a plain page, one in an isolated frame.
 
-// Longer than the wait for a message, so that a missing one is reported by name.
-vi.setConfig({ testTimeout: 20_000, hookTimeout: 20_000 });
+// Chrome's first start has taken 16 seconds on GitHub's machines.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 let browser: Browser;
 let root: string;
@@ -34,7 +34,8 @@ afterEach(async () => {
 
 afterAll(async () => {
   await browser?.close();
-  if (root) await rm(root, { recursive: true, force: true });
+  // Windows can hold on to a file for a moment after the program using it has ended.
+  if (root) await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
 async function open(script: string): Promise<OpenPreview> {
@@ -382,7 +383,7 @@ test("a page that sends its frame elsewhere is stopped and found out", async () 
   );
 });
 
-test("Chrome sends nothing off the machine for WebRTC", async () => {
+test("Chrome lets neither packets nor name lookups out for WebRTC", async () => {
   const outside = Object.values(networkInterfaces())
     .flat()
     .find((address) => address?.family === "IPv4" && !address.internal);
@@ -392,34 +393,65 @@ test("Chrome sends nothing off the machine for WebRTC", async () => {
   listener.on("message", () => packets++);
   await new Promise<void>((done) => listener.bind(0, outside.address, done));
 
-  const callFrom = async (chrome: Browser) => {
+  const servers = [
+    { urls: `stun:${outside.address}:${listener.address().port}` },
+    ...[
+      "stun:name-in-stun.example:3478",
+      "turn:name-in-turn.example:3478?transport=tcp",
+      "turns:name-in-turns.example:443?transport=tcp",
+    ].map((urls) => ({ urls, username: "a", credential: "b" })),
+  ];
+  await writeFile(
+    join(root, "index.html"),
+    `<!doctype html><script>
+      const call = new RTCPeerConnection({ iceServers: ${JSON.stringify(servers)} });
+      call.createDataChannel("x");
+      call.createOffer().then((offer) => call.setLocalDescription(offer));
+    </script>`,
+  );
+
+  /** What gets out of a Chrome that opens the page. */
+  const callFrom = async (launch: (args: string[]) => Promise<Browser>) => {
     packets = 0;
-    await writeFile(
-      join(root, "index.html"),
-      `<!doctype html><script>
-        const call = new RTCPeerConnection({
-          iceServers: [{ urls: "stun:${outside.address}:${listener.address().port}" }],
-        });
-        call.createDataChannel("x");
-        call.createOffer().then((offer) => call.setLocalDescription(offer));
-      </script>`,
-    );
-    const page = await openPreview(
-      chrome,
-      { root, entry: "index.html" },
-      { width: 160, height: 90 },
-    );
-    await new Promise((done) => setTimeout(done, 1500));
-    await page.close();
-    return packets;
+    const log = join(root, "network.json");
+    // Chrome logs the lookups it makes itself, but not those it leaves to the system.
+    const chrome = await launch([`--log-net-log=${log}`, "--enable-features=AsyncDns"]);
+    try {
+      const size = { width: 160, height: 90 };
+      const page = await openPreview(chrome, { root, entry: "index.html" }, size);
+      await new Promise((done) => setTimeout(done, 1500));
+      await page.close();
+    } finally {
+      await chrome.close();
+    }
+    return { packets, lookups: namesLookedUp(await readFile(log, "utf8")) };
   };
 
-  const open = await puppeteer.launch({ executablePath: testContext().chromePath });
+  const { chromePath } = testContext();
   try {
-    expect(await callFrom(open), "packets from a Chrome with no block").toBeGreaterThan(0);
-    expect(await callFrom(browser), "packets from the tests' Chrome").toBe(0);
+    const open = await callFrom((args) => puppeteer.launch({ executablePath: chromePath, args }));
+    expect(open.packets, "packets from a Chrome with no block").toBeGreaterThan(0);
+    expect(open.lookups, "lookups by a Chrome with no block").toEqual([
+      "name-in-stun.example",
+      "name-in-turn.example",
+      "name-in-turns.example",
+    ]);
+    expect(await callFrom((args) => launchChrome(chromePath, { args }))).toEqual({
+      packets: 0,
+      lookups: [],
+    });
   } finally {
-    await open.close();
     listener.close();
   }
 });
+
+/** The names in this file's test page that a Chrome network log says were asked of a name server. */
+function namesLookedUp(log: string): string[] {
+  const { constants, events } = JSON.parse(log);
+  const query = constants.logEventTypes.DNS_TRANSACTION_QUERY;
+  const names = events
+    .filter((event: { type: number }) => event.type === query)
+    .map((event: { params?: { qname?: string } }) => event.params?.qname)
+    .filter((name?: string) => name?.startsWith("name-in-"));
+  return [...new Set<string>(names)].sort();
+}

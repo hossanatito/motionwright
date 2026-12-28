@@ -89,10 +89,17 @@ function isFile(path: string): boolean {
   return statSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
 }
 
-/** Starts Chrome with no way out to the network. `127.0.0.1` still works. */
-export function launchChrome(chromePath: string): Promise<Browser> {
+/**
+ * Starts Chrome with no way out to the network. `127.0.0.1` still works. Aborting `signal` ends it,
+ * also while it is still starting.
+ */
+export function launchChrome(
+  chromePath: string,
+  { signal, args = [] }: { signal?: AbortSignal; args?: string[] } = {},
+): Promise<Browser> {
   return puppeteer.launch({
     executablePath: chromePath,
+    signal,
     // The page's own policy is not enough: a preconnect link, WebRTC and a refused navigation all
     // still reach the network.
     args: [
@@ -100,6 +107,9 @@ export function launchChrome(chromePath: string): Promise<Browser> {
       "--proxy-server=http://127.0.0.1:9",
       // WebRTC's UDP goes around a proxy unless told not to.
       "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+      // WebRTC looks up the names of its TCP servers itself, and a name can carry data out.
+      "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+      ...args,
     ],
   });
 }

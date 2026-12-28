@@ -39,19 +39,24 @@ export const plainEngine: Engine = {
   },
 
   async describe(ctx, { folder }) {
-    return withPage(ctx, sourceFile(folder), { width: 640, height: 360 }, async (page) => {
-      const graphic = await page.evaluate(() => {
-        const { graphic, showFrame } = globalThis as unknown as Partial<GraphicPage>;
-        return showFrame && graphic;
-      });
-      if (graphic) return { ...graphic, problems: [] };
-      const message = "The page does not define window.graphic and window.showFrame.";
-      return {
-        length: 0,
-        settings: [],
-        problems: [{ severity: "error", message, file: "src/index.html" }],
-      };
-    });
+    return withPage(
+      ctx,
+      sourceFile(folder),
+      { size: { width: 640, height: 360 } },
+      async (page) => {
+        const graphic = await page.evaluate(() => {
+          const { graphic, showFrame } = globalThis as unknown as Partial<GraphicPage>;
+          return showFrame && graphic;
+        });
+        if (graphic) return { ...graphic, problems: [] };
+        const message = "The page does not define window.graphic and window.showFrame.";
+        return {
+          length: 0,
+          settings: [],
+          problems: [{ severity: "error", message, file: "src/index.html" }],
+        };
+      },
+    );
   },
 
   async preparePreview(ctx, target) {
@@ -94,7 +99,7 @@ export const plainEngine: Engine = {
       encoder.stop();
       await encoder.ended;
       await remove(ctx, output);
-      // Being stopped makes FFmpeg fail, but that is not why the render ended.
+      // Being stopped makes Chrome and FFmpeg fail, but that is not why the render ended.
       throwIfCancelled(signal);
       throw error;
     } finally {
@@ -113,6 +118,8 @@ export const plainEngine: Engine = {
       throwIfCancelled(signal);
     } catch (error) {
       await remove(ctx, output);
+      // Being stopped makes Chrome fail, but that is not why the still ended.
+      throwIfCancelled(signal);
       throw error;
     }
   },
@@ -211,10 +218,10 @@ async function buildPage(ctx: EngineContext, target: GraphicTarget): Promise<str
 async function withPage<T>(
   ctx: EngineContext,
   file: string,
-  size: Size,
+  { size, signal }: { size: Size; signal?: AbortSignal },
   use: (page: Page) => Promise<T>,
 ): Promise<T> {
-  const browser = await launchChrome(ctx.chromePath);
+  const browser = await launchChrome(ctx.chromePath, { signal });
   try {
     const page = await browser.newPage();
     await page.setViewport(size);
@@ -237,7 +244,7 @@ async function drawFrames(
   throwIfCancelled(signal);
   const root = await buildPage(ctx, target);
   try {
-    await withPage(ctx, join(root, "index.html"), target.size, async (page) => {
+    await withPage(ctx, join(root, "index.html"), { size: target.size, signal }, async (page) => {
       await page.evaluate(() => (globalThis as unknown as GraphicPage).loaded);
       for (let frame = from; frame < to; frame++) {
         throwIfCancelled(signal);

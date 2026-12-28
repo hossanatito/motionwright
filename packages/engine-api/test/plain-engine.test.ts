@@ -9,8 +9,11 @@ import { plainEngine } from "./plain-engine/engine.js";
 
 // Faults on the machine rather than in the engine, which the engine tests cannot cause.
 
-const { busy, onWrite, rm } = vi.hoisted(() => ({
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
+const { busy, stuck, onWrite, rm } = vi.hoisted(() => ({
   busy: { on: false },
+  stuck: { on: false },
   onWrite: { call: (_path: unknown) => {} },
   rm: vi.fn<typeof import("node:fs/promises").rm>(),
 }));
@@ -28,6 +31,17 @@ vi.mock("node:fs/promises", async (original) => {
       onWrite.call(args[0]);
     },
   };
+});
+
+vi.mock("puppeteer-core", async (original) => {
+  const real = (await original<typeof import("puppeteer-core")>()).default;
+  const launch: typeof real.launch = (options) =>
+    stuck.on
+      ? new Promise((_, reject) => {
+          options?.signal?.addEventListener("abort", () => reject(new Error("Chrome was stopped")));
+        })
+      : real.launch(options);
+  return { default: { launch } };
 });
 
 let root: string;
@@ -84,4 +98,30 @@ test("a still cancelled as its file is written leaves no file", async () => {
   await expect(still).rejects.toMatchObject({ name: "RenderCancelled" });
   expect(cancel.signal.aborted).toBe(true);
   expect(existsSync(output)).toBe(false);
+});
+
+test("cancelling does not wait for a Chrome that is slow to start", async () => {
+  stuck.on = true;
+  try {
+    for (const work of [
+      (signal: AbortSignal) => plainEngine.render(ctx, request, { signal, progress() {} }),
+      (signal: AbortSignal) =>
+        plainEngine.still(
+          ctx,
+          { ...request, frame: 0, output: join(root, "slow.png") },
+          { signal },
+        ),
+    ]) {
+      const cancel = new AbortController();
+      const outcome = work(cancel.signal).then(
+        () => "it carried on to the end",
+        (error) => error,
+      );
+      setTimeout(() => cancel.abort(), 200);
+      const late = new Promise((done) => setTimeout(done, 5000, "it was still waiting"));
+      expect(await Promise.race([outcome, late])).toMatchObject({ name: "RenderCancelled" });
+    }
+  } finally {
+    stuck.on = false;
+  }
 });
