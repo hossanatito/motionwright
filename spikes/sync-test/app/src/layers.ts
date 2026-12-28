@@ -97,6 +97,8 @@ export class LivePage implements Layer {
 export class VideoLayer implements Layer {
   readonly element = document.createElement("video");
   readonly #frames = new FramesOnScreen();
+  /** How long the last seek while playing took. The clock moves on meanwhile, so the next one aims ahead by it. */
+  #seekSeconds = 0.1;
 
   constructor(
     readonly name: LayerName,
@@ -164,8 +166,13 @@ export class VideoLayer implements Layer {
     if (video.seeking || video.ended) return;
     const next = nextRate((video.currentTime - position) * FRAME_RATE, video.playbackRate);
     if (next === "seek") {
+      const startedAt = performance.now();
+      video.onseeked = () => {
+        this.#seekSeconds = (performance.now() - startedAt) / 1000;
+        video.onseeked = null;
+      };
       video.playbackRate = 1;
-      video.currentTime = position;
+      video.currentTime = position + this.#seekSeconds;
     } else if (next !== video.playbackRate) {
       video.playbackRate = next;
     }

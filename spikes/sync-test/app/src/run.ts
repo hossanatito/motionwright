@@ -274,8 +274,10 @@ async function playRun(test: Test, kind: RunKind, progress: Progress): Promise<R
     if (prepared.every((layer) => layer.status === "fulfilled")) {
       const share = (from: number, to: number) => (position: number) =>
         progress(from + (to - from) * position, `Playing ${name}`);
-      const played = await play(test, layers, manifest.frames, share(0.08, 0.72));
-      Object.assign(result, played);
+      const { measured, lostSound } = await play(test, layers, manifest.frames, share(0.08, 0.72));
+      Object.assign(result, measured);
+      // Sound is judged here only. Taking pictures, below, can itself make it skip.
+      if (lostSound) trouble.lostSound = true;
 
       const checked = Math.min(PLAYING_PICTURES_SECONDS * FRAME_RATE, manifest.frames);
       result.playingChecks = await photographWhilePlaying(test, layers, checked, share(0.72, 0.88));
@@ -347,8 +349,8 @@ async function play(test: Test, layers: Layer[], frames: number, progress: (shar
   }
   sound?.stop();
   for (const video of videos) video.element.pause();
-  if (clock.lostSound) trouble.lostSound = true;
-  return { ...measurement.result(), soundDriftMs: sound ? Math.round(clock.driftMs * 10) / 10 : null };
+  const soundDriftMs = sound ? Math.round(clock.driftMs * 10) / 10 : null;
+  return { measured: { ...measurement.result(), soundDriftMs }, lostSound: clock.lostSound };
 }
 
 /** Plays again with a picture about twice a second. Kept apart from the measured run, which pictures could slow. */
