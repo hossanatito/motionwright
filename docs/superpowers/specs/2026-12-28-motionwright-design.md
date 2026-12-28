@@ -190,6 +190,15 @@ One clock, in the editor screens, drives everything.
 
 Each engine renders its own clips with transparent backgrounds at the target size. FFmpeg then layers them over the footage in track order, applies fades and transitions, mixes the sound and writes an H.264 MP4. A rendered graphic is kept and reused until its source, settings, size or frame rate change, so a second export is faster. Each chosen size is exported in turn.
 
+## Transitions and effects
+
+The PRD says a graphic can sit over footage but cannot distort it, and that transition and effect plugins run in the same sandbox as graphics. So neither kind ever touches footage pixels:
+
+- **An effect is an overlay.** Film grain is a transparent graphic layered over the picture.
+- **A transition is a matte.** A wipe is an animated black-and-white shape. The editor and FFmpeg use it to reveal one clip over another.
+
+Both are rendered by an engine like any other graphic, so the clip shape and the export fixed in Phases 0 and 1 already carry them. Blurs, warps and colour changes of footage are outside the first release.
+
 ## Safety
 
 - **Graphics are untrusted.** A graphic's preview page runs in a sandboxed frame on its own address, served by Rust from that graphic's folder and the project's media only. It has no network access and cannot reach the app's commands. Renders in Chrome run with the same limits.
@@ -213,10 +222,12 @@ Detail is settled in the questions before Phase 2. The shape is fixed now so tha
 | Engine tests: preview, render, stills with real Chrome and FFmpeg | Linux session and GitHub |
 | Whole-app tests that drive the real window | GitHub, on Windows |
 | Windows installer built and attached | GitHub, on every push |
-| macOS build with screenshot comparison | GitHub, from Phase 1 |
+| macOS build with screenshot comparison (reported, does not block a phase) | GitHub, from Phase 1 |
 | Hands-on checklist for the phase | The owner, on their Windows PC |
 
 Code is written test-first. A phase is finished only when its automated checks pass on GitHub and the owner has run its hands-on checklist.
+
+**The Mac check is advisory until Phase 7.** From Phase 1 the Mac build must compile, and screenshots of the editor screens are compared with the same screens on Windows. Differences are listed for Phase 7, not fixed as they appear. Preview playback on the Mac is not required before Phase 7, where transparent video needs a different format because Safari's engine does not play transparent WebM.
 
 ## Phases
 
@@ -247,9 +258,13 @@ Phases follow the PRD's stages. Inside a phase the listed parts are built in par
 
 **Sync test.** A throwaway Tauri app plays one HyperFrames clip, one Remotion clip, footage and sound for 60 seconds. Every layer shows or reports its own frame number: the graphics draw it, the footage has it burned in, and the sound has a click each second. The app measures the widest gap between layers on every screen refresh and shows the result at the end. It then exports the same 60 seconds and compares sampled frames of the export with the preview.
 
-- It passes if every layer stays within one frame for the full 60 seconds, transparent graphics sit correctly over the footage, and the export matches the preview.
+- It runs at 1080p and 30 frames a second, twice: once with the graphics as live pages, and once with their Chrome-rendered versions swapped in.
+- It passes if, in both runs, every layer stays within one frame for the full 60 seconds and transparent graphics sit correctly over the footage, and if the export matches the swapped-in run.
+- "Matches" means the same content in the same place on the same frame, within a small tolerance for how each web engine smooths edges. It does not mean identical pixels.
+- The live run is also compared with the export. Differences there are reported, not failed, because the swap exists to hide them.
+- If only the live run fails to stay in sync, Tauri stays and the editor plays pre-rendered graphics only.
 - GitHub runs it automatically, but its Windows machines are slow and have no graphics card, so the result that counts is the one on the owner's PC.
-- If it fails, work stops. The fallbacks, in order, are playing only pre-rendered graphics, then revisiting Electron, as the PRD says.
+- If the swapped-in run fails, work stops and Electron is revisited, as the PRD says.
 - Remotion is installed only inside this throwaway folder, for this test.
 
 **App skeleton.** The repository layout above, an empty Tauri window that starts the Node helper and shows that it answered, the Cargo and pnpm workspaces, formatting and lint rules, the Apache 2.0 licence, and GitHub workflows that test on Linux and Windows and attach a Windows installer.
@@ -268,4 +283,4 @@ Phases follow the PRD's stages. Inside a phase the listed parts are built in par
 
 ## Decisions made by the builder, not the owner
 
-The owner chose the phase split, GitHub builds, and pull requests into `main`. Everything else in this document is the builder's call and is open to correction: Rust owning the project state, whole-frame time, settings as data, the preview page that follows the clock, sound leading the clock, JSON messages to the helper, and the repository layout.
+The owner chose the phase split, GitHub builds, and pull requests into `main`. Everything else in this document is the builder's call and is open to correction: the sync test's two runs and what counts as a match, the Mac check being advisory until Phase 7, transitions as mattes and effects as overlays, Rust owning the project state, whole-frame time, settings as data, the preview page that follows the clock, sound leading the clock, JSON messages to the helper, and the repository layout.
