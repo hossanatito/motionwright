@@ -44,7 +44,7 @@ beforeAll(async () => {
       }
     }
   } finally {
-    await rm(folder, { recursive: true, force: true });
+    await rm(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 }, 180_000);
 

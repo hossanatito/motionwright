@@ -82,7 +82,7 @@ The page follows; it never leads. It does not play by itself. The editor's clock
 
 `preparePreview` returns `{ root, entry }`. The app serves the folder `root` and opens `entry`, a path inside it with forward slashes. Everything the page needs must be in `root`, including fonts, scripts and the pictures its settings name. The values are fixed when the page is made.
 
-**When something changes,** the app prepares the preview again, gives the frame its new address, and the new page says `ready` in its turn. `connectPreview` then sends it the last frame that was asked for, so it goes back to where the old page was.
+**When something changes,** the app prepares the preview again, gives the frame its new address, and the new page says `ready` in its turn. `connectPreview` then sends it the last frame that was asked for, so it goes back to where the old page was. A last `shown` from the old page can still arrive after the editor has asked for the new one, so the editor disregards `shown` from then until the next `ready`.
 
 **A preview's `root` lasts until the app deletes it.** The app does that when the preview has been replaced or closed. Each call gives a new folder inside `workDir`. An engine never deletes or reuses an earlier one, because a page may still be loading from it.
 
@@ -154,14 +154,15 @@ default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval'; object-src 'none';
 
 - The editor's own policy lists only the graphics' addresses in `frame-src`, so a page cannot send its frame elsewhere.
 
-**The policy alone does not cut a page off from the network.** Tried in Chrome 159: a `preconnect` link, a WebRTC connection, and a page that tries to leave for another address each reach a server of the page's choosing, although nothing is loaded from it. The app must also block the network below the page. The tests' Chrome does it with two switches, and both are needed:
+**The policy alone does not cut a page off from the network.** Tried in Chrome 159: a `preconnect` link, a WebRTC connection, and a page that tries to leave for another address each reach a server of the page's choosing, although nothing is loaded from it. The app must also block the network below the page. The tests' Chrome does it with three switches, and all are needed:
 
 | Switch | Stops |
 | --- | --- |
 | `--proxy-server=http://127.0.0.1:9` | Connections, by sending them to a proxy that does not exist. `127.0.0.1` itself still works |
-| `--webrtc-ip-handling-policy=disable_non_proxied_udp` | WebRTC's UDP packets and name lookups, which go around a proxy |
+| `--webrtc-ip-handling-policy=disable_non_proxied_udp` | WebRTC's UDP packets, which go around a proxy |
+| `--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1` | Name lookups. WebRTC looks up the name of a TURN server reached over TCP even with the other two, and a graphic could put data in that name |
 
-A test in `packages/engine-api/test/follow.test.ts` counts the UDP packets that leave Chrome with and without them. The similar switch `--force-webrtc-ip-handling-policy` had no effect in Chrome 159. Neither switch has been tried in WebView2, whose version changes on its own: the app needs the same test there.
+A test in `packages/engine-api/test/follow.test.ts` counts the UDP packets and name lookups that WebRTC gets out of Chrome with and without them. The similar switch `--force-webrtc-ip-handling-policy` had no effect in Chrome 159. None of the three has been tried in WebView2, whose version changes on its own: the app needs the same test there.
 
 Renders run with the same limits.
 
