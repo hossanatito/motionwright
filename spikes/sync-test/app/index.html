@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>MotionWright Sync Test</title>
+  </head>
+  <body>
+    <main class="panel" data-screen="start" hidden>
+      <h1>Sync test</h1>
+      <p>
+        This checks whether graphics, footage and sound stay together on this computer. It takes about three minutes. You will see the
+        same one-minute video twice, and hear a click every second.
+      </p>
+      <p>Please leave the window alone until the result appears: do not move it, make it smaller or put another window over it.</p>
+      <button id="start" class="main" type="button">Start the test</button>
+    </main>
+
+    <section class="test" data-screen="test" hidden>
+      <div class="room"><div id="stage"></div></div>
+      <div class="bar">
+        <progress id="progress" max="1" value="0" aria-label="Test progress"></progress>
+        <span id="doing"></span>
+        <video id="pulse" muted playsinline aria-hidden="true"></video>
+      </div>
+    </section>
+
+    <main class="panel" data-screen="result" hidden>
+      <h1 id="verdict"></h1>
+      <ul id="details"></ul>
+      <p id="computer"></p>
+      <div class="buttons">
+        <button id="copy" class="main" type="button">Copy result</button>
+        <button id="save" type="button">Save result</button>
+        <button id="again" type="button">Run it again</button>
+      </div>
+      <p id="said" role="status"></p>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
