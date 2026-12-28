@@ -1,0 +1,31 @@
+# What Phase 0 leaves for Phase 1
+
+Things learned or put off while building the foundation. The Phase 1 plan must place each one in a task, or say why not.
+
+## Must be done
+
+- **Children end with the app.** Closing MotionWright normally ends its helper. A crash does not end what the helper started. Put the helper in a Windows job object, and a process group elsewhere, before it starts Chrome or FFmpeg.
+- **Time to clean up.** When the app closes, running jobs need a moment to delete their files before the helper is stopped.
+- **A hung helper.** A request has no time limit, because renders are long. The app needs another way to notice a helper that has stopped answering, and the window needs a limit on waiting for a command.
+- **No network for graphics.** A page's own policy still lets out preconnects, WebRTC and moving to another address. The window needs its own block below the page, like the switches listed in the [engine interface](../agreements/engine-interface.md), tested in WebView2 on Windows. The switches have only been tried in Chrome.
+- **Fonts and modules in previews.** Preview pages run on an opaque address, so the files must be served with `Access-Control-Allow-Origin: *`.
+- **HyperFrames' dependencies.** `npm audit` listed 11 high findings in the sync test's folder. Work out which can be reached from the plugin.
+
+## Worth knowing
+
+- **HyperFrames preview:** seek with `window.__player.renderSeek(seconds)`. `window.__hf.seek` works only inside its renderer.
+- **HyperFrames on Windows** logged "Timed out closing browser; forcing browser process shutdown" and two missing resources during a good render. A cancel must end Chrome at once and not ask it to close.
+- **Puppeteer on Windows** ends Chrome with `taskkill`. Check that this does not flash a console window in the app, and note that it has no time limit.
+- **Remotion** (Phase 5) renders only with its own FFmpeg. Never give it a `licenseKey`, because it then reports renders to its makers.
+- **Several videos at once:** Chrome halves the window's refresh rate when two or more videos of the same frame rate are showing. A 2-pixel video of another rate prevents it.
+- **A video's frame is announced before it can be seen.** Count it from its `expectedDisplayTime`.
+- **A video that has fallen behind** must seek to where the clock will be when the seek ends, or it never catches up.
+- **Transparent VP9** needs FFmpeg's `libvpx-vp9` decoder; its own decoder drops the transparency. Newer FFmpeg versions also need every colour mark set by hand.
+- **Keeping Chrome warm** between stills would need a `close` in the engine interface. Today each still starts Chrome.
+- **Checks on GitHub's Windows machines** run as an administrator, where WebView2 ignores its environment variables. `windows-app.yml` opens the debugging port with a machine policy instead.
+
+## Small things put off
+
+- `mw-runtime`: a crash dump that takes over a second loses the helper's exit code; a start that never returns holds a thread at exit.
+- Engine tests: a parent id that Windows has used again can show a false leftover program.
+- Chat edits need an edit of their own in Phase 2, because `setGraphicValue` marks a value as edited by hand.
