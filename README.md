@@ -24,6 +24,8 @@ cargo test --workspace
 
 - [Product requirements](docs/product-requirements.md)
 - [Build design](docs/superpowers/specs/2026-12-28-motionwright-design.md)
+- Agreements: [project format](docs/agreements/project-format.md), [engine interface](docs/agreements/engine-interface.md), [commands](docs/agreements/commands.md)
+- [Phase 0 checks on a PC](docs/checklists/phase-0.md)
 
 ## Licence
 
