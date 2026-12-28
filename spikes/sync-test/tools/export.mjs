@@ -5,7 +5,7 @@ import { mkdir, readdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 
 import { FPS } from "../graphics/shared/layout.js";
-import { BT709_TAGS, ffmpeg, isMain, readOptions } from "./lib.mjs";
+import { BT709_FILTER, BT709_TAGS, ffmpeg, isMain, readOptions } from "./lib.mjs";
 
 const SAMPLE_FRAMES = [0, 45, 299, 450, 899, 1200, 1500, 1799];
 
@@ -25,7 +25,7 @@ export function makeWebm(master, file) {
 /** Footage, then HyperFrames, then Remotion, with the sound. */
 async function makeExport({ seconds, out, work }) {
   const layer = "overlay=format=yuv444p10:alpha=straight";
-  const graph = `[0:v][1:v]${layer}[lower];[lower][2:v]${layer},format=yuv420p[picture]`;
+  const graph = `[0:v][1:v]${layer}[lower];[lower][2:v]${layer},format=yuv420p,${BT709_FILTER}[picture]`;
   await ffmpeg([
     ...["-i", path.join(out, "footage.mp4"), "-i", path.join(work, "hyperframes.mov"), "-i", path.join(work, "remotion.mov")],
     ...["-i", path.join(out, "sound.wav")],
