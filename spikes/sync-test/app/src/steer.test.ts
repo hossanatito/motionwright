@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { LeadIn, staysTogether } from "./measure.ts";
 import { Steering } from "./steer.ts";
 
 const FRAME_MS = 1000 / 30;
@@ -72,20 +73,27 @@ function play({ ms = 10_000, ...start }: Start & { ms?: number }) {
   return { decisions: video.decisions, video: video.aheadAt(at), steering: video.steering };
 }
 
-/** Three videos on one screen. Counts the refreshes at which the test would call them off, after `settled` ms. */
-function playTogether(ahead: number[], start: Start, ms = 25_000, settled = 5000) {
+/**
+ * Three videos on one screen. Counts the refreshes at which the test would call them off, from
+ * `countFrom` ms on, or from when the test itself would begin to measure.
+ */
+function playTogether(ahead: number[], start: Start, ms = 25_000, countFrom: number | "lead-in" = 5000) {
   random = 1;
   const videos = ahead.map((ahead, index) => new SimulatedVideo({ ...start, ahead, beat: index % (start.rhythm ?? 1) }));
   Steering.together(videos.map(({ steering }) => steering));
+  const leadIn = new LeadIn();
+  let measuring = false;
   let off = 0;
   for (let at = start.phase ?? 0; at < ms; at += 1000 / (start.hz ?? 60)) {
+    // As in the test itself: first what is on the screen now, and then what to do about it.
+    const settled = videos.every(({ steering }) => steering.settled);
     for (const video of videos) video.refresh(at);
-    const shown = videos.map((video) => video.shown);
-    const clock = Math.floor(at / FRAME_MS + 1e-6);
-    const apart = Math.max(...shown) - Math.min(...shown) > 1 || shown.some((frame) => Math.abs(frame - clock) > 1);
-    if (at > settled && apart) off++;
+    const [footage, hyperframes, remotion] = videos.map((video) => video.shown) as [number, number, number];
+    const sample = { at, clock: Math.floor(at / FRAME_MS + 1e-6), shown: { footage, hyperframes, remotion } };
+    measuring ||= countFrom === "lead-in" ? leadIn.isOver(sample, settled) : at > countFrom;
+    if (measuring && !staysTogether(sample)) off++;
   }
-  return { off, decisions: videos.map((video) => video.decisions) };
+  return { off, decisions: videos.map((video) => video.decisions), late: leadIn.late, stillCorrecting: leadIn.stillCorrecting };
 }
 
 describe("Steering", () => {
@@ -156,6 +164,14 @@ describe("Steering", () => {
       }
     });
 
+    it.each([60, 165])("from the moment measuring begins, wherever they start on a %d Hz screen", (hz) => {
+      random = 5;
+      const cases = Array.from({ length: 300 }, (_, index) => ({ ahead: [upTo(0.9), upTo(0.9), upTo(0.9)], phase: ((1 + upTo(1)) / 2) * (1000 / hz), noise: [0, 0.1, 0.2][index % 3]! }));
+      const results = cases.map(({ ahead, ...start }) => playTogether(ahead, { hz, ...start }, 5000, "lead-in"));
+      expect(results.filter(({ off }) => off > 0)).toEqual([]);
+      expect(results.filter(({ late, stillCorrecting }) => late.length > 0 || stillCorrecting)).toEqual([]);
+    });
+
     it("by moving only the one that is further from the clock, towards the clock", () => {
       const { decisions } = playTogether([0.6, -0.3, 0], { hz: 165 });
       expect(decisions.map((changes) => changes.map(({ next }) => next))).toEqual([[0.95, 1], [], []]);
@@ -181,6 +197,20 @@ describe("Steering", () => {
       show(second, 6, 12, -0.45);
       // `second` is as far off, but `first` has just been told to slow down.
       expect([first.decide(at(11)), second.decide(at(11))]).toEqual([0.95, 1]);
+    });
+
+    it("and does not call one settled that is about to give way", () => {
+      const [first, second] = [new Steering(60), new Steering(60)];
+      Steering.together([first, second]);
+      for (const steering of [first, second]) steering.restart(0);
+      expect(first.settled).toBe(false); // Nothing is known of it yet.
+      show(first, 1, 6, 0.5);
+      show(second, 1, 6, -0.4);
+      // When `first` was asked, nothing was known of `second`. It will slow down when asked again.
+      expect([first.decide(at(5)), second.decide(at(5))]).toEqual([1, 1]);
+      expect([first.settled, second.settled]).toEqual([false, true]);
+      expect(first.decide(at(5))).toBe(0.95);
+      expect(first.settled).toBe(false);
     });
 
     it("without following one that stands still", () => {

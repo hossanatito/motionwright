@@ -79,7 +79,7 @@ const widestGap = (shown: PerLayer<number>): number => {
 const furthestFromClock = ({ clock, shown }: Sample): number => Math.max(...LAYERS.map((layer) => Math.abs(clock - shown[layer])));
 
 /** What every moment of a run is held to. */
-const staysTogether = (sample: Sample): boolean =>
+export const staysTogether = (sample: Sample): boolean =>
   furthestFromClock(sample) <= FRAMES_ALLOWED && widestGap(sample.shown) <= FRAMES_ALLOWED;
 
 const rounded = (value: number, digits: number) => Number(value.toFixed(digits));
@@ -176,19 +176,23 @@ export class Measurement {
 /**
  * The time between the clock's start and the first sample. A live page needs a moment to answer its
  * first moving frame, and that answer is old by the time it comes, so measuring waits until every layer
- * has caught up with the clock. The report says at which frame that was, so a slow start stays visible.
+ * has caught up with the clock. It also waits until no video is being corrected, which can put it off
+ * once more. The report says at which frame that was, so a slow start stays visible.
  */
 export class LeadIn {
   /** The layers that did not get there in time. */
   late: LayerName[] = [];
+  /** A video was still being corrected when the time was up. No fault of a layer, so it is only noted. */
+  stillCorrecting = false;
   #startedAt: number | null = null;
 
-  /** Whether measuring begins with this refresh. */
-  isOver(sample: Sample): boolean {
+  /** Whether measuring begins with this refresh. `settled` says that no video is being corrected. */
+  isOver(sample: Sample, settled: boolean): boolean {
     const { at, clock, shown } = sample;
     this.#startedAt ??= at;
-    if (!staysTogether(sample) && at - this.#startedAt < LEAD_IN_LIMIT_MS) return false;
+    if (!(settled && staysTogether(sample)) && at - this.#startedAt < LEAD_IN_LIMIT_MS) return false;
     this.late = LAYERS.filter((layer) => Math.abs(clock - shown[layer]) > FRAMES_ALLOWED);
+    this.stillCorrecting = !settled;
     return true;
   }
 }
@@ -234,6 +238,8 @@ export type DrawnRun = Pick<Measured, "drawnHz" | "samples" | "samplesExpected">
 export interface TakenPictures {
   run: RunKind;
   taken: number;
+  /** Fewer than this are too few. */
+  wanted: number;
   unusable: number;
 }
 
@@ -260,7 +266,6 @@ export interface Trouble {
   noPictures: string | null;
   /** Paused pictures in which no layer at all could be read, so the picture itself is at fault. */
   unreadablePictures: number;
-  tooFewPictures: boolean;
   brokeOff: string | null;
 }
 
@@ -279,7 +284,6 @@ export const NO_TROUBLE: Trouble = {
   smallMarkers: false,
   noPictures: null,
   unreadablePictures: 0,
-  tooFewPictures: false,
   brokeOff: null,
 };
 
@@ -306,7 +310,10 @@ function tooSeldomDrawn({ run, drawnHz, samples, samplesExpected }: DrawnRun): R
   return [{ reason: `With ${RUN_WORDS[run]}, ${found}. A computer that is too busy to draw can cause this.`, advice: ADVICE_FOR_BUSY_PC }];
 }
 
-function tooFewOfUse({ run, taken, unusable }: TakenPictures): Reason[] {
+function tooFewOfUse({ run, taken, wanted, unusable }: TakenPictures): Reason[] {
+  if (taken < wanted) {
+    return [{ reason: `With ${RUN_WORDS[run]}, too few pictures of the window could be taken while it was playing.`, advice: ADVICE_FOR_BUSY_PC }];
+  }
   if (unusable <= taken / 2) return [];
   const why = "taking them slowed the playing, or a frame number could not be read";
   return [{ reason: `With ${RUN_WORDS[run]}, ${unusable} of the ${taken} pictures of the replay prove nothing: ${why}.`, advice: ADVICE_FOR_BUSY_PC }];
@@ -345,7 +352,6 @@ export function invalidReasons(trouble: Trouble): Reason[] {
     [trouble.smallMarkers, "The picture was too small for the frame numbers in it to be read. A larger window is needed.", LARGEST_WINDOW],
     [trouble.noPictures !== null, `The window could not be photographed: ${trouble.noPictures}`, SAME_AGAIN],
     [trouble.unreadablePictures > 0, `No frame number could be read in ${trouble.unreadablePictures} of the pictures of the window.`, SAME_AGAIN],
-    [trouble.tooFewPictures, "Too few pictures of the window could be taken while it was playing.", ADVICE_FOR_BUSY_PC],
   ];
   return [
     ...checks.filter(([found]) => found).map(([, reason, advice]) => ({ reason, advice })),

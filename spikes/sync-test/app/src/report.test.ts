@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { NO_TROUBLE, spreadOf } from "./measure.ts";
-import { type Reports, type RunResult, type Verdict, describeResult, judge, makeReport, problemsIn, replayProblems, resultText, runPasses, uselessPictures } from "./report.ts";
+import { type Reports, type RunResult, type Verdict, describeResult, judge, makeReport, picturesTaken, problemsIn, replayProblems, resultText, runPasses } from "./report.ts";
 
 const same = (frame: number) => ({ footage: frame, hyperframes: frame, remotion: frame });
 
@@ -27,6 +27,7 @@ const good = (): Omit<RunResult, "pass"> => ({
   offStretches: noStretches,
   soundClicks: { expected: 59, heard: 59, worstOffMs: 0.1 },
   steering,
+  stillCorrecting: false,
   problems: [],
 });
 const run = (kind: "live" | "swapped", changes: Partial<RunResult> = {}): RunResult => {
@@ -173,17 +174,20 @@ describe("the replay's pictures", () => {
 
   it("counts pictures of slowed moments and those without any number as of no use, and not those that show a fault", () => {
     const fault = [picture({ footage: 13, hyperframes: 10, remotion: 10 }), picture({ footage: 11, hyperframes: 9, remotion: 10 }), unread];
-    expect(uselessPictures("live", good(), [honest, apart, blank, ...fault])).toEqual([{ run: "live", taken: 6, unusable: 2 }]);
+    expect(picturesTaken("live", good(), [honest, apart, blank, ...fault], 4)).toEqual([{ run: "live", taken: 6, wanted: 4, unusable: 2 }]);
   });
 
   it("keeps a failed minute failed, however little its pictures prove", () => {
-    const verdict = (minute: Partial<RunResult>) => {
-      const live = run("live", { ...minute, playingChecks: [apart, apart, honest] });
-      return makeReport(machine, setting, { ...fine, pictures: uselessPictures("live", live, live.playingChecks) }, live, run("swapped")).verdict;
+    const verdict = (minute: Partial<RunResult>, playingChecks: RunResult["playingChecks"], wanted: number) => {
+      const live = run("live", { ...minute, playingChecks });
+      return makeReport(machine, setting, { ...fine, pictures: picturesTaken("live", live, playingChecks, wanted) }, live, run("swapped")).verdict;
     };
-    expect(verdict({})).toBe("not-valid");
-    expect(verdict({ samplesOverOneFrame: 1 })).toBe("pass-prerendered-only");
-    expect(verdict({ problems: ["too many frames were skipped"] })).toBe("pass-prerendered-only");
+    expect(verdict({}, [honest, honest], 2)).toBe("pass");
+    for (const [checks, wanted] of [[[apart, apart, honest], 2], [[honest], 2], [[], 2]] as const) {
+      expect(verdict({}, [...checks], wanted)).toBe("not-valid");
+      expect(verdict({ samplesOverOneFrame: 1 }, [...checks], wanted)).toBe("pass-prerendered-only");
+      expect(verdict({ problems: ["too many frames were skipped"] }, [...checks], wanted)).toBe("pass-prerendered-only");
+    }
   });
 
   it("are described in plain words", () => {
@@ -281,6 +285,13 @@ describe("describeResult", () => {
     expect(text).toMatch(/Rendered graphics: the sound's clock and the computer's were at most 25\.9 ms apart/);
     expect(text).toMatch(/Live graphics: 1795 of 1795 frames were shown.*60 times a second/);
     expect(text).toMatch(/Live graphics: .*began at frame 21/);
+  });
+
+  it("notes when measuring had to begin while a video was still being corrected, and does not fail the run for it", () => {
+    const text = words({}, run("live", { stillCorrecting: true }), run("swapped"));
+    expect(text).toMatch(/^Passed\n/);
+    expect(text).toMatch(/Live graphics: a video was still being brought to its place when measuring began/);
+    expect(words({}, run("live"), run("swapped"))).not.toMatch(/still being brought/);
   });
 
   it("says how each video was kept on time", () => {

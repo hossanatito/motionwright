@@ -133,7 +133,7 @@ describe("LeadIn", () => {
       const at = 5000 + refresh * (1000 / 60);
       const clock = 6 + Math.floor(refresh / 2);
       const shown = { footage: clock, hyperframes: at - 5000 < answersAfterMs ? 0 : clock - 1, remotion: clock };
-      if (leadIn.isOver({ at, clock, shown })) return { clock, late: leadIn.late };
+      if (leadIn.isOver({ at, clock, shown }, true)) return { clock, late: leadIn.late };
     }
     throw new Error("The lead-in never ended.");
   }
@@ -154,9 +154,21 @@ describe("LeadIn", () => {
 
   it("waits for layers that are each close to the clock but not to each other, as measuring would count them as off", () => {
     const leadIn = new LeadIn();
-    expect(leadIn.isOver({ at: 0, clock: 6, shown: { footage: 7, hyperframes: 5, remotion: 6 } })).toBe(false);
-    expect(leadIn.isOver({ at: 16, clock: 6, shown: { footage: 7, hyperframes: 6, remotion: 6 } })).toBe(true);
+    expect(leadIn.isOver({ at: 0, clock: 6, shown: { footage: 7, hyperframes: 5, remotion: 6 } }, true)).toBe(false);
+    expect(leadIn.isOver({ at: 16, clock: 6, shown: { footage: 7, hyperframes: 6, remotion: 6 } }, true)).toBe(true);
     expect(leadIn.late).toEqual([]);
+  });
+
+  it("waits until no video is being corrected, and begins anyway after two seconds without blaming a layer", () => {
+    const begin = (settledAfterMs: number) => {
+      const leadIn = new LeadIn();
+      let at = 0;
+      while (!leadIn.isOver({ at, clock: 6, shown: together(6) }, at >= settledAfterMs)) at += 20;
+      return { at, late: leadIn.late, stillCorrecting: leadIn.stillCorrecting };
+    };
+    expect(begin(0)).toEqual({ at: 0, late: [], stillCorrecting: false });
+    expect(begin(600)).toEqual({ at: 600, late: [], stillCorrecting: false });
+    expect(begin(Infinity)).toEqual({ at: 2000, late: [], stillCorrecting: true });
   });
 });
 
@@ -234,7 +246,7 @@ describe("invalidReasons", () => {
     ["markers are too small", { smallMarkers: true }, /small/],
     ["there are no pictures", { noPictures: "it is not available here" }, /not available here/],
     ["some pictures could not be read", { unreadablePictures: 3 }, /3 /],
-    ["too few pictures were taken while playing", { tooFewPictures: true }, /few/],
+    ["too few pictures were taken while playing", { pictures: [{ run: "live" as const, taken: 14, wanted: 15, unusable: 0 }] }, /With live graphics, too few pictures/],
     ["the test broke off", { brokeOff: "The disk is full." }, /The disk is full/],
   ])("says so when %s", (_, trouble, words) => {
     const reasons = invalidReasons({ ...fine, ...trouble });
@@ -260,7 +272,7 @@ describe("invalidReasons", () => {
   });
 
   it("wants at least half of a run's pictures to be of use", () => {
-    const pictures = (unusable: number) => ({ ...fine, pictures: [{ run: "swapped" as const, unusable, taken: 28 }] });
+    const pictures = (unusable: number) => ({ ...fine, pictures: [{ run: "swapped" as const, unusable, taken: 28, wanted: 15 }] });
     expect(invalidReasons(pictures(14))).toEqual([]);
     const [found, ...others] = reasonsWithAdvice(pictures(15));
     expect(others).toEqual([]);

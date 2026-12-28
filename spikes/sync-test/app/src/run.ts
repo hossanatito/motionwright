@@ -31,10 +31,10 @@ import {
   type Setting,
   emptyRun,
   makeReport,
+  picturesTaken,
   problemsIn,
   replayProblems,
   runPasses,
-  uselessPictures,
 } from "./report.ts";
 import { ClickCheckError, Sound, clicksInClip } from "./sound.ts";
 import { Steering } from "./steer.ts";
@@ -313,7 +313,9 @@ async function playRun(test: Test, kind: RunKind, progress: Progress): Promise<R
       const minute = { ...result, problems: [...result.problems] };
       const checked = Math.min(REPLAY_SECONDS * FRAME_RATE, manifest.frames);
       result.playingChecks = await photographWhilePlaying(test, layers, checked, share(0.72, 0.88));
-      trouble.pictures.push(...uselessPictures(kind, minute, result.playingChecks));
+      // When none can be taken at all, that is the reason, and is noted already.
+      const wanted = trouble.noPictures === null ? checked / FRAME_RATE / 2 : 0;
+      trouble.pictures.push(...picturesTaken(kind, minute, result.playingChecks, wanted));
       for (const problem of replayProblems(result.playingChecks)) addProblem(problem);
       progress(0.88, `Checking ${name} against the exported video`);
       result.pictureChecks = await photographPaused(test, layers, addProblem);
@@ -341,7 +343,7 @@ const reportsOf = (layers: Layer[]) => layers.map((layer) => layer.shown) as Rep
  * Plays from the first frame up to `frames` with every layer following the clock,
  * and measures on every refresh. Pressing play takes a video a moment, so the
  * sound joins the footage where it then is. Measuring starts once the sound has,
- * and every layer moves with it: usually less than half a second in.
+ * every layer moves with it and no video is being corrected: usually less than half a second in.
  */
 async function play(test: Test, layers: Layer[], frames: number, progress: (share: number) => void, now: Reached = { frame: null, reports: [] }) {
   const { sound, manifest, trouble } = test;
@@ -386,7 +388,7 @@ async function play(test: Test, layers: Layer[], frames: number, progress: (shar
       const [footage, hyperframes, remotion] = reportsOf(layers);
       const sample = { at, clock: frame, shown: { footage, hyperframes, remotion } };
       now.reports.push([footage, hyperframes, remotion]);
-      if (measurement === null && leadIn.isOver(sample)) {
+      if (measurement === null && leadIn.isOver(sample, videos.every(({ steering }) => steering.settled))) {
         measurement = new Measurement(frame, frames);
         for (const { steering } of videos) steering.startCounting();
       }
@@ -415,7 +417,7 @@ async function play(test: Test, layers: Layer[], frames: number, progress: (shar
   }
   const steering = Object.fromEntries(videos.map((video) => [video.name, video.steering.result()]));
   const measured = (measurement ?? new Measurement(firstFrame, frames)).result();
-  return { measured: { ...measured, soundDriftMs, soundClicks, steering }, problems, lostSound: clock.lostSound };
+  return { measured: { ...measured, soundDriftMs, soundClicks, steering, stillCorrecting: leadIn.stillCorrecting }, problems, lostSound: clock.lostSound };
 }
 
 /** Plays again with a picture about twice a second. Kept apart from the measured run, which pictures could slow. */
@@ -451,7 +453,6 @@ async function photographWhilePlaying(test: Test, layers: Layer[], frames: numbe
     await taking;
   }
 
-  if (trouble.noPictures === null && pictures.length < frames / FRAME_RATE / 2) trouble.tooFewPictures = true;
   const checks: PlayingCheck[] = [];
   for (const { bytes, ...when } of pictures) {
     const picture = await decodePng(bytes);

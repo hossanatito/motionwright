@@ -55,6 +55,11 @@ export class Steering {
     for (const steering of steerings) steering.#others = steerings.filter((other) => other !== steering);
   }
 
+  /** Playing at the usual speed, known to be close enough, and not about to give way to another video. */
+  get settled(): boolean {
+    return this.#average !== null && !this.#mustJoinAnother(this.#average);
+  }
+
   /** Forgets every frame up to `now`: the video starts, or has sought. */
   restart(now: number): void {
     this.#since = now;

@@ -73,6 +73,8 @@ export interface RunResult extends Measured {
   soundClicks: SoundClicks | null;
   /** How the videos were kept on time while measuring. */
   steering: Partial<PerLayer<SteeringNumbers>>;
+  /** Measuring had to begin while a video was still being corrected. */
+  stillCorrecting: boolean;
   pictureChecks: PictureCheck[];
   playingChecks: PlayingCheck[];
   /** What broke, in words. Any entry fails the run. */
@@ -112,6 +114,7 @@ export const emptyRun = (problems: string[] = []): RunResult => ({
   soundDriftMs: null,
   soundClicks: null,
   steering: {},
+  stillCorrecting: false,
   pictureChecks: [],
   playingChecks: [],
   problems,
@@ -175,13 +178,18 @@ export function replayProblems(checks: PlayingCheck[]): string[] {
 }
 
 /**
- * How many pictures cannot show whether the layers report truly at the usual pace: without any number,
+ * How many pictures were taken, and how many of them cannot show whether the layers report truly at the usual pace: without any number,
  * or slowed by the picture-taking. Nothing for a run whose measured minute, `minute`, has failed
  * already: that needs no pictures, and must not turn into a run that does not count.
  */
-export function uselessPictures(run: RunKind, minute: Pick<RunResult, "samplesOverOneFrame" | "problems">, checks: PlayingCheck[]): TakenPictures[] {
+export function picturesTaken(
+  run: RunKind,
+  minute: Pick<RunResult, "samplesOverOneFrame" | "problems">,
+  checks: PlayingCheck[],
+  wanted: number,
+): TakenPictures[] {
   if (minute.samplesOverOneFrame > 0 || minute.problems.length > 0) return [];
-  return [{ run, taken: checks.length, unusable: checks.filter((check) => nothingRead(check) || trulyApart(check)).length }];
+  return [{ run, taken: checks.length, wanted, unusable: checks.filter((check) => nothingRead(check) || trulyApart(check)).length }];
 }
 
 /** What a measured run's numbers show to be broken, apart from layers that were off. */
@@ -254,6 +262,7 @@ function describeMeasured(run: RunResult): string[] {
     `furthest from the clock at any moment: ${gaps}. Furthest between two layers: ${frames(run.worstBetweenLayers)}.`,
     `${run.framesShown} of ${run.framesExpected} frames were shown, and the window was drawn ${run.drawnHz} times a second. Measuring began at frame ${run.measuredFrom}.`,
   ];
+  if (run.stillCorrecting) lines.push("a video was still being brought to its place when measuring began, two seconds after the start.");
   if (run.samplesOverOneFrame > 0) {
     lines.push(`more than one frame off in ${run.samplesOverOneFrame} of ${run.samples} screen refreshes, ${describeStretches(run.offStretches)}`);
   }
