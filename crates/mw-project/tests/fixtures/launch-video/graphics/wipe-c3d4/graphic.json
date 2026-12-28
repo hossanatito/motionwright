@@ -1,0 +1,10 @@
+{
+  "formatVersion": 1,
+  "id": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d02",
+  "name": "Wipe",
+  "engine": { "id": "hyperframes", "version": "0.10.80" },
+  "length": 15,
+  "settings": [],
+  "values": {},
+  "editedByHand": []
+}
