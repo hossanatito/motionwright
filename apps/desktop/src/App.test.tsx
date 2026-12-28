@@ -104,6 +104,38 @@ test("a late answer to Try again does not undo a newer event", async () => {
   expect(screen.getByText("MotionWright is ready")).toBeDefined();
 });
 
+const UNREACHABLE = /window could not reach the rest of MotionWright/;
+
+test("says so when the app does not answer, and asks again", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.mocked(commands.appStatus).mockRejectedValue(new Error("not allowed"));
+  vi.mocked(commands.retryHelper)
+    .mockRejectedValueOnce(new Error("not allowed"))
+    .mockResolvedValue(status(ready));
+  render(<App />);
+  expect(await screen.findByText(UNREACHABLE)).toBeDefined();
+
+  await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByText(UNREACHABLE)).toBeDefined();
+  await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByText("MotionWright is ready")).toBeDefined();
+  expect(events.helperStatusChanged.listen).toHaveBeenCalledOnce();
+});
+
+test("listens again after listening was refused", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.mocked(events.helperStatusChanged.listen).mockRejectedValueOnce(new Error("not allowed"));
+  vi.mocked(commands.retryHelper).mockResolvedValue(status(starting));
+  render(<App />);
+  expect(await screen.findByText(UNREACHABLE)).toBeDefined();
+  expect(commands.appStatus).not.toHaveBeenCalled();
+
+  await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByText("Getting MotionWright ready…")).toBeDefined();
+  emit(ready);
+  expect(screen.getByText("MotionWright is ready")).toBeDefined();
+});
+
 test("stops listening when the screen goes away", async () => {
   vi.mocked(commands.appStatus).mockResolvedValue(status(ready));
   const { unmount } = render(<App />);
