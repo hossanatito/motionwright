@@ -76,6 +76,8 @@ pub enum SettingGroup {
     Other,
 }
 
+// Specta exports `f64` as `number | null`, because JSON has no NaN. Validation
+// refuses such numbers, so the fields are exported as `i32` is, as `number`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(
@@ -91,28 +93,28 @@ pub enum SettingKind {
     },
     Number {
         #[serde(serialize_with = "number")]
-        #[cfg_attr(feature = "specta", specta(type = f64))]
+        #[cfg_attr(feature = "specta", specta(type = i32))]
         default: f64,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
             serialize_with = "optional_number"
         )]
-        #[cfg_attr(feature = "specta", specta(type = Option<f64>))]
+        #[cfg_attr(feature = "specta", specta(type = Option<i32>))]
         min: Option<f64>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
             serialize_with = "optional_number"
         )]
-        #[cfg_attr(feature = "specta", specta(type = Option<f64>))]
+        #[cfg_attr(feature = "specta", specta(type = Option<i32>))]
         max: Option<f64>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
             serialize_with = "optional_number"
         )]
-        #[cfg_attr(feature = "specta", specta(type = Option<f64>))]
+        #[cfg_attr(feature = "specta", specta(type = Option<i32>))]
         step: Option<f64>,
     },
     Colour {
@@ -149,7 +151,7 @@ pub enum SettingValue {
     Text(String),
     Number(
         #[serde(serialize_with = "number")]
-        #[cfg_attr(feature = "specta", specta(type = f64))]
+        #[cfg_attr(feature = "specta", specta(type = i32))]
         f64,
     ),
     Toggle(bool),
