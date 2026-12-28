@@ -1,0 +1,383 @@
+//! The Node helper process. The app owns all state, so a helper can be restarted at any time.
+
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
+use tokio::time::timeout;
+
+use crate::protocol::{self, CANCELLED, HelperInfo, Incoming, PROTOCOL_VERSION};
+
+/// How long a helper has to exit after its input closes, before it is killed.
+const STOP_GRACE: Duration = Duration::from_secs(2);
+/// How long to keep reading what a helper wrote after it has exited. Only a program it
+/// started itself could keep its output open longer.
+const DRAIN_GRACE: Duration = Duration::from_millis(500);
+/// How many lines of the helper's log are kept to explain why it stopped.
+const LOG_LINES: usize = 20;
+
+/// What is needed to start the helper.
+#[derive(Debug, Clone)]
+pub struct HelperConfig {
+    /// The Node program.
+    pub node: PathBuf,
+    /// The helper's script.
+    pub script: PathBuf,
+    /// Extra environment variables for the helper.
+    pub env: Vec<(String, String)>,
+    /// How long the helper has to answer when it starts.
+    pub start_timeout: Duration,
+}
+
+/// Why the helper could not do something. The messages are shown to users.
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum HelperError {
+    #[error("The video engine could not be started. {0}")]
+    CannotStart(String),
+    #[error("The video engine did not answer in time.")]
+    TimedOut,
+    /// `last_log` holds the last lines the helper logged, one per line.
+    #[error("The video engine stopped unexpectedly.")]
+    Stopped { code: Option<i32>, last_log: String },
+    #[error(
+        "The video engine does not match this version of MotionWright (expected version \
+         {expected}, found version {found}). Installing MotionWright again should fix this."
+    )]
+    WrongProtocol { expected: u32, found: u32 },
+    #[error("The video engine reported a problem: {message}")]
+    Remote { code: i64, message: String },
+    #[error("The job was cancelled.")]
+    Cancelled,
+}
+
+type Answer = Result<Value, HelperError>;
+
+#[derive(Default)]
+struct State {
+    waiting: HashMap<u64, oneshot::Sender<Answer>>,
+    /// Set once the process has ended. Every later request gets this error.
+    ended: Option<HelperError>,
+}
+
+type Shared = Arc<Mutex<State>>;
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    // Nothing here leaves data half-changed if a thread panics.
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A running helper. Dropping it kills the process.
+pub struct Helper {
+    info: HelperInfo,
+    next_id: AtomicU64,
+    state: Shared,
+    /// Lines for the writer task. `None` closes the helper's input.
+    input: mpsc::UnboundedSender<Option<Vec<u8>>>,
+    ended: watch::Receiver<bool>,
+    /// Sending on this, or dropping it, kills the process.
+    kill: Option<oneshot::Sender<()>>,
+}
+
+impl Helper {
+    /// Starts the helper and waits for it to say hello.
+    pub async fn start(config: HelperConfig) -> Result<Helper, HelperError> {
+        let mut helper = Helper::spawn(&config)?;
+        match helper.hello(config.start_timeout).await {
+            Ok(info) => {
+                helper.info = info;
+                Ok(helper)
+            }
+            Err(error) => {
+                helper.kill().await;
+                Err(error)
+            }
+        }
+    }
+
+    pub fn info(&self) -> &HelperInfo {
+        &self.info
+    }
+
+    /// Asks the helper to do something and waits for the answer. There is no time limit;
+    /// dropping the returned future cancels the job.
+    pub async fn request(&self, method: &str, params: Value) -> Result<Value, HelperError> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (sender, answer) = oneshot::channel();
+        {
+            let mut state = lock(&self.state);
+            if let Some(error) = &state.ended {
+                return Err(error.clone());
+            }
+            state.waiting.insert(id, sender);
+        }
+        let _cancel = CancelOnDrop { helper: self, id };
+        self.send(protocol::line(Some(id), method, params));
+        answer.await.unwrap_or(Err(HelperError::Stopped {
+            code: None,
+            last_log: String::new(),
+        }))
+    }
+
+    /// Resolves when the process has ended.
+    pub async fn stopped(&self) {
+        // An error means the watching task is gone, and the process with it.
+        let _ = self.ended.clone().wait_for(|ended| *ended).await;
+    }
+
+    /// Closes the helper's input, which asks it to exit, and kills it if it has not
+    /// exited two seconds later.
+    pub async fn stop(mut self) {
+        let _ = self.input.send(None);
+        if timeout(STOP_GRACE, self.stopped()).await.is_err() {
+            self.kill().await;
+        }
+    }
+
+    async fn kill(&mut self) {
+        if let Some(kill) = self.kill.take() {
+            let _ = kill.send(());
+        }
+        self.stopped().await;
+    }
+
+    fn send(&self, line: Vec<u8>) {
+        // This fails only once the process has ended, which fails the request anyway.
+        let _ = self.input.send(Some(line));
+    }
+
+    async fn hello(&self, limit: Duration) -> Result<HelperInfo, HelperError> {
+        let params = json!({ "protocol": PROTOCOL_VERSION });
+        let answer = timeout(limit, self.request("helper/hello", params))
+            .await
+            .map_err(|_| HelperError::TimedOut)??;
+
+        let unreadable =
+            || HelperError::CannotStart("It gave an answer that could not be read.".into());
+        // Checked first, because another version may answer with other fields.
+        let found = answer["protocol"]
+            .as_u64()
+            .and_then(|found| u32::try_from(found).ok())
+            .ok_or_else(unreadable)?;
+        if found != PROTOCOL_VERSION {
+            return Err(HelperError::WrongProtocol {
+                expected: PROTOCOL_VERSION,
+                found,
+            });
+        }
+        serde_json::from_value(answer).map_err(|_| unreadable())
+    }
+
+    fn spawn(config: &HelperConfig) -> Result<Helper, HelperError> {
+        let script = plain_path(&config.script);
+        // Node would only report this as a long internal error.
+        if !script.is_file() {
+            return Err(HelperError::CannotStart(format!(
+                "A file it needs is missing: {}",
+                script.display()
+            )));
+        }
+
+        let node = plain_path(&config.node);
+        let mut command = Command::new(&node);
+        command
+            .arg(&script)
+            .envs(config.env.iter().cloned())
+            .env("HYPERFRAMES_NO_TELEMETRY", "1")
+            .env("DO_NOT_TRACK", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+
+        let mut child = command.spawn().map_err(|error| {
+            HelperError::CannotStart(format!(
+                "A program it needs could not be run: {} ({error})",
+                node.display()
+            ))
+        })?;
+        let (Some(stdin), Some(stdout), Some(stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            return Err(HelperError::CannotStart(
+                "It could not be connected to.".into(),
+            ));
+        };
+
+        let state = Shared::default();
+        let log = Arc::new(Mutex::new(VecDeque::new()));
+        let (input, lines) = mpsc::unbounded_channel();
+        let (kill, killed) = oneshot::channel();
+        let (end, ended) = watch::channel(false);
+
+        tokio::spawn(write_input(stdin, lines));
+        let answers = tokio::spawn(read_answers(stdout, state.clone()));
+        let logs = tokio::spawn(read_log(stderr, log.clone()));
+        tokio::spawn(watch_process(
+            child,
+            killed,
+            [answers, logs],
+            state.clone(),
+            log,
+            end,
+        ));
+
+        Ok(Helper {
+            info: HelperInfo::default(),
+            next_id: AtomicU64::new(1),
+            state,
+            input,
+            ended,
+            kill: Some(kill),
+        })
+    }
+}
+
+/// Tells the helper to give up on a request that nobody is waiting for any more.
+struct CancelOnDrop<'a> {
+    helper: &'a Helper,
+    id: u64,
+}
+
+impl Drop for CancelOnDrop<'_> {
+    fn drop(&mut self) {
+        // An answered request is no longer in the list.
+        if lock(&self.helper.state).waiting.remove(&self.id).is_some() {
+            let params = json!({ "requestId": self.id });
+            self.helper.send(protocol::line(None, "job/cancel", params));
+        }
+    }
+}
+
+async fn write_input(mut stdin: ChildStdin, mut lines: mpsc::UnboundedReceiver<Option<Vec<u8>>>) {
+    while let Some(Some(line)) = lines.recv().await {
+        if stdin.write_all(&line).await.is_err() || stdin.flush().await.is_err() {
+            break;
+        }
+    }
+    // Dropping `stdin` here closes the helper's input.
+}
+
+/// Calls `each` with every line, without its ending, until the pipe closes.
+async fn for_each_line(pipe: impl AsyncRead + Unpin, mut each: impl FnMut(&[u8])) {
+    let mut reader = BufReader::new(pipe);
+    let mut line = Vec::new();
+    while reader
+        .read_until(b'\n', &mut line)
+        .await
+        .is_ok_and(|read| read > 0)
+    {
+        each(line.trim_ascii_end());
+        line.clear();
+    }
+}
+
+async fn read_answers(stdout: impl AsyncRead + Unpin, state: Shared) {
+    for_each_line(stdout, |line| {
+        // Anything that is not an answer is ignored: stray output, and notifications such
+        // as `job/progress`, which nothing listens for yet.
+        let Ok(message) = serde_json::from_slice::<Incoming>(line) else {
+            return;
+        };
+        let (Some(id), None) = (message.id, message.method) else {
+            return;
+        };
+        let Some(waiting) = lock(&state).waiting.remove(&id) else {
+            return;
+        };
+        let answer = match message.error {
+            None => Ok(message.result),
+            Some(error) if error.code == CANCELLED => Err(HelperError::Cancelled),
+            Some(error) => Err(HelperError::Remote {
+                code: error.code,
+                message: error.message,
+            }),
+        };
+        let _ = waiting.send(answer);
+    })
+    .await;
+}
+
+async fn read_log(stderr: impl AsyncRead + Unpin, log: Arc<Mutex<VecDeque<String>>>) {
+    for_each_line(stderr, |line| {
+        let mut log = lock(&log);
+        if log.len() == LOG_LINES {
+            log.pop_front();
+        }
+        log.push_back(String::from_utf8_lossy(line).into_owned());
+    })
+    .await;
+}
+
+/// Waits for the process to end, then fails every request still waiting.
+async fn watch_process(
+    mut child: Child,
+    killed: oneshot::Receiver<()>,
+    readers: [JoinHandle<()>; 2],
+    state: Shared,
+    log: Arc<Mutex<VecDeque<String>>>,
+    end: watch::Sender<bool>,
+) {
+    let status = tokio::select! {
+        status = child.wait() => status,
+        _ = killed => {
+            let _ = child.start_kill();
+            child.wait().await
+        }
+    };
+
+    // Deliver what the helper wrote before it ended.
+    for mut reader in readers {
+        if timeout(DRAIN_GRACE, &mut reader).await.is_err() {
+            reader.abort();
+        }
+    }
+
+    let error = HelperError::Stopped {
+        code: status.ok().and_then(|status| status.code()),
+        last_log: Vec::from_iter(lock(&log).iter().cloned()).join("\n"),
+    };
+    let mut state = lock(&state);
+    for (_, waiting) in state.waiting.drain() {
+        let _ = waiting.send(Err(error.clone()));
+    }
+    state.ended = Some(error);
+    drop(state);
+    let _ = end.send(true);
+}
+
+/// Node cannot run a script given in Windows' long form (`\\?\C:\...`), which is how
+/// Windows and Tauri sometimes report where the app is installed.
+fn plain_path(path: &Path) -> PathBuf {
+    match path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path.to_path_buf(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_form_drive_paths_are_made_plain() {
+        let plain = |text| plain_path(Path::new(text));
+        assert_eq!(
+            plain(r"\\?\C:\Users\Zoë Smith\helper.mjs"),
+            Path::new(r"C:\Users\Zoë Smith\helper.mjs")
+        );
+        // Network and ordinary paths are left alone.
+        for text in [r"\\?\UNC\server\share\a", r"C:\a", "/usr/bin/node", "node"] {
+            assert_eq!(plain(text), Path::new(text));
+        }
+    }
+}
