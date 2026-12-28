@@ -1,0 +1,20 @@
+import { Writable } from "node:stream";
+
+// Standard output carries only protocol messages. Keep hold of it for those, and send
+// everything else that writes there (console.log and friends) to standard error. The server
+// is imported afterwards so that nothing loads before this is done.
+const writeToStdout = process.stdout.write.bind(process.stdout);
+process.stdout.write = process.stderr.write.bind(process.stderr);
+
+const output = new Writable({
+  write(chunk, _encoding, callback) {
+    writeToStdout(chunk, callback);
+  },
+});
+process.stdout.on("error", (error) => output.destroy(error));
+
+const { createServer } = await import("./server.ts");
+await createServer({ input: process.stdin, output, handlers: {} }).closed;
+
+// Exit once everything already written has left, without waiting for unfinished jobs.
+output.end(() => process.exit(0));
