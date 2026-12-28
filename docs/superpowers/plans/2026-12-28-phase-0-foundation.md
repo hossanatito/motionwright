@@ -247,7 +247,7 @@ export function connectPreview(frame: HTMLIFrameElement, handlers: { onReady(len
 export function defineEngineTests(name: string, setup: () => Promise<{ engine: Engine; ctx: EngineContext }>): void; // conformance.ts
 ```
 
-Rules the document states and the tests hold: `shown` is sent only after the frame has been drawn (two animation frames after `showFrame` settles is too slow; one `requestAnimationFrame` after it is the rule). If several `show` messages arrive while one is being drawn, only the newest is drawn next. The host accepts messages only from its own iframe's window. A frame past the end shows the last frame.
+Rules the document states and the tests hold: `shown` is sent only after the frame has been painted: after `showFrame` settles, wait for one `requestAnimationFrame`, and send `shown` from a `MessageChannel` task posted inside it. Sending from inside the animation frame itself is too early, because layout and paint come after it. If several `show` messages arrive while one is being drawn, only the newest is drawn next. The host accepts messages only from its own iframe's window. A frame past the end shows the last frame.
 
 - [ ] **Step 1: Write failing follow tests** with jsdom or a real Chrome page: ready then shown order; newest frame wins; messages from another window ignored; malformed messages ignored; a throwing `showFrame` sends `problem` and later frames still work; frames clamp to the length.
 - [ ] **Step 2: Implement** the two follow files. Expected: `pnpm --filter @motionwright/engine-api test` passes those.

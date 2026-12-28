@@ -9,13 +9,15 @@ It is for developers who already have an AI coding plan, and it targets Windows 
 ## Checks
 
 You need Node 22.24.0, pnpm 10.28.0 and Rust (the version is set in `rust-toolchain.toml`).
-Install the packages once with `pnpm install`, then run the four checks:
+Install the packages once with `pnpm install`, then run the checks (the engine tests also need Chrome and FFmpeg):
 
 ```sh
 pnpm lint
 pnpm typecheck
 pnpm test
-cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 ```
 
 ## Documents

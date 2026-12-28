@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Plain graphic</title>
+<style>
+  body { margin: 0; overflow: hidden; font: 10vmin sans-serif; }
+  #card { position: absolute; top: 30vh; left: 5vw; width: 50vw; height: 30vh; background: #204080; }
+  #card p { margin: 0; color: white; white-space: nowrap; overflow: hidden; }
+  #card img { height: 12vh; }
+</style>
+</head>
+<body>
+<div id="card"><p></p></div>
+<script>
+  window.graphic = {
+    length: 90,
+    settings: [
+      { id: "headline", label: "Headline", group: "text", type: "text", default: "Hello", maxLength: 80 },
+      { id: "logo", label: "Logo", group: "other", type: "image", default: null },
+    ],
+  };
+
+  const card = document.querySelector("#card");
+  const { headline = "Hello", logo } = window.graphicValues ?? {};
+  card.querySelector("p").textContent = headline;
+  if (logo) {
+    const picture = new Image();
+    picture.src = logo;
+    card.append(picture);
+    window.loaded = picture.decode();
+  }
+
+  window.showFrame = (n) => {
+    card.style.transform = `translateX(${n / 4}vw)`;
+  };
+</script>
+</body>
+</html>
