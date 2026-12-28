@@ -1,0 +1,30 @@
+{
+  "name": "motionwright-sync-test",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "Throwaway test of whether HyperFrames, Remotion, footage and sound stay together",
+  "type": "module",
+  "engines": {
+    "node": ">=22.24.0 <23"
+  },
+  "scripts": {
+    "test": "node --test \"tools/*.test.mjs\"",
+    "material": "node tools/build-material.mjs --seconds 60 --out app/public/material",
+    "check-material": "node tools/check-material.mjs app/public/material --seconds 60"
+  },
+  "dependencies": {
+    "@fontsource/inter": "6.0.1",
+    "@hyperframes/core": "0.10.80",
+    "@hyperframes/producer": "0.10.80",
+    "@remotion/bundler": "4.0.552",
+    "@remotion/player": "4.0.552",
+    "@remotion/renderer": "4.0.552",
+    "esbuild": "0.28.2",
+    "gsap": "3.15.1",
+    "playwright-core": "1.66.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "remotion": "4.0.552"
+  }
+}
