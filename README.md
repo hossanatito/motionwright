@@ -9,6 +9,12 @@ It is for developers who already have an AI coding plan, and it targets Windows 
 ## Checks
 
 You need Node 22.24.0, pnpm 10.28.0 and Rust (the version is set in `rust-toolchain.toml`).
+On Linux the Rust checks also need these packages (Ubuntu 24.04 names):
+
+```sh
+sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev libxdo-dev patchelf
+```
+
 Install the packages once with `pnpm install`, then run the checks (the engine tests also need Chrome and FFmpeg):
 
 ```sh
