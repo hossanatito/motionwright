@@ -1,0 +1,547 @@
+// The tests every engine must pass. Import this only from a test file: it needs Vitest, Chrome and
+// FFmpeg. `docs/agreements/engine-interface.md` says how to run it against a new engine.
+import { execFile } from "node:child_process";
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import type { Browser } from "puppeteer-core";
+import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "vitest";
+import { launchChrome, openPreview } from "./test-tools.js";
+import type {
+  Engine,
+  EngineContext,
+  GraphicTarget,
+  RenderFormat,
+  RenderRequest,
+  Setting,
+  Size,
+} from "./types.js";
+
+export { browserScript, launchChrome, testContext } from "./test-tools.js";
+
+const FRAME_RATE = { num: 30, den: 1 };
+const SMALL: Size = { width: 640, height: 360 };
+/** Long enough that a render of the whole graphic is still going when it is cancelled. */
+const LENGTH = 150;
+/** For one test or hook on a slow machine. The whole suite takes well under a minute on most. */
+const TIMEOUT = 60_000;
+
+const FORMATS: { format: RenderFormat; extension: string; codecs: string[] }[] = [
+  { format: "prores4444", extension: ".mov", codecs: ["prores"] },
+  { format: "webm-alpha", extension: ".webm", codecs: ["vp8", "vp9"] },
+  { format: "png-sequence", extension: "", codecs: ["png"] },
+];
+
+/**
+ * Defines a Vitest suite that holds an engine to the interface. `setup` runs once; the suite gives
+ * the engine a temporary `workDir` of its own in place of the one in `ctx`.
+ *
+ * It works on the graphic that `create` makes when no template is named. With its default settings
+ * that graphic must leave part of the picture empty and look different on every frame from 5 to 20.
+ * It must have a text setting and an image setting that both show on frame 10.
+ */
+export function defineEngineTests(
+  name: string,
+  setup: () => Promise<{ engine: Engine; ctx: EngineContext }>,
+): void {
+  describe(`${name} engine`, { timeout: TIMEOUT }, () => {
+    let engine: Engine;
+    let ctx: EngineContext;
+    let browser: Browser;
+    let root: string;
+    /** A project folder holding one graphic, which no test changes. */
+    let projectFolder: string;
+    let folder: string;
+
+    beforeAll(async () => {
+      const given = await setup();
+      engine = given.engine;
+      root = await mkdtemp(join(tmpdir(), "mw-engine-"));
+      ctx = { ...given.ctx, workDir: await newFolder("work") };
+      browser = await launchChrome(ctx.chromePath);
+      projectFolder = await newFolder("project");
+      folder = join(projectFolder, "graphics", "title");
+      await engine.create(ctx, { folder, length: LENGTH, frameRate: FRAME_RATE });
+    }, TIMEOUT);
+
+    afterAll(async () => {
+      await browser?.close();
+      // Windows can hold on to a file for a moment after the program using it has ended.
+      if (root) await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    }, TIMEOUT);
+
+    async function newFolder(...names: string[]): Promise<string> {
+      const path = join(root, ...names);
+      await mkdir(path, { recursive: true });
+      return path;
+    }
+
+    const target = (changes: Partial<GraphicTarget> = {}): GraphicTarget => ({
+      folder,
+      projectFolder,
+      values: {},
+      size: SMALL,
+      frameRate: FRAME_RATE,
+      ...changes,
+    });
+
+    let stills = 0;
+    async function still(frame: number, changes: Partial<GraphicTarget> = {}): Promise<Picture> {
+      const output = join(await newFolder("stills"), `${stills++}.png`);
+      await engine.still(ctx, { ...target(changes), frame, output }, { signal: neverCancelled() });
+      return onlyFrame(await readPictures(ctx, output, ["png"]));
+    }
+
+    /** Opens the preview, shows some frames in turn, and pictures the last one. */
+    async function preview(frames: number[], changes: Partial<GraphicTarget> = {}) {
+      const request = target(changes);
+      const page = await openPreview(
+        browser,
+        await engine.preparePreview(ctx, request),
+        request.size,
+      );
+      try {
+        await page.waitForReady();
+        for (const frame of frames) {
+          await page.show(frame);
+          await page.waitForShown(frame);
+        }
+        const file = await page.page.screenshot({ omitBackground: true });
+        const path = join(await newFolder("previews"), `${stills++}.png`);
+        await writeFile(path, file);
+        return {
+          picture: onlyFrame(await readPictures(ctx, path, ["png"])),
+          events: await page.events(),
+          refused: page.refused,
+        };
+      } finally {
+        await page.close();
+      }
+    }
+
+    async function settingId(type: Setting["type"]): Promise<string> {
+      const { settings } = await engine.describe(ctx, { folder, frameRate: FRAME_RATE });
+      const setting = settings.find((candidate) => candidate.type === type);
+      if (setting === undefined) throw new Error(`The starting graphic has no ${type} setting`);
+      return setting.id;
+    }
+
+    test("has a complete manifest", () => {
+      expect(engine.manifest).toEqual({
+        id: expect.stringMatching(/^[a-z0-9][a-z0-9-]*$/),
+        name: expect.stringMatching(/\S/),
+        version: expect.stringMatching(/\S/),
+        apiVersion: 1,
+        license: expect.stringMatching(/\S/),
+      });
+    });
+
+    test("creates a graphic of the asked length with no errors", async () => {
+      const description = await engine.describe(ctx, { folder, frameRate: FRAME_RATE });
+      expect(description.length).toBe(LENGTH);
+      expect(description.problems.filter((problem) => problem.severity === "error")).toEqual([]);
+      const ids = description.settings.map((setting) => setting.id);
+      expect(new Set(ids).size, "every setting has its own id").toBe(ids.length);
+      for (const setting of description.settings) expectSetting(setting);
+    });
+
+    test("reports a problem when the source is broken", async () => {
+      const broken = join(root, "broken");
+      await engine.create(ctx, { folder: broken, length: 30, frameRate: FRAME_RATE });
+      await cutFilesInHalf(broken);
+      const description = await engine.describe(ctx, { folder: broken, frameRate: FRAME_RATE });
+      expect(description.problems).toContainEqual(
+        expect.objectContaining({ severity: "error", message: expect.stringMatching(/\S/) }),
+      );
+    });
+
+    test("previews in an isolated page with no network", async () => {
+      const { picture, events, refused } = await preview([10]);
+      expect(events).toEqual([
+        { type: "ready", length: LENGTH },
+        { type: "shown", frame: 10 },
+      ]);
+      expect(refused, "requests from outside the preview folder").toEqual([]);
+      expectTransparentBackground(picture);
+    });
+
+    test("previews a frame the same whichever was shown before it", async () => {
+      const direct = await preview([10]);
+      const other = await preview([20]);
+      const goneBack = await preview([20, 10]);
+      expect(difference(direct.picture, other.picture)).toBeGreaterThan(SAME);
+      expect(difference(direct.picture, goneBack.picture)).toBeLessThanOrEqual(SAME);
+    });
+
+    test("takes a still at the asked size with a transparent background", async () => {
+      const picture = await still(10);
+      expect(sizeOf(picture)).toEqual(SMALL);
+      expectTransparentBackground(picture);
+    });
+
+    describe("rendering frames 5 to 15", () => {
+      let near: { 5: Picture; 6: Picture; 13: Picture; 14: Picture };
+
+      beforeAll(async () => {
+        const [five, six, thirteen, fourteen] = await Promise.all([
+          still(5),
+          still(6),
+          still(13),
+          still(14),
+        ] as const);
+        near = { 5: five, 6: six, 13: thirteen, 14: fourteen };
+      }, TIMEOUT);
+
+      test.each(FORMATS)("renders exactly those frames as $format", async (as) => {
+        const output = join(await newFolder(`range-${as.format}`), `graphic${as.extension}`);
+        const steps: [number, number][] = [];
+        const result = await engine.render(
+          ctx,
+          { ...target(), from: 5, to: 15, format: as.format, output },
+          {
+            signal: neverCancelled(),
+            progress: (done, total) => steps.push([done, total]),
+          },
+        );
+        expect(result).toEqual({ frames: 10 });
+
+        const frames = await readPictures(ctx, output, as.codecs);
+        expect(frames).toHaveLength(10);
+        for (const frame of frames) {
+          expect(sizeOf(frame)).toEqual(SMALL);
+          expectTransparentBackground(frame);
+        }
+
+        const first = frames[0] as Picture;
+        const last = frames[9] as Picture;
+        expect(
+          difference(first, near[5]),
+          "the first frame is frame 5, not its neighbour",
+        ).toBeLessThan(difference(first, near[6]));
+        expect(difference(first, near[5]), "frame 5 looks like its still").toBeLessThan(CLOSE);
+        expect(
+          difference(last, near[14]),
+          "the last frame is frame 14, not its neighbour",
+        ).toBeLessThan(difference(last, near[13]));
+
+        expect(steps.at(-1), "progress ends at the total").toEqual([10, 10]);
+        for (const [at, [done, total]] of steps.entries()) {
+          expect(total, "the total stays the same").toBe(10);
+          expect(done, "progress never goes down").toBeGreaterThanOrEqual(steps[at - 1]?.[0] ?? 0);
+        }
+      });
+    });
+
+    test.each(FORMATS)("stops within 5 seconds when cancelled, leaving no $format", async (as) => {
+      const outputs = await newFolder(`cancelled-${as.format}`);
+      const cancel = new AbortController();
+      const firstFrame = Promise.withResolvers<void>();
+      const outcome = engine
+        .render(
+          ctx,
+          {
+            ...target(),
+            from: 0,
+            to: LENGTH,
+            format: as.format,
+            output: join(outputs, `graphic${as.extension}`),
+          },
+          {
+            signal: cancel.signal,
+            progress: (done) => {
+              if (done > 0) firstFrame.resolve();
+            },
+          },
+        )
+        .then(
+          () => "it carried on to the end",
+          (error) => error,
+        );
+      // Gives an engine that carries on a chance to end before its files are taken from under it.
+      onTestFinished(async () => {
+        await Promise.race([outcome, wait(20_000)]);
+      }, TIMEOUT);
+
+      await Promise.race([firstFrame.promise, outcome]);
+      cancel.abort();
+      const late = wait(5000).then(() => "it was still rendering 5 seconds later");
+      expect(await Promise.race([outcome, late])).toMatchObject({ name: "RenderCancelled" });
+      expect(await readdir(outputs), "files left behind").toEqual([]);
+    });
+
+    test("does not begin work that is already cancelled", async () => {
+      const outputs = await newFolder("never-begun");
+      const signal = AbortSignal.abort();
+      const render: RenderRequest = {
+        ...target(),
+        from: 0,
+        to: 5,
+        format: "prores4444",
+        output: join(outputs, "graphic.mov"),
+      };
+      const picture = { ...target(), frame: 0, output: join(outputs, "graphic.png") };
+      const cancelled = { name: "RenderCancelled" };
+      await expect(engine.render(ctx, render, { signal, progress() {} })).rejects.toMatchObject(
+        cancelled,
+      );
+      await expect(engine.still(ctx, picture, { signal })).rejects.toMatchObject(cancelled);
+      expect(await readdir(outputs), "files left behind").toEqual([]);
+    });
+
+    test("shows a changed text setting", async () => {
+      const text = await settingId("text");
+      const [before, after] = await Promise.all([
+        still(10),
+        still(10, { values: { [text]: "Žebra" } }),
+      ]);
+      expect(difference(before, after)).toBeGreaterThan(SAME);
+    });
+
+    test("shows a picture from the project's media and from the graphic's own folder", async () => {
+      const image = await settingId("image");
+      const media = join(await newFolder("project", "media"), "my logo é.png");
+      await run(ctx.ffmpegPath, [
+        ...["-v", "error", "-f", "lavfi", "-i", "color=c=magenta:s=64x64"],
+        ...["-frames:v", "1", media],
+      ]);
+      const own = join(root, "project", "graphics", "own picture");
+      await engine.create(ctx, { folder: own, length: LENGTH, frameRate: FRAME_RATE });
+      await mkdir(join(own, "pictures"));
+      await copyFile(media, join(own, "pictures", "mark.png"));
+
+      const fromMedia = { values: { [image]: "media/my logo é.png" } };
+      const fromOwn = { folder: own, values: { [image]: "pictures/mark.png" } };
+      const none = { values: { [image]: "" } };
+
+      const stills = await Promise.all([still(10, none), still(10, fromMedia), still(10, fromOwn)]);
+      // Previews share one Chrome, where only the page in front is sure to keep drawing.
+      const previews = [
+        await preview([10], none),
+        await preview([10], fromMedia),
+        await preview([10], fromOwn),
+      ];
+      for (const { refused } of previews) {
+        expect(refused, "requests from outside the preview folder").toEqual([]);
+      }
+      for (const pictures of [stills, previews.map((preview) => preview.picture)]) {
+        const [without, media, own] = pictures as [Picture, Picture, Picture];
+        expect(difference(without, media)).toBeGreaterThan(SAME);
+        expect(difference(media, own)).toBeLessThanOrEqual(SAME);
+      }
+    });
+
+    test.each<Size>([
+      { width: 1920, height: 1080 },
+      { width: 1080, height: 1920 },
+    ])("works at $width by $height", async (size) => {
+      const output = join(await newFolder(`size-${size.width}`), "graphic.mov");
+      await engine.render(
+        ctx,
+        { ...target({ size }), from: 10, to: 12, format: "prores4444", output },
+        { signal: neverCancelled(), progress() {} },
+      );
+      const pictures = [
+        await still(10, { size }),
+        (await preview([10], { size })).picture,
+        ...(await readPictures(ctx, output, ["prores"])),
+      ];
+      expect(pictures).toHaveLength(4);
+      for (const picture of pictures) {
+        expect(sizeOf(picture)).toEqual(size);
+        expectTransparentBackground(picture);
+      }
+    });
+
+    test("works in folders with spaces and accents", async () => {
+      const home = await newFolder("Zoë Smith's vidéos");
+      const accented = target({ folder: join(home, "Título 1"), projectFolder: home });
+      const there = { ...ctx, workDir: await newFolder("Zoë Smith's vidéos", "work ü") };
+      const { folder } = accented;
+      await engine.create(there, { folder, length: 30, frameRate: FRAME_RATE });
+      const description = await engine.describe(there, { folder, frameRate: FRAME_RATE });
+      expect(description.length).toBe(30);
+
+      const page = await openPreview(
+        browser,
+        await engine.preparePreview(there, accented),
+        accented.size,
+      );
+      try {
+        await page.waitForReady();
+      } finally {
+        await page.close();
+      }
+
+      const video = join(home, "título é.mov");
+      await engine.render(
+        there,
+        { ...accented, from: 0, to: 2, format: "prores4444", output: video },
+        { signal: neverCancelled(), progress() {} },
+      );
+      expect(await readPictures(ctx, video, ["prores"])).toHaveLength(2);
+      const picture = join(home, "título é.png");
+      await engine.still(
+        there,
+        { ...accented, frame: 0, output: picture },
+        { signal: neverCancelled() },
+      );
+      expect(await readPictures(ctx, picture, ["png"])).toHaveLength(1);
+    });
+
+    test("has a guide for the AI", async () => {
+      expect(await engine.guide()).toMatch(/\S/);
+    });
+
+    // Last, so that everything above has had its chance to leave something behind.
+    test("keeps to its own part of the graphic's folder", async () => {
+      expect(await readdir(folder)).toEqual(["src"]);
+      const fresh = join(root, "fresh");
+      await engine.create(ctx, { folder: fresh, length: LENGTH, frameRate: FRAME_RATE });
+      expect(await fileList(folder)).toEqual(await fileList(fresh));
+    });
+  });
+}
+
+/** The most two pictures of the same frame may differ, on the scale of `difference`. */
+const SAME = 0.5;
+/** The most a frame may change by being stored as video. */
+const CLOSE = 12;
+
+interface Picture extends Size {
+  /** Red, green, blue and opacity, one byte each. */
+  pixels: Buffer;
+}
+
+function neverCancelled(): AbortSignal {
+  return new AbortController().signal;
+}
+
+function sizeOf({ width, height }: Size): Size {
+  return { width, height };
+}
+
+function onlyFrame(pictures: Picture[]): Picture {
+  expect(pictures).toHaveLength(1);
+  return pictures[0] as Picture;
+}
+
+function expectTransparentBackground({ pixels }: Picture): void {
+  let empty = 0;
+  let painted = 0;
+  for (let at = 3; at < pixels.length; at += 4) {
+    const opacity = pixels[at] as number;
+    // Video storage can leave a trace of opacity in an empty area.
+    if (opacity <= 4) empty++;
+    else if (opacity >= 128) painted++;
+  }
+  const share = (count: number) => count / (pixels.length / 4);
+  expect(share(empty), "share of the picture that is transparent").toBeGreaterThan(0.05);
+  expect(share(painted), "share of the picture that is painted").toBeGreaterThan(0.001);
+}
+
+/**
+ * How different two pictures look: the average gap between their colour values, 0 to 255, over the
+ * parts painted in either.
+ */
+function difference(a: Picture, b: Picture): number {
+  expect(sizeOf(a)).toEqual(sizeOf(b));
+  let total = 0;
+  let painted = 0;
+  for (let at = 0; at < a.pixels.length; at += 4) {
+    const opacityA = a.pixels[at + 3] as number;
+    const opacityB = b.pixels[at + 3] as number;
+    if (opacityA <= 4 && opacityB <= 4) continue;
+    painted++;
+    let gap = Math.abs(opacityA - opacityB);
+    for (let colour = at; colour < at + 3; colour++) {
+      // Weighted by opacity, as the colour of an invisible pixel means nothing.
+      const seenA = ((a.pixels[colour] as number) * opacityA) / 255;
+      const seenB = ((b.pixels[colour] as number) * opacityB) / 255;
+      gap += Math.abs(seenA - seenB);
+    }
+    total += gap / 4;
+  }
+  return painted === 0 ? 0 : total / painted;
+}
+
+/** Decodes a picture, a video, or a folder of pictures in name order. */
+async function readPictures(
+  ctx: EngineContext,
+  path: string,
+  codecs: string[],
+): Promise<Picture[]> {
+  if ((await stat(path)).isDirectory()) {
+    const names = (await readdir(path)).sort();
+    const each = names.map((name) => readPictures(ctx, join(path, name), codecs));
+    return (await Promise.all(each)).flat();
+  }
+
+  const probe = await run(ctx.ffprobePath, [
+    ...["-v", "error", "-select_streams", "v:0", "-of", "json"],
+    ...["-show_entries", "stream=codec_name,width,height", path],
+  ]);
+  const { codec_name: codec, width, height } = JSON.parse(probe.toString()).streams[0];
+  expect(codecs).toContain(codec);
+
+  // FFmpeg's own VP8 and VP9 decoders may drop transparency; these keep it.
+  const decoder = { vp8: ["-c:v", "libvpx"], vp9: ["-c:v", "libvpx-vp9"] }[codec as string] ?? [];
+  const decoded = await run(ctx.ffmpegPath, [
+    ...["-v", "error", ...decoder, "-i", path],
+    ...["-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"],
+  ]);
+  const bytes = width * height * 4;
+  return Array.from({ length: decoded.length / bytes }, (_, at) => ({
+    width,
+    height,
+    pixels: decoded.subarray(at * bytes, (at + 1) * bytes),
+  }));
+}
+
+async function run(program: string, args: string[]): Promise<Buffer> {
+  const { stdout } = await promisify(execFile)(program, args, {
+    encoding: "buffer",
+    maxBuffer: 512 * 1024 * 1024,
+    windowsHide: true,
+  });
+  return stdout;
+}
+
+async function fileList(folder: string): Promise<string[]> {
+  return (await readdir(folder, { recursive: true })).sort();
+}
+
+async function cutFilesInHalf(folder: string): Promise<void> {
+  for (const entry of await readdir(folder, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const file = join(entry.parentPath, entry.name);
+    const whole = await readFile(file);
+    await writeFile(file, whole.subarray(0, whole.length / 2));
+  }
+}
+
+function expectSetting(setting: Setting): void {
+  const defaults: Record<Setting["type"], unknown> = {
+    text: expect.any(String),
+    number: expect.any(Number),
+    colour: expect.stringMatching(/^#([0-9a-f]{6}|[0-9a-f]{8})$/i),
+    toggle: expect.any(Boolean),
+    choice: expect.any(String),
+    font: expect.any(String),
+    image: expect.toBeOneOf([expect.any(String), null]),
+  };
+  expect(Object.keys(defaults)).toContain(setting.type);
+  expect(setting).toMatchObject({
+    id: expect.stringMatching(/\S/),
+    label: expect.stringMatching(/\S/),
+    group: expect.toBeOneOf(["text", "colour", "font", "timing", "other"]),
+  });
+  expect(setting.default, `default of ${setting.id}`).toEqual(defaults[setting.type]);
+  if (setting.type === "choice") {
+    expect(setting.options.map((option) => option.value)).toContain(setting.default);
+  }
+}
+
+function wait(milliseconds: number): Promise<void> {
+  return new Promise((done) => setTimeout(done, milliseconds));
+}

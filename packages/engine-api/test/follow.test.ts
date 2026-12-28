@@ -14,7 +14,7 @@ import {
 // Both follow files run here as they do in the app: one in a plain page, one in an isolated frame.
 
 // Longer than the wait for a message, so that a missing one is reported by name.
-vi.setConfig({ testTimeout: 20_000 });
+vi.setConfig({ testTimeout: 20_000, hookTimeout: 20_000 });
 
 let browser: Browser;
 let root: string;
