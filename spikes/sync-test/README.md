@@ -31,10 +31,12 @@ npx tauri build --bundles nsis                                               # t
 "MotionWright Sync Test.exe" --auto report.json                              # runs without a click
 ```
 
+The test hears its own clicks on their way to the sound output, not from the speakers, so it asks the person about those.
+
 ## Showing the preview pages
 
 `preview/hyperframes/index.html` and `preview/remotion/index.html` are 1920×1080 pages with a clear background. Put each in a frame with `sandbox="allow-scripts"` and serve it with the policy in `PREVIEW_POLICY` in `tools/check-preview.mjs`, which is what the check uses. A page sends `{ mw: 1, type: "ready", length }`, then answers each `{ mw: 1, type: "show", frame }` with `{ mw: 1, type: "shown", frame }`, or with `{ mw: 1, type: "problem", message }`. HyperFrames' runtime also sends the host messages of its own, without `mw`; ignore them.
 
 ## Licences
 
-This folder is Apache 2.0. Remotion has its own licence, and is installed only here and only for this test.
+This folder is Apache 2.0. Remotion has its own licence, and is installed only here and only for this test. The installer carries the licences of what the page and the graphics are made with; `app/installer-files.mjs` gathers them.

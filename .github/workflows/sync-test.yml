@@ -134,6 +134,9 @@ jobs:
           name: sync-test-material
           path: spikes/sync-test/app/public/material
 
+      - name: Test the Windows program
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+
       - name: Build the installer
         run: npx tauri build --bundles nsis
 
@@ -143,15 +146,33 @@ jobs:
           path: spikes/sync-test/src-tauri/target/release/bundle/nsis/*-setup.exe
           if-no-files-found: error
 
-      - name: Run the test
-        timeout-minutes: 15
+      # As the owner will have it: installed, and here in a folder with a space and an accent.
+      - name: Install the app
+        timeout-minutes: 5
         run: |
           $programs = @(Get-ChildItem src-tauri/target/release -Filter *.exe)
           if ($programs.Count -ne 1) { throw "Expected one built program, found $($programs.Count): $($programs.Name -join ', ')" }
+          $installers = @(Get-ChildItem src-tauri/target/release/bundle/nsis -Filter *-setup.exe)
+          if ($installers.Count -ne 1) { throw "Expected one installer, found $($installers.Count): $($installers.Name -join ', ')" }
+
+          $folder = Join-Path $env:RUNNER_TEMP 'Zoë Smith\Sync Test'
+          # The installer needs /D last and without quotes.
+          $install = Start-Process $installers[0].FullName -ArgumentList '/S', "/D=$folder" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "The installer ended with $($install.ExitCode)." }
+          Get-ChildItem $folder -Recurse | Select-Object Length, FullName | Format-Table -AutoSize
+          foreach ($file in $programs[0].Name, 'material\footage.mp4', 'material\preview\remotion\index.html', 'licences\THIRD-PARTY-LICENCES.txt') {
+            if (-not (Test-Path "$folder\$file")) { throw "The installer left out $file." }
+          }
+          if (Test-Path "$folder\material\export.mp4") { throw 'The installer carries export.mp4, which the app does not use.' }
+          "INSTALLED_APP=$folder\$($programs[0].Name)" >> $env:GITHUB_ENV
+
+      - name: Run the installed app
+        timeout-minutes: 15
+        run: |
           New-Item $env:REPORT_FOLDER -ItemType Directory -Force | Out-Null
           $report = Join-Path $env:REPORT_FOLDER 'report.json'
 
-          $test = Start-Process $programs[0].FullName -ArgumentList '--auto', "`"$report`"" -PassThru
+          $test = Start-Process $env:INSTALLED_APP -ArgumentList '--auto', "`"$report`"" -PassThru
           $null = $test.Handle # without this, PowerShell loses the exit code
           $finished = $test.WaitForExit(10 * 60 * 1000)
           if (-not $finished) { taskkill /PID $test.Id /T /F }
@@ -185,17 +206,23 @@ jobs:
             "| Worst gap in frames: footage | $($live.worstGapFrames.footage) | $($swapped.worstGapFrames.footage) |"
             "| Worst gap in frames: HyperFrames | $($live.worstGapFrames.hyperframes) | $($swapped.worstGapFrames.hyperframes) |"
             "| Worst gap in frames: Remotion | $($live.worstGapFrames.remotion) | $($swapped.worstGapFrames.remotion) |"
+            "| Worst gap between two layers | $($live.worstBetweenLayers) | $($swapped.worstBetweenLayers) |"
             "| Moments over one frame | $($live.samplesOverOneFrame) of $($live.samples) | $($swapped.samplesOverOneFrame) of $($swapped.samples) |"
+            "| Separate stretches of those, and the longest in ms | $($live.offStretches.count), $($live.offStretches.longestMs) | $($swapped.offStretches.count), $($swapped.offStretches.longestMs) |"
+            "| Measuring began at frame | $($live.measuredFrom) | $($swapped.measuredFrom) |"
+            "| Window drawn, times a second | $($live.drawnHz) | $($swapped.drawnHz) |"
             "| Frames shown | $($live.framesShown) of $($live.framesExpected) | $($swapped.framesShown) of $($swapped.framesExpected) |"
             "| Sound drift in ms | $($live.soundDriftMs) | $($swapped.soundDriftMs) |"
+            "| Clicks sent to the sound output on time | $($live.soundClicks.heard) of $($live.soundClicks.expected) | $($swapped.soundClicks.heard) of $($swapped.soundClicks.expected) |"
             "| Widest spread in one photograph, in frames | $(& $worstSpread $live) | $(& $worstSpread $swapped) |"
             "| Photographs with a layer that could not be read | $(& $unread $live) | $(& $unread $swapped) |"
             "| Largest difference from the export, as a share of the picture | $(& $worstPicture $live) | $(& $worstPicture $swapped) |"
             ''
+            "Build $($report.build), $($report.startedAt). Window: $($report.window.width)×$($report.window.height) at scaling $($report.window.scaling)."
             "Screen: $($report.refreshHz) Hz. Machine: $($report.machine.cpu); $($report.machine.gpu); $($report.machine.memoryGb) GB; $($report.machine.os); WebView2 $($report.machine.webview)."
           )
           if (-not $report.valid) {
-            $lines += @('', 'The run is not valid because:') + @($report.invalidReasons | ForEach-Object { "- $_" })
+            $lines += @('', 'The run is not valid because:') + @($report.invalidReasons | ForEach-Object { "- $($_.reason) $($_.advice)" })
           }
           foreach ($run in @(@('live pages', $live), @('rendered versions', $swapped))) {
             if ($run[1].problems) { $lines += @('', "Problems with the $($run[0]):") + @($run[1].problems | ForEach-Object { "- $_" }) }
