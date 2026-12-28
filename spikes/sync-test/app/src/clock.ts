@@ -70,6 +70,11 @@ export class PlayClock {
     return this.#position;
   }
 
+  /** The second of the clip that belongs to a moment of the sound output. */
+  clipSecondAt(output: number): number {
+    return this.#start.clip + output - this.#start.output;
+  }
+
   #fromSystem(now: number): number {
     return this.#lastMoved.position + (now - this.#lastMoved.at) / 1000;
   }

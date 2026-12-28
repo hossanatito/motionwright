@@ -3,7 +3,7 @@
 import "./styles.css";
 
 import { host } from "./host.ts";
-import { type Report, describeResult } from "./report.ts";
+import { type Report, describeComputer, describeResult, resultText } from "./report.ts";
 import { runTest } from "./run.ts";
 
 const find = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
@@ -34,26 +34,38 @@ async function copy(text: string): Promise<void> {
   }
 }
 
-function showResult(report: Report): void {
-  const { title, lines } = describeResult(report);
-  const { machine, refreshHz } = report;
-  const json = JSON.stringify(report, null, 2);
-  const computer = [machine.cpu, machine.gpu, `${machine.memoryGb} GB of memory`, `${refreshHz} Hz screen`, machine.os, `WebView ${machine.webview}`];
-  find("#verdict").textContent = title;
-  find("#verdict").dataset.verdict = report.verdict;
-  find("#details").replaceChildren(
-    ...lines.map((line) => {
+function fillList(selector: string, lines: (string | Node)[][]): void {
+  find(selector).replaceChildren(
+    ...lines.map((parts) => {
       const item = document.createElement("li");
-      item.textContent = line;
+      item.append(...parts);
       return item;
     }),
   );
-  find("#computer").textContent = computer.join(" · ");
+}
+
+const strong = (text: string) => Object.assign(document.createElement("strong"), { textContent: text });
+
+function showResult(report: Report): void {
+  const { title, lead, reasons, measurements } = describeResult(report);
+  find("#verdict").textContent = title;
+  find("#verdict").dataset.verdict = report.verdict;
+  find("#lead").replaceChildren(...lead.map((line) => Object.assign(document.createElement("p"), { textContent: line })));
+  find("#why").hidden = reasons.length === 0;
+  fillList("#reasons", reasons.map(({ reason, advice }) => [strong(reason), ` ${advice}`]));
+  fillList("#measurements", measurements.map((line) => [line]));
+  find("#computer").textContent = describeComputer(report);
   const say = (text: string) => (find("#said").textContent = text);
   const failed = (error: unknown) => say(error instanceof Error ? error.message : String(error));
-  find("#copy").onclick = () => copy(json).then(() => say("Copied."), failed);
-  find("#save").onclick = () => host.saveReport(json).then((path) => say(`Saved to ${path}`), failed);
+  find("#copy").onclick = () => copy(resultText(report)).then(() => say("Copied."), failed);
+  find("#save").onclick = () => host.saveReport(JSON.stringify(report, null, 2)).then((path) => say(`Saved to ${path}`), failed);
   showScreen("result");
+}
+
+/** Warns about sound that is off. The test itself could not tell: it hears only what it sends to Windows. */
+async function warnOfSilence(): Promise<void> {
+  const { soundMuted } = await host.machineInfo();
+  find("#muted").hidden = soundMuted !== true;
 }
 
 find("#start").onclick = async () => showResult(await test());
@@ -68,4 +80,8 @@ if (host.auto) {
   }
 } else {
   showScreen("start");
+  const look = () => void warnOfSilence().catch(() => {});
+  look();
+  // The person may have gone to turn the sound on.
+  window.addEventListener("focus", look);
 }

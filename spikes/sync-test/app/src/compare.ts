@@ -23,6 +23,25 @@ const CHANNEL_LIMIT = 48;
 /** Below this many pixels a marker's square is mostly blurred edge. */
 const SMALLEST_SQUARE = 6;
 
+/** Pixels by which the two sides may be rounded apart, at 100% scaling. */
+const ROUNDING = 2;
+
+/**
+ * Where the stage is in a picture of the window. The picture counts the screen's pixels, and the page
+ * counts its own, which Windows scaling makes larger; so does rounding one of them.
+ */
+export function placeInPicture(
+  picture: { width: number; height: number },
+  window: { width: number; height: number; scaling: number },
+  stage: Rect,
+): Rect {
+  const scale = picture.width / window.width;
+  if (Math.abs(picture.height - window.height * scale) > ROUNDING * Math.max(1, window.scaling)) {
+    throw new Error(`a picture of ${picture.width}×${picture.height} does not match a window of ${window.width}×${window.height}.`);
+  }
+  return { x: stage.x * scale, y: stage.y * scale, width: stage.width * scale, height: stage.height * scale };
+}
+
 /** Part of a picture at another size; each new pixel is the average of the area it covers. */
 export function shrink(picture: Picture, from: Rect, width: number, height: number): Picture {
   const columns = coverage(from.x, from.width / width, width, picture.width);

@@ -9,6 +9,7 @@
 
 mod capture;
 mod files;
+mod state;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -41,6 +42,9 @@ struct MachineInfo {
     webview: String,
     /// Nothing when this system cannot tell.
     sound_output: Option<bool>,
+    /// Muted or at zero volume.
+    sound_muted: Option<bool>,
+    on_battery: Option<bool>,
 }
 
 #[tauri::command(async)]
@@ -70,19 +74,10 @@ fn machine_info() -> MachineInfo {
             System::kernel_version().unwrap_or_default()
         ),
         webview: tauri::webview_version().unwrap_or_default(),
-        sound_output: sound_output(),
+        sound_output: state::sound_output(),
+        sound_muted: state::sound_muted(),
+        on_battery: state::on_battery(),
     }
-}
-
-#[cfg(windows)]
-fn sound_output() -> Option<bool> {
-    // SAFETY: it takes nothing and only counts devices.
-    Some(unsafe { windows::Win32::Media::Audio::waveOutGetNumDevs() } > 0)
-}
-
-#[cfg(not(windows))]
-fn sound_output() -> Option<bool> {
-    None
 }
 
 /// The answer is raw bytes: a picture sent as JSON would be several times larger.

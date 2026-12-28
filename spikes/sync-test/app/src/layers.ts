@@ -9,6 +9,8 @@ const SHOW_LIMIT_MS = 5_000;
 
 export interface Layer {
   readonly name: LayerName;
+  /** Its name for people. */
+  readonly title: string;
   readonly element: HTMLElement;
   /** The frame it says is showing now; -1 before the first. */
   readonly shown: number;

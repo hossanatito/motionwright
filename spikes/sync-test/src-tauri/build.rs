@@ -1,9 +1,9 @@
 use std::fs::create_dir_all;
 
 fn main() {
-    // Compiling needs these folders only to exist. `tools/build-material.mjs` fills the first and
-    // `npm run build:page` the second, before the app is built to be used.
-    for folder in ["../app/public/material", "../app/dist"] {
+    // Compiling needs these folders only to exist. `npm run build:page` fills the first and
+    // `app/installer-files.mjs` the others, before the app is built to be used.
+    for folder in ["../app/dist", "files/material", "files/licences"] {
         create_dir_all(folder).unwrap_or_else(|error| panic!("could not create {folder}: {error}"));
     }
 

@@ -72,11 +72,11 @@ const windowPolicy = (graphicPort, filesPort) =>
  * Runs the test once and gives back its report.
  * `click` starts it with the button; otherwise it starts itself, as with `--auto`.
  */
-async function runOnce({ material = MATERIAL, soundOutput = true, click = false, pages = {}, inPage, during } = {}) {
+async function runOnce({ material = MATERIAL, soundOutput = true, click = false, pages = {}, files = {}, inPage, during } = {}) {
   const open = { "access-control-allow-origin": "*" };
   const graphic = await serve(path.join(material, "preview"), { ...open, "content-security-policy": PREVIEW_POLICY }, pages);
-  const files = await serve(material, open);
-  const app = await serve(path.join(APP, "dist"), { "content-security-policy": windowPolicy(graphic.port, files.port) });
+  const filesServer = await serve(material, open, files);
+  const app = await serve(path.join(APP, "dist"), { "content-security-policy": windowPolicy(graphic.port, filesServer.port) });
   const browser = await chromium.launch({
     executablePath: chromePath(),
     // A real 125% scale, as many laptops have. Playwright's own pretended scale cuts off the graphics' frames.
@@ -84,11 +84,13 @@ async function runOnce({ material = MATERIAL, soundOutput = true, click = false,
   });
   try {
     const page = await browser.newPage({ viewport: null });
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
     const complaints = [];
     page.on("console", (message) => message.type() === "error" && complaints.push(`${message.text()} ${message.location().url}`));
     page.on("pageerror", (error) => complaints.push(error.message));
 
     let saved;
+    let copied;
     let pictures = 0;
     const finished = new Promise((resolve) => {
       page.exposeFunction("syncTestFinish", resolve);
@@ -109,37 +111,41 @@ async function runOnce({ material = MATERIAL, soundOutput = true, click = false,
           auto,
           graphicAddress: `http://graphic.localhost:${graphicPort}/`,
           materialAddress: `http://material.localhost:${filesPort}/`,
-          machineInfo: async () => ({ cpu: "test", memoryGb: 1, os: "test", webview: navigator.userAgent, soundOutput }),
+          machineInfo: async () => ({ cpu: "test", memoryGb: 1, os: "test", webview: navigator.userAgent, soundOutput, soundMuted: true, onBattery: null }),
           capture: async () => Uint8Array.from(atob(await window.syncTestCapture()), (letter) => letter.charCodeAt(0)).buffer,
           saveReport: (json) => window.syncTestSave(json),
           finish: (code) => window.syncTestFinish(code),
         };
       },
-      { auto: !click, graphicPort: graphic.port, filesPort: files.port, soundOutput },
+      { auto: !click, graphicPort: graphic.port, filesPort: filesServer.port, soundOutput },
     );
     if (inPage) await page.addInitScript(inPage);
     await page.goto(`http://app.localhost:${app.port}/`);
     if (click) {
+      await page.getByText("Windows' sound is off").waitFor();
       await page.getByRole("button", { name: "Start the test" }).click();
       await page.getByRole("button", { name: "Save result" }).click({ timeout: 600_000 });
       await page.getByText("Saved to a file").waitFor();
+      await page.getByRole("button", { name: "Copy result" }).click();
+      await page.getByText("Copied.").waitFor();
+      copied = await page.evaluate(() => navigator.clipboard.readText());
     } else {
       await during?.(page);
       assert.equal(await finished, 0);
     }
-    return { report: saved, complaints };
+    return { report: saved, copied, complaints };
   } finally {
     await browser.close();
-    for (const { server } of [graphic, files, app]) server.close();
+    for (const { server } of [graphic, filesServer, app]) server.close();
   }
 }
 
-const summary = ({ refreshHz, shownAt, verdict, invalidReasons, runs }) => ({
-  ...{ verdict, refreshHz, shownAt, invalidReasons },
+const summary = ({ refreshHz, shownAt, window, build, startedAt, verdict, invalidReasons, runs }) => ({
+  ...{ verdict, refreshHz, shownAt, window, build, startedAt, invalidReasons: invalidReasons.map(({ reason }) => reason) },
   ...Object.fromEntries(
-    Object.entries(runs).map(([name, { pictureChecks, playingChecks, offMoments, ...run }]) => [
+    Object.entries(runs).map(([name, { pictureChecks, playingChecks, offStretches: { first, ...stretches }, ...run }]) => [
       name,
-      { ...run, spreads: playingChecks.map((check) => check.spread).join(" "), different: pictureChecks.map((check) => check.differentShare).join(" "), firstOffMoments: offMoments.slice(0, 5) },
+      { ...run, spreads: playingChecks.map((check) => check.spread).join(" "), different: pictureChecks.map((check) => check.differentShare).join(" "), offStretches: { ...stretches, first: first.slice(0, 5) } },
     ]),
   ),
 });
@@ -157,16 +163,43 @@ async function materialWithLateFootage() {
   return folder;
 }
 
+/** A graphic's page that is busy for `ms` when it is first asked to move, after all its warming up. */
+async function graphicWith(name, ms) {
+  const file = `${name}/index.html`;
+  const page = await readFile(path.join(MATERIAL, "preview", file), "utf8");
+  const script = `
+    let last = -1;
+    let held = null;
+    let done = false;
+    addEventListener("message", (event) => {
+      if (event.data?.type !== "show" || done) return;
+      const { frame } = event.data;
+      // The warm-up moves one frame at a time, and then goes back to 0 twice.
+      if (held === null && !(last === 0 && frame > 1)) return void (last = frame);
+      event.stopImmediatePropagation();
+      if (held === null) {
+        setTimeout(() => {
+          done = true;
+          dispatchEvent(new MessageEvent("message", { data: held, source: parent }));
+        }, ${ms});
+      }
+      held = event.data;
+    });`;
+  return { [file]: Buffer.from(page.replace("<head>", `<head><script>${script}</script>`)) };
+}
+
 const behind = (check) => Math.max(check.markers.hyperframes, check.markers.remotion) - check.markers.footage;
 const median = (values) => values.toSorted((a, b) => a - b)[Math.floor(values.length / 2)];
 
 /** What must be true of any run that was measured from end to end. */
-function assertMeasured(run, frames) {
-  assert.deepEqual(run.problems, []);
-  // Chrome may refresh a page that shows three 30-frame videos only 30 times a second.
+function assertMeasured(run, frames, problem = undefined) {
+  // Only the first: in a clip this short, a layer that is always late misses many of the frames too.
+  assert.equal(run.problems[0], problem);
   assert.ok(run.samples > frames / 2, `only ${run.samples} samples`);
-  assert.ok(run.framesExpected > frames - 30 && run.framesExpected <= frames, `framesExpected is ${run.framesExpected}`);
+  assert.equal(run.measuredFrom + run.framesExpected, frames);
+  assert.ok(run.framesExpected > frames - 60 && run.framesExpected <= frames, `framesExpected is ${run.framesExpected}`);
   assert.ok(run.playingChecks.length >= 2, `only ${run.playingChecks.length} pictures while playing`);
+  for (const { clock } of run.playingChecks) assert.ok(clock.asked >= run.measuredFrom - 30 && clock.answered >= clock.asked, JSON.stringify(clock));
   for (const { markers } of [...run.playingChecks, ...run.pictureChecks]) {
     for (const layer of LAYERS) assert.ok(Number.isInteger(markers[layer]), `${layer} could not be read: ${JSON.stringify(markers)}`);
   }
@@ -174,16 +207,20 @@ function assertMeasured(run, frames) {
 
 const checks = {
   "an ordinary run is measured, read and compared": async (manifest) => {
-    const { report, complaints } = await runOnce({ click: true });
+    const { report, copied, complaints } = await runOnce({ click: true });
     console.log(JSON.stringify(summary(report), null, 2));
     assert.deepEqual(complaints, []);
     assert.deepEqual(report.invalidReasons, []);
     assert.equal(report.valid, true);
     assert.ok(report.machine.gpu.length > 0);
+    assert.match(copied, /^(Passed|Did not pass)/);
+    assert.deepEqual(JSON.parse(copied.slice(copied.indexOf("\n{") + 1)), report);
     for (const run of Object.values(report.runs)) {
       assertMeasured(run, manifest.frames);
       assert.deepEqual(run.pictureChecks.map((check) => check.frame), manifest.sampleFrames);
       assert.ok(Number.isFinite(run.soundDriftMs));
+      assert.deepEqual({ ...run.soundClicks, worstOffMs: 0 }, { expected: manifest.seconds - 1, heard: manifest.seconds - 1, worstOffMs: 0 });
+      assert.ok(run.soundClicks.worstOffMs < 1);
     }
     for (const { frame, markers, differentShare } of report.runs.swapped.pictureChecks) {
       assert.deepEqual(markers, { footage: frame, hyperframes: frame, remotion: frame });
@@ -208,7 +245,7 @@ const checks = {
     console.log(JSON.stringify(summary(report), null, 2));
     assert.equal(report.verdict, "fail");
     for (const run of Object.values(report.runs)) {
-      assertMeasured(run, manifest.frames);
+      assertMeasured(run, manifest.frames, "footage was not moving with the clock a second after it started.");
       assert.equal(run.pass, false);
       assert.ok(run.worstGapFrames.footage >= 2);
       assert.ok(run.samplesOverOneFrame > run.samples / 2, "the delay was there on every refresh, but was not counted");
@@ -233,6 +270,45 @@ const checks = {
     }
   },
 
+  "a live page that answers its first moving frame late is waited for": async (manifest) => {
+    const { report } = await runOnce({ pages: await graphicWith("hyperframes", 500) });
+    console.log(JSON.stringify(summary(report), null, 2));
+    const { live } = report.runs;
+    assertMeasured(live, manifest.frames);
+    // Usually measuring begins at about frame 11. This page answered 15 frames after it was first asked to move.
+    assert.ok(live.measuredFrom >= 18, `measuring began at frame ${live.measuredFrom}`);
+    // The first moment measured is not off. Later ones can be, on a computer busy with something else.
+    assert.ok(live.offStretches.first.every(({ clock }) => clock > live.measuredFrom), "the late answer was measured");
+  },
+
+  "a live page that does not get moving fails its run by name": async () => {
+    const { report } = await runOnce({ pages: await graphicWith("hyperframes", 1600) });
+    console.log(JSON.stringify(summary(report), null, 2));
+    const { live, swapped } = report.runs;
+    assert.match(live.problems.join(), /HyperFrames was not moving with the clock/);
+    assert.doesNotMatch(live.problems.join(), /Remotion|footage/);
+    assert.equal(live.pass, false);
+    assert.deepEqual(swapped.problems, []);
+  },
+
+  "sound without its clicks, or with one in the wrong place, fails": async (manifest) => {
+    const clip = await readFile(path.join(MATERIAL, "sound.wav"));
+    const second = (clip.length - 44) / manifest.seconds;
+    const silent = Buffer.concat([clip.subarray(0, 44), Buffer.alloc(clip.length - 44)]);
+    // Everything from second 2 on comes 100 ms late.
+    const at = 44 + 1.5 * second;
+    const late = Buffer.concat([clip.subarray(0, at), Buffer.alloc(second / 10), clip.subarray(at, clip.length - second / 10)]);
+    for (const [sound, words] of [
+      [silent, /3 of its 3 clicks were missing, first at second 1/],
+      [late, /2 of its 3 clicks were missing, first at second 2[^]*2 clicks came at the wrong time, by up to 100 ms/],
+    ]) {
+      const { report } = await runOnce({ files: { "sound.wav": sound } });
+      console.log(JSON.stringify(summary(report), null, 2));
+      assert.equal(report.verdict, "fail");
+      for (const run of Object.values(report.runs)) assert.match(run.problems.join(" "), words);
+    }
+  },
+
   "a disturbed run counts for nothing, and one broken graphic does not stop the rest": async () => {
     const broken = '<!doctype html><script>parent.postMessage({ mw: 1, type: "problem", message: "It broke." }, "*")</script>';
     const { report } = await runOnce({
@@ -250,8 +326,9 @@ const checks = {
     assert.equal(report.verdict, "not-valid");
     assert.equal(report.valid, false);
     for (const words of [/no sound output/, /minimised/, /changed size/]) {
-      assert.ok(report.invalidReasons.some((reason) => words.test(reason)), `no reason matches ${words}`);
+      assert.ok(report.invalidReasons.some(({ reason }) => words.test(reason)), `no reason matches ${words}`);
     }
+    assert.ok(!report.invalidReasons.some(({ reason }) => /did not start/.test(reason)), "the click check does not work without a sound output");
     assert.match(report.runs.live.problems.join(), /It broke/);
     assert.equal(report.runs.live.pass, false);
     assert.ok(report.runs.swapped.samples > 0);
@@ -269,7 +346,7 @@ const checks = {
     });
     console.log(JSON.stringify(summary(report), null, 2));
     assert.equal(report.verdict, "not-valid");
-    assert.ok(report.invalidReasons.some((reason) => /stopped being drawn/.test(reason)));
+    assert.ok(report.invalidReasons.some(({ reason }) => /stopped being drawn/.test(reason)));
   },
 };
 
