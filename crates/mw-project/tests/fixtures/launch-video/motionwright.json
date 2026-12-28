@@ -1,0 +1,118 @@
+{
+  "formatVersion": 1,
+  "id": "1b6f0c52-3a0e-4d4b-9f57-0f4f3c9a1e01",
+  "name": "My launch video",
+  "frameRate": { "num": 30, "den": 1 },
+  "sizes": [
+    { "id": "16x9", "width": 1920, "height": 1080 },
+    { "id": "9x16", "width": 1080, "height": 1920 },
+    { "id": "1x1", "width": 1080, "height": 1080 }
+  ],
+  "tracks": [
+    {
+      "id": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f01",
+      "kind": "footage",
+      "name": "Footage",
+      "muted": false,
+      "hidden": false,
+      "clips": [
+        {
+          "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+          "source": { "type": "media", "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01" },
+          "start": 0,
+          "length": 90,
+          "trimStart": 15,
+          "speedPercent": 100,
+          "volumePercent": 80,
+          "fadeIn": 10,
+          "fadeOut": 0,
+          "fit": "cover",
+          "transitionIn": null
+        },
+        {
+          "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a02",
+          "source": { "type": "media", "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c03" },
+          "start": 75,
+          "length": 75,
+          "trimStart": 0,
+          "speedPercent": 100,
+          "volumePercent": 100,
+          "fadeIn": 0,
+          "fadeOut": 15,
+          "fit": "contain",
+          "transitionIn": { "matte": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d02", "length": 15 }
+        }
+      ]
+    },
+    {
+      "id": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f02",
+      "kind": "graphics",
+      "name": "Graphics",
+      "muted": false,
+      "hidden": false,
+      "clips": [
+        {
+          "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a03",
+          "source": { "type": "graphic", "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01" },
+          "start": 0,
+          "length": 90,
+          "trimStart": 0,
+          "speedPercent": 100,
+          "volumePercent": 100,
+          "fadeIn": 0,
+          "fadeOut": 12,
+          "fit": "cover",
+          "transitionIn": null
+        }
+      ]
+    },
+    {
+      "id": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f03",
+      "kind": "sound",
+      "name": "Music",
+      "muted": false,
+      "hidden": false,
+      "clips": [
+        {
+          "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a04",
+          "source": { "type": "media", "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c02" },
+          "start": 0,
+          "length": 150,
+          "trimStart": 0,
+          "speedPercent": 100,
+          "volumePercent": 60,
+          "fadeIn": 15,
+          "fadeOut": 30,
+          "fit": "cover",
+          "transitionIn": null
+        }
+      ]
+    }
+  ],
+  "media": [
+    {
+      "id": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01",
+      "file": "media/clip.mp4",
+      "kind": "video",
+      "length": 120,
+      "width": 64,
+      "height": 36,
+      "hasAudio": true
+    },
+    {
+      "id": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c02",
+      "file": "media/music.m4a",
+      "kind": "audio",
+      "length": 300,
+      "hasAudio": true
+    },
+    {
+      "id": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c03",
+      "file": "media/logo.png",
+      "kind": "image",
+      "width": 16,
+      "height": 16,
+      "hasAudio": false
+    }
+  ]
+}
