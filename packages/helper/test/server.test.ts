@@ -1,5 +1,5 @@
 import { PassThrough } from "node:stream";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createServer, type Handler } from "../src/server.ts";
 
 type Message = Record<string, unknown>;
@@ -46,6 +46,10 @@ const untilAborted: Handler = (_params, job) =>
   });
 
 describe("helper server", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("answers hello with the protocol and versions", async () => {
     const t = start();
     t.send(request(1, "helper/hello", { protocol: 1 }));
@@ -144,27 +148,117 @@ describe("helper server", () => {
     expect(signal?.aborted).toBe(true);
   });
 
-  it("answers a cancelled request once, even if its handler carries on", async () => {
-    let finish = () => {};
-    const t = start({
-      echo,
-      stubborn: async (_params, job) => {
-        await new Promise<void>((resolve) => {
-          finish = resolve;
-        });
-        job.progress(1, 1);
-        return "too late";
-      },
+  const cancel = (id: number) => ({
+    jsonrpc: "2.0",
+    method: "job/cancel",
+    params: { requestId: id },
+  });
+  const cancelledReply = (id: number) => ({
+    jsonrpc: "2.0",
+    id,
+    error: { code: -32001, message: "cancelled" },
+  });
+
+  /** A handler that does not stop when told to: the test says when it is over. */
+  function stubbornHandler() {
+    const running = { finish: (_result: string) => {}, job: undefined as Job | undefined };
+    const handler: Handler = (_params, job) =>
+      new Promise((resolve) => {
+        running.finish = resolve;
+        running.job = job;
+      });
+    return { running, handler };
+  }
+  type Job = Parameters<Handler>[1];
+
+  /** Lets what has been written arrive, without moving the clock. */
+  const settle = () => vi.advanceTimersByTimeAsync(0);
+
+  it("answers a cancelled request only once its handler has settled", async () => {
+    vi.useFakeTimers();
+    const { running, handler } = stubbornHandler();
+    const t = start({ echo, stubborn: handler });
+    t.send(request(1, "stubborn"));
+    t.send(cancel(1));
+    await vi.advanceTimersByTimeAsync(5999);
+    expect(t.received).toEqual([]);
+    running.job?.progress(1, 1);
+    running.finish("too late");
+    await settle();
+    expect(t.received).toEqual([cancelledReply(1)]);
+    // Nothing is left waiting that would keep the helper running.
+    expect(vi.getTimerCount()).toBe(0);
+    t.send(request(2, "echo", "next"));
+    await settle();
+    expect(t.received).toMatchObject([{ id: 1 }, { id: 2, result: "next" }]);
+  });
+
+  it("answers after 6 seconds if a cancelled handler does not settle", async () => {
+    vi.useFakeTimers();
+    const { running, handler } = stubbornHandler();
+    const t = start({ echo, stubborn: handler });
+    t.send(request(1, "stubborn"));
+    t.send(cancel(1));
+    // A second cancel does nothing, and does not start the wait again.
+    await vi.advanceTimersByTimeAsync(3000);
+    t.send(cancel(1));
+    await vi.advanceTimersByTimeAsync(2999);
+    expect(t.received).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(t.received).toEqual([cancelledReply(1)]);
+    running.finish("too late");
+    t.send(cancel(1));
+    t.send(request(2, "echo", "next"));
+    await settle();
+    expect(t.received).toMatchObject([{ id: 1 }, { id: 2, result: "next" }]);
+  });
+
+  it("waits for cancelled jobs to settle before closed resolves", async () => {
+    vi.useFakeTimers();
+    const { running, handler } = stubbornHandler();
+    const t = start({ stubborn: handler });
+    let closed = false;
+    void t.server.closed.then(() => {
+      closed = true;
     });
     t.send(request(1, "stubborn"));
-    t.send({ jsonrpc: "2.0", method: "job/cancel", params: { requestId: 1 } });
-    await t.replies(1);
-    finish();
-    t.send(request(2, "echo", "next"));
-    expect(await t.replies(2)).toMatchObject([
-      { id: 1, error: { code: -32001 } },
-      { id: 2, result: "next" },
-    ]);
+    t.input.end();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(running.job?.signal.aborted).toBe(true);
+    expect(closed).toBe(false);
+    running.finish("cleaned up");
+    await settle();
+    expect(closed).toBe(true);
+    expect(t.received).toEqual([cancelledReply(1)]);
+  });
+
+  it("gives up on jobs that have not settled 6 seconds after input closes", async () => {
+    vi.useFakeTimers();
+    const t = start({ stubborn: stubbornHandler().handler });
+    let closed = false;
+    void t.server.closed.then(() => {
+      closed = true;
+    });
+    t.send(request(1, "stubborn"));
+    t.input.end();
+    await vi.advanceTimersByTimeAsync(5999);
+    expect(closed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(closed).toBe(true);
+    expect(t.received).toEqual([cancelledReply(1)]);
+  });
+
+  it("is closed at once when no job is running", async () => {
+    vi.useFakeTimers();
+    const t = start();
+    let closed = false;
+    void t.server.closed.then(() => {
+      closed = true;
+    });
+    t.input.end();
+    await settle();
+    expect(closed).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("sends progress for a running job", async () => {

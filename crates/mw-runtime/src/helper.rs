@@ -16,8 +16,9 @@ use tokio::time::{sleep, timeout};
 
 use crate::protocol::{self, CANCELLED, HelperInfo, Incoming, PROTOCOL_VERSION};
 
-/// How long a helper has to exit after its input closes, before it is killed.
-const STOP_GRACE: Duration = Duration::from_secs(2);
+/// How long a helper has to exit after its input closes, before it is killed. A little longer
+/// than the 6 seconds it gives its jobs to stop (`CANCEL_LIMIT_MS` in packages/helper).
+const STOP_GRACE: Duration = Duration::from_secs(7);
 /// How long to wait for a killed process to end before giving up on hearing that it has.
 const KILL_GRACE: Duration = Duration::from_secs(2);
 /// How long a helper whose input or output has stopped working has to exit by itself.
@@ -157,7 +158,7 @@ impl Helper {
     }
 
     /// Closes the helper's input, which asks it to exit, and kills it if it has not
-    /// exited two seconds later.
+    /// exited seven seconds later.
     pub async fn stop(mut self) {
         let _ = self.input.send(None);
         if timeout(STOP_GRACE, self.stopped()).await.is_err() {
@@ -213,6 +214,9 @@ impl Helper {
         command
             .arg(&script)
             .envs(config.env.iter().cloned())
+            // Set for some other Node program, this could change how the helper runs or stop
+            // it from starting.
+            .env_remove("NODE_OPTIONS")
             .env("HYPERFRAMES_NO_TELEMETRY", "1")
             .env("DO_NOT_TRACK", "1")
             .stdin(Stdio::piped())

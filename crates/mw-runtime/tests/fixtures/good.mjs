@@ -14,7 +14,12 @@ let held;
 
 const input = createInterface({ input: process.stdin });
 input.on("close", () => {
-  if (process.env.MARK) writeFileSync(process.env.MARK, "input closed");
+  if (!process.env.MARK) return;
+  // With CLEANUP_MS set it takes that long to leave, as a helper with a job to clean up does.
+  setTimeout(
+    () => writeFileSync(process.env.MARK, "input closed"),
+    Number(process.env.CLEANUP_MS ?? 0),
+  );
 });
 input.on("line", (text) => {
   const { id, method, params } = JSON.parse(text);

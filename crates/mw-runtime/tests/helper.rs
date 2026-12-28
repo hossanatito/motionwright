@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use mw_runtime::{Helper, HelperConfig, HelperError};
 use serde_json::{Value, json};
@@ -199,6 +199,20 @@ async fn environment_is_passed_on_with_tracking_off() {
     }
 }
 
+/// Options meant for some other Node program must not change how the helper runs.
+#[tokio::test]
+async fn node_options_are_not_passed_on() {
+    let mut config = config("good.mjs");
+    config
+        .env
+        .push(("NODE_OPTIONS".into(), "--no-warnings".into()));
+    let helper = start(config).await;
+    assert_eq!(
+        ask(&helper, "env", json!("NODE_OPTIONS")).await.unwrap(),
+        Value::Null
+    );
+}
+
 #[tokio::test]
 async fn answers_match_requests_out_of_order() {
     let helper = start(config("good.mjs")).await;
@@ -259,6 +273,28 @@ async fn stop_closes_input_and_lets_the_helper_exit() {
     config
         .env
         .push(("MARK".into(), mark.to_str().unwrap().into()));
+    let helper = start(config).await;
+    let asked = Instant::now();
+    timeout(PATIENCE, helper.stop()).await.unwrap();
+    assert_eq!(std::fs::read_to_string(mark).unwrap(), "input closed");
+    // Nothing is waited for when there is nothing to clean up.
+    assert!(
+        asked.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        asked.elapsed()
+    );
+}
+
+/// The helper gives its cancelled jobs up to 6 seconds to stop before it leaves.
+#[tokio::test]
+async fn stop_waits_for_a_helper_that_is_still_cleaning_up() {
+    let temp = tempfile::tempdir().unwrap();
+    let mark = temp.path().join("mark");
+    let mut config = config("good.mjs");
+    config
+        .env
+        .push(("MARK".into(), mark.to_str().unwrap().into()));
+    config.env.push(("CLEANUP_MS".into(), "6000".into()));
     let helper = start(config).await;
     timeout(PATIENCE, helper.stop()).await.unwrap();
     assert_eq!(std::fs::read_to_string(mark).unwrap(), "input closed");
