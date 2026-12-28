@@ -6,7 +6,8 @@ import type { FromPage, ToPage } from "./types.js";
  * Drives the preview page in `frame`. Connect before setting the frame's address, or the page's
  * `ready` may be missed.
  *
- * A frame shown before the page is ready is kept, and the newest one is sent once it is.
+ * The last frame asked for is kept, and sent whenever a page says it is ready. So a frame may be
+ * asked for before the page has loaded, and a page that loads again goes back to that frame.
  */
 export function connectPreview(
   frame: HTMLIFrameElement,
@@ -17,10 +18,11 @@ export function connectPreview(
   },
 ): { show(frame: number): void; close(): void } {
   let ready = false;
-  let waiting: number | undefined;
+  let wanted: number | undefined;
   let closed = false;
 
-  const send = (wanted: number) => {
+  const sendWanted = () => {
+    if (!ready || closed || wanted === undefined) return;
     const message: ToPage = { mw: 1, type: "show", frame: wanted };
     // An isolated frame's origin is "null", which cannot be named as a target.
     frame.contentWindow?.postMessage(message, "*");
@@ -32,10 +34,14 @@ export function connectPreview(
     const message = readMessage(event.data);
     if (message === undefined) return;
     if (message.type === "ready") {
-      ready = true;
-      handlers.onReady(message.length);
-      if (waiting !== undefined) send(waiting);
-      waiting = undefined;
+      // The handler may ask for a frame, which then takes the place of the one kept.
+      ready = false;
+      try {
+        handlers.onReady(message.length);
+      } finally {
+        ready = true;
+        sendWanted();
+      }
     } else if (message.type === "shown") {
       handlers.onShown(message.frame);
     } else {
@@ -45,10 +51,9 @@ export function connectPreview(
   window.addEventListener("message", listen);
 
   return {
-    show(wanted) {
-      if (closed) return;
-      if (ready) send(wanted);
-      else waiting = wanted;
+    show(frame) {
+      wanted = frame;
+      sendWanted();
     },
     close() {
       closed = true;

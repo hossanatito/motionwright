@@ -1,7 +1,8 @@
+import { createSocket } from "node:dgram";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Browser } from "puppeteer-core";
+import puppeteer, { type Browser } from "puppeteer-core";
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import {
   browserScript,
@@ -40,7 +41,7 @@ async function open(script: string): Promise<OpenPreview> {
   await writeFile(
     join(root, "index.html"),
     `<!doctype html><p id="frame"></p><script type="module">
-      import { followHost } from "./follow-page.js";
+      import { followHost, reportProblem } from "./follow-page.js";
       ${script}
     </script>`,
   );
@@ -72,7 +73,7 @@ test("says ready with the length, then answers a frame with shown", async () => 
   expect(await inPage(`document.querySelector("#frame").textContent`)).toBe("12");
 });
 
-test("says shown one animation frame after the drawing settles, and no sooner", async () => {
+test("waits for one animation frame after the drawing settles, and no more", async () => {
   const page = await open(`
     globalThis.log = [];
     globalThis.waiting = [];
@@ -95,6 +96,33 @@ test("says shown one animation frame after the drawing settles, and no sooner", 
 
   await inPage("waiting.shift()(0)");
   await page.waitForShown(3);
+});
+
+test("says shown only after the browser has laid the frame out", async () => {
+  // The observer reports in the middle of a screen refresh: after the animation frames, once layout
+  // is done. Its report and `shown` reach the editor in the order they were sent.
+  const page = await open(`
+    const box = document.querySelector("#frame");
+    new ResizeObserver(() => {
+      if (box.dataset.frame) reportProblem("laid out " + box.dataset.frame);
+    }).observe(box);
+    followHost({ length: 30, showFrame: (n) => {
+      box.dataset.frame = n;
+      box.style.width = n + 10 + "px";
+    } });
+  `);
+  await page.waitForReady();
+  for (const frame of [4, 5, 6]) {
+    await page.show(frame);
+    await page.waitForShown(frame);
+  }
+  await settle();
+  expect((await page.events()).slice(1)).toEqual(
+    [4, 5, 6].flatMap((frame) => [
+      { type: "problem", message: `laid out ${frame}` },
+      { type: "shown", frame },
+    ]),
+  );
 });
 
 test("draws only the newest of the frames that arrive during a drawing", async () => {
@@ -235,6 +263,80 @@ test("a frame asked for before the page is ready is shown once it is", async () 
   ]);
 });
 
+test("a frame asked for while the editor hears ready replaces an earlier one", async () => {
+  const page = await open(`
+    globalThis.drawn = [];
+    await new Promise((done) => setTimeout(done, 300));
+    followHost({ length: 90, showFrame: (n) => { drawn.push(n); } });
+  `);
+  await page.page.evaluate(() => {
+    const host = globalThis as unknown as {
+      preview: { show(frame: number): void };
+      whenReady(): void;
+    };
+    host.whenReady = () => host.preview.show(50);
+  });
+  await page.show(3);
+  await page.waitForShown(50);
+  await settle();
+  expect(await inPage("drawn")).toEqual([50]);
+});
+
+/** Loads the page again, as the editor does after a settings change. */
+const reload = (page: OpenPreview, ...frames: number[]) =>
+  page.page.evaluate((list) => {
+    const { preview } = globalThis as unknown as { preview: { show(frame: number): void } };
+    const frame = document.querySelector("iframe") as HTMLIFrameElement;
+    const address = frame.src;
+    frame.src = address;
+    for (const wanted of list) preview.show(wanted);
+  }, frames);
+
+test("a page that loads again shows the frame it was on", async () => {
+  const page = await open("followHost({ length: 90, showFrame() {} });");
+  await page.show(40);
+  await page.waitForShown(40);
+  await reload(page);
+  await vi.waitFor(
+    async () =>
+      expect(await page.events()).toEqual([
+        { type: "ready", length: 90 },
+        { type: "shown", frame: 40 },
+        { type: "ready", length: 90 },
+        { type: "shown", frame: 40 },
+      ]),
+    5000,
+  );
+});
+
+test("a frame asked for while a page loads again is not lost", async () => {
+  const page = await open("followHost({ length: 90, showFrame() {} });");
+  await page.show(40);
+  await page.waitForShown(40);
+  await reload(page, 41, 42);
+  await vi.waitFor(
+    async () =>
+      expect((await page.events()).slice(-2)).toEqual([
+        { type: "ready", length: 90 },
+        { type: "shown", frame: 42 },
+      ]),
+    5000,
+  );
+});
+
+test("a page that cannot get ready can say why", async () => {
+  const page = await open(`
+    reportProblem(new Error("the font did not load"));
+    reportProblem("nor did the logo");
+  `);
+  await page.waitForProblem();
+  await settle();
+  expect(await page.events()).toEqual([
+    { type: "problem", message: "the font did not load" },
+    { type: "problem", message: "nor did the logo" },
+  ]);
+});
+
 test("nothing is heard after close", async () => {
   const page = await open(`
     globalThis.drawn = [];
@@ -278,4 +380,46 @@ test("a page that sends its frame elsewhere is stopped and found out", async () 
   await vi.waitFor(() =>
     expect(page.refused).toEqual([expect.stringContaining("https://example.com")]),
   );
+});
+
+test("Chrome sends nothing off the machine for WebRTC", async () => {
+  const outside = Object.values(networkInterfaces())
+    .flat()
+    .find((address) => address?.family === "IPv4" && !address.internal);
+  if (!outside) throw new Error("This test needs a network address besides 127.0.0.1");
+  const listener = createSocket("udp4");
+  let packets = 0;
+  listener.on("message", () => packets++);
+  await new Promise<void>((done) => listener.bind(0, outside.address, done));
+
+  const callFrom = async (chrome: Browser) => {
+    packets = 0;
+    await writeFile(
+      join(root, "index.html"),
+      `<!doctype html><script>
+        const call = new RTCPeerConnection({
+          iceServers: [{ urls: "stun:${outside.address}:${listener.address().port}" }],
+        });
+        call.createDataChannel("x");
+        call.createOffer().then((offer) => call.setLocalDescription(offer));
+      </script>`,
+    );
+    const page = await openPreview(
+      chrome,
+      { root, entry: "index.html" },
+      { width: 160, height: 90 },
+    );
+    await new Promise((done) => setTimeout(done, 1500));
+    await page.close();
+    return packets;
+  };
+
+  const open = await puppeteer.launch({ executablePath: testContext().chromePath });
+  try {
+    expect(await callFrom(open), "packets from a Chrome with no block").toBeGreaterThan(0);
+    expect(await callFrom(browser), "packets from the tests' Chrome").toBe(0);
+  } finally {
+    await open.close();
+    listener.close();
+  }
 });

@@ -89,13 +89,18 @@ function isFile(path: string): boolean {
   return statSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
 }
 
-/** Starts Chrome with no way out to the network. Addresses on this machine still work. */
+/** Starts Chrome with no way out to the network. `127.0.0.1` still works. */
 export function launchChrome(chromePath: string): Promise<Browser> {
   return puppeteer.launch({
     executablePath: chromePath,
-    // Nothing listens on the discard port. The page's own policy is not enough: a preconnect link,
-    // WebRTC and a refused navigation all still open connections.
-    args: ["--proxy-server=http://127.0.0.1:9"],
+    // The page's own policy is not enough: a preconnect link, WebRTC and a refused navigation all
+    // still reach the network.
+    args: [
+      // Nothing listens on the discard port.
+      "--proxy-server=http://127.0.0.1:9",
+      // WebRTC's UDP goes around a proxy unless told not to.
+      "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+    ],
   });
 }
 
@@ -228,7 +233,10 @@ function hostPage(address: string, size: Size): string {
   const frame = document.querySelector("iframe");
   globalThis.events = [];
   globalThis.preview = connectPreview(frame, {
-    onReady: (length) => events.push({ type: "ready", length }),
+    onReady: (length) => {
+      events.push({ type: "ready", length });
+      globalThis.whenReady?.();
+    },
     onShown: (frame) => events.push({ type: "shown", frame }),
     onProblem: (message) => events.push({ type: "problem", message }),
   });
