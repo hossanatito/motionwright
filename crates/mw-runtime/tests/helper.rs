@@ -294,7 +294,7 @@ async fn stop_waits_for_a_helper_that_is_still_cleaning_up() {
     config
         .env
         .push(("MARK".into(), mark.to_str().unwrap().into()));
-    config.env.push(("CLEANUP_MS".into(), "6000".into()));
+    config.env.push(("CLEANUP_MS".into(), "4000".into()));
     let helper = start(config).await;
     timeout(PATIENCE, helper.stop()).await.unwrap();
     assert_eq!(std::fs::read_to_string(mark).unwrap(), "input closed");

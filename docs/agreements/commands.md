@@ -8,7 +8,7 @@ One of the three shared agreements in the [build design](../superpowers/specs/20
 | --- | --- | --- |
 | App | How the app and its helper are doing; start the helper again | Phase 0, built |
 | Project | Create, open, close, recent projects | Phase 1 |
-| Edits | One `apply edit` command that takes any `Edit`, plus undo and redo. Rust answers with the new state: the project, its graphics (each `graphic.json`) and the problems found when it was opened | Phase 1 |
+| Edits | One `apply edit` command that takes any `Edit`, plus undo and redo. Rust answers with the new state: the project, its graphics (each `graphic.json`) and the problems the project rules find now | Phase 1 |
 | Graphics | List templates, create, copy. Changing settings stays in Edits | Phase 1 |
 | Media | Import, list, thumbnails, waveforms | Phase 1 |
 | Preview | Prepare a graphic's preview, ask for its exact rendered version | Phase 1 |

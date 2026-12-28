@@ -6,9 +6,10 @@ Things learned or put off while building the foundation. The Phase 1 plan must p
 
 - **Children end with the app.** Closing MotionWright normally ends its helper. A crash does not end what the helper started. Put the helper in a Windows job object, and a process group elsewhere, before it starts Chrome or FFmpeg.
 - **Time to clean up.** A cancelled or closing helper now gives jobs 6 seconds to stop. Hold each engine to that with real jobs; one that takes longer is left behind.
+- **Waiting for a cancel.** Dropping a request in Rust cancels it but throws away the helper's answer. Export needs a way to cancel and then wait for that answer before it uses the same `output` again.
 - **No commands for graphics.** Test in WebView2 that a graphic's page cannot call a command. wry adds its start-up scripts, with Tauri's invoke key, to subframes too, and Tauri treats `http://<registered-scheme>.localhost` as local, so give graphics an address that is not of that form.
 - **Progress.** Rust drops `job/progress` today, and export needs it.
-- **Engine calls.** Agree the helper's method names and shapes before the plugin work and the export work split.
+- **Engine calls.** Agree the helper's method names and shapes before the plugin work and the export work split. `EngineContext` also needs to name the folder of fonts shipped with the app.
 - **Third-party notices** for the Rust crates, React and the other packages, generated and checked in `windows-app.yml`, before the installer is shared with anyone else.
 - **One project, two copies of the app.** Decide what happens when both open it.
 - **A hung helper.** A request has no time limit, because renders are long. The app needs another way to notice a helper that has stopped answering, and the window needs a limit on waiting for a command.

@@ -208,7 +208,7 @@ Graphics tracks and footage tracks both hold graphics, videos and images; which 
 
 **Which source frame.** Count a clip's frames on the timeline from 0. Timeline frame `i` of a clip shows source frame `trimStart + floor(i × speedPercent / 100)`, and its sound follows at the same speed. `length` is timeline time, so changing the speed does not move the clip's ends; it changes how much of the source is used. `trimStart` is a position in the source and is not scaled by speed. A 60-frame clip at 200% with `trimStart` 30 uses source frames from 30 up to 150.
 
-**Files at another rate.** Source frames, `trimStart` and a media `length` are all counted in project frames, whatever the file's own rate. Source frame `f` shows the last picture of the file whose time is at or before `f × den / num` seconds from the file's start. In a 30 fps project, frames 0 to 7 of a 24 fps file show its pictures 0 0 1 2 3 4 4 5. Preview and export must both do this; FFmpeg's `fps` filter does not by default.
+**Files at another rate.** Source frames, `trimStart` and a media `length` are all counted in project frames, whatever the file's own rate. Source frame `f` shows the last picture of the file whose time is at or before `f × den / num` seconds from the file's start, allowing 1 millisecond, because MKV and WebM files store times rounded to a millisecond. In a 30 fps project, frames 0 to 7 of a 24 fps file show its pictures 0 0 1 2 3 4 4 5. Preview and export must both do this; FFmpeg's `fps` filter does not by default.
 
 **A graphic shorter than its clip** holds its last frame for the rest of the clip. The exporter repeats that frame itself: the app never asks an engine to draw outside frames 0 to `length − 1`. A preview page asked for a later frame shows the last one.
 
@@ -349,7 +349,7 @@ The app checks these when it reads a file, and will check them before it saves o
 
 ### Project rules
 
-Phase 1 checks these after reading every file. None of them stops the project opening; each is reported, on the clip concerned where there is one.
+Phase 1 checks these after reading every file, and again after each edit. None of them stops the project opening; each is reported, on the clip concerned where there is one.
 
 - A media clip's file is missing from disk.
 - A clip's `graphicId`, or its transition's `matte`, names no graphic in `graphics/`.
@@ -467,7 +467,7 @@ Adds an imported file, already copied into `media/`.
 
 ### removeMedia
 
-Takes a file off the list. It is refused while a clip, or any graphic's value or default, uses the file. The file stays on disk, so that undo works.
+Takes a file off the list. It is refused while a clip uses the file, or while a graphic that a clip or a transition uses names it in a value or a default. The file stays on disk, so that undo works.
 
 ```json edit
 { "type": "removeMedia", "mediaId": "00000000-0000-4000-8000-0000000000b1" }
@@ -584,7 +584,7 @@ Adds or changes a clip's transition, or removes it with `null`. `transition` may
 
 ### setClipGraphic
 
-Points a graphic clip at another graphic, such as a copy made for that clip alone. A hand edit of the copy goes in the same request.
+Points a graphic clip at another graphic, such as a copy made for that clip alone. It is refused on a media clip. The clip's start, length, trim and speed stay as they are; if the new graphic is shorter or missing, the project rules report it. A hand edit of the copy goes in the same request.
 
 ```json edit
 { "type": "setClipGraphic", "clipId": "00000000-0000-4000-8000-0000000000c2", "graphicId": "00000000-0000-4000-8000-0000000000d2" }

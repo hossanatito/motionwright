@@ -392,7 +392,7 @@ mod tests {
         let script = format!(
             r#"import {{ writeFileSync }} from "node:fs";
             process.stdin.on("end", () => setTimeout(
-              () => writeFileSync(new URL("cleaned", import.meta.url), ""), 6000));
+              () => writeFileSync(new URL("cleaned", import.meta.url), ""), 4000));
             {HELPER}"#
         );
         let folder = folder_with(&[("helper.mjs", &script)]);
