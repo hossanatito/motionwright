@@ -19,6 +19,18 @@ node tools/check-material.mjs app/public/material --seconds 60
 
 Set `PUPPETEER_SKIP_DOWNLOAD=1` before `npm ci` to stop a package fetching a second Chrome. Use `--seconds 4` while working on it. The large ProRes masters stay in `.work/`; nothing generated is committed.
 
+## The app
+
+`app/` is the test itself, a page; `src-tauri/` is the Windows program around it. The page plays both versions, measures on every screen refresh, photographs the window, and writes a report with a verdict. The rules for a pass are in `app/src/report.ts`, and what makes a run worthless is in `app/src/measure.ts`.
+
+```
+npm run typecheck && npm run test:page
+node app/e2e/run.mjs --material <folder with 4-second material>              # checks the test in Chrome, and that it can fail
+node app/e2e/run.mjs --material app/public/material --once report.json       # one full run in Chrome
+npx tauri build --bundles nsis                                               # the installer, on Windows, with the material in place
+"MotionWright Sync Test.exe" --auto report.json                              # runs without a click
+```
+
 ## Showing the preview pages
 
 `preview/hyperframes/index.html` and `preview/remotion/index.html` are 1920×1080 pages with a clear background. Put each in a frame with `sandbox="allow-scripts"` and serve it with the policy in `PREVIEW_POLICY` in `tools/check-preview.mjs`, which is what the check uses. A page sends `{ mw: 1, type: "ready", length }`, then answers each `{ mw: 1, type: "show", frame }` with `{ mw: 1, type: "shown", frame }`, or with `{ mw: 1, type: "problem", message }`. HyperFrames' runtime also sends the host messages of its own, without `mw`; ignore them.
