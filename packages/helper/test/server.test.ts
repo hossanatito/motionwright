@@ -116,6 +116,18 @@ describe("helper server", () => {
     ]);
   });
 
+  it("answers -32600 with the message's own id when it has one", async () => {
+    const t = start();
+    t.send({ jsonrpc: "2.0", id: 5 });
+    t.send({ jsonrpc: "2.0", id: "six", method: 7 });
+    t.send({ jsonrpc: "2.0", id: {} });
+    expect(await t.replies(3)).toMatchObject([
+      { id: 5, error: { code: -32600 } },
+      { id: "six", error: { code: -32600 } },
+      { id: null, error: { code: -32600 } },
+    ]);
+  });
+
   it("aborts the signal on cancel and answers -32001", async () => {
     let signal: AbortSignal | undefined;
     const t = start({
@@ -192,6 +204,18 @@ describe("helper server", () => {
       { id: 1, error: { code: -32603, message: "it broke" } },
       { id: 2, error: { code: -32603 } },
       { id: 3, result: "ok" },
+    ]);
+  });
+
+  it("has answered every running job by the time closed resolves", async () => {
+    const t = start({ wait: untilAborted });
+    t.send(request(1, "wait"));
+    t.send(request(2, "wait"));
+    t.input.end();
+    await t.server.closed;
+    expect(t.received).toMatchObject([
+      { id: 1, error: { code: -32001 } },
+      { id: 2, error: { code: -32001 } },
     ]);
   });
 

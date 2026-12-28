@@ -30,6 +30,7 @@ export function createServer(options: {
   const { input, output } = options;
   const handlers: Record<string, Handler> = { ...options.handlers, "helper/hello": hello };
   const running = new Map<RequestId, AbortController>();
+  const unanswered = new Set<Promise<void>>();
 
   const send = (message: Outgoing) => {
     output.write(`${JSON.stringify(message)}\n`);
@@ -82,11 +83,12 @@ export function createServer(options: {
       return;
     }
     const { id, method, params } = (message ?? {}) as Record<string, unknown>;
+    const hasId = typeof id === "number" || typeof id === "string";
     if (typeof method !== "string") {
-      sendError(null, ErrorCode.invalidRequest, "not a request");
+      sendError(hasId ? id : null, ErrorCode.invalidRequest, "not a request");
       return;
     }
-    if (typeof id !== "number" && typeof id !== "string") {
+    if (!hasId) {
       // A notification: it is never answered.
       if (method === "job/cancel") {
         running.get((params as CancelParams | undefined)?.requestId ?? "")?.abort();
@@ -98,7 +100,9 @@ export function createServer(options: {
       sendError(id, ErrorCode.unknownMethod, `unknown method: ${method}`);
       return;
     }
-    void run(id, handler, params);
+    const answer = run(id, handler, params);
+    unanswered.add(answer);
+    void answer.finally(() => unanswered.delete(answer));
   }
 
   // Lines end at "\n" only. `node:readline` would also split at U+2028, which JSON allows
@@ -116,14 +120,15 @@ export function createServer(options: {
   });
 
   const closed = new Promise<void>((resolve) => {
+    // Resolves once every running job has been cancelled and its answer written.
     const close = () => {
       for (const controller of running.values()) controller.abort();
-      resolve();
+      void Promise.allSettled(unanswered).then(() => resolve());
     };
     input.once("end", close);
     input.once("error", close);
     // The app has gone away and cannot be answered.
-    output.once("error", close);
+    output.on("error", close);
   });
 
   return { closed };

@@ -1,5 +1,5 @@
 // A well-behaved stand-in helper. It is one file so that tests can copy it elsewhere.
-import { writeFileSync } from "node:fs";
+import { closeSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { createInterface } from "node:readline";
 
@@ -35,6 +35,10 @@ input.on("line", (text) => {
       send({ id, result: params });
       send(held);
     }
+  } else if (method === "close-output") {
+    // Stays running, but can no longer answer.
+    closeSync(1);
+    setInterval(() => {}, 1000);
   } else if (method === "noisy") {
     process.stdout.write("a stray line\n\n[1,2]\n");
     process.stdout.write(Buffer.from([0xff, 0xfe, 0x0a]));

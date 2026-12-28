@@ -16,5 +16,6 @@ process.stdout.on("error", (error) => output.destroy(error));
 const { createServer } = await import("./server.ts");
 await createServer({ input: process.stdin, output, handlers: {} }).closed;
 
-// Exit once everything already written has left, without waiting for unfinished jobs.
+// By now every job has been answered. Exit once those answers have left, without waiting for
+// handlers that carry on after being cancelled.
 output.end(() => process.exit(0));

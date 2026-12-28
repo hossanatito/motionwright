@@ -105,15 +105,16 @@ async fn silent_helper_times_out() {
     let (listener, port) = listen().await;
     let mut config = config("silent.mjs");
     config.env.push(port);
-    config.start_timeout = Duration::from_millis(300);
+    // Long enough for node to start and connect, even on a slow machine.
+    config.start_timeout = Duration::from_secs(3);
     let error = start_error(config).await;
     assert!(matches!(error, HelperError::TimedOut), "{error:?}");
 
-    // A very slow machine may kill node before it has connected at all. Otherwise the
-    // connection it made must end.
-    if let Ok(accepted) = timeout(Duration::from_secs(3), listener.accept()).await {
-        closed(accepted.unwrap().0).await;
-    }
+    let connection = timeout(Duration::from_secs(3), listener.accept())
+        .await
+        .expect("the helper never ran")
+        .unwrap();
+    closed(connection.0).await;
 }
 
 #[tokio::test]
@@ -135,6 +136,19 @@ async fn crash_reports_last_log() {
         assert_eq!(lines.last(), Some(&"boom"));
     }
     timeout(PATIENCE, helper.stopped()).await.unwrap();
+}
+
+// Node cannot close its own standard output on Windows, so only Unix can stage this. The
+// parts it relies on are tested everywhere in `helper.rs`.
+#[cfg(unix)]
+#[tokio::test]
+async fn helper_that_stops_answering_is_ended() {
+    let helper = start(config("good.mjs")).await;
+    let result = ask(&helper, "close-output", Value::Null).await;
+    assert!(
+        matches!(result, Err(HelperError::Stopped { .. })),
+        "{result:?}"
+    );
 }
 
 #[tokio::test]

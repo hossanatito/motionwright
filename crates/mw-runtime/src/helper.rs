@@ -5,19 +5,23 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, Command};
-use tokio::sync::{mpsc, oneshot, watch};
-use tokio::task::JoinHandle;
-use tokio::time::timeout;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::process::{Child, Command};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
+use tokio::task::{JoinHandle, spawn_blocking};
+use tokio::time::{sleep, timeout};
 
 use crate::protocol::{self, CANCELLED, HelperInfo, Incoming, PROTOCOL_VERSION};
 
 /// How long a helper has to exit after its input closes, before it is killed.
 const STOP_GRACE: Duration = Duration::from_secs(2);
+/// How long to wait for a killed process to end before giving up on hearing that it has.
+const KILL_GRACE: Duration = Duration::from_secs(2);
+/// How long a helper whose input or output has stopped working has to exit by itself.
+const EXIT_GRACE: Duration = Duration::from_secs(1);
 /// How long to keep reading what a helper wrote after it has exited. Only a program it
 /// started itself could keep its output open longer.
 const DRAIN_GRACE: Duration = Duration::from_millis(500);
@@ -33,7 +37,7 @@ pub struct HelperConfig {
     pub script: PathBuf,
     /// Extra environment variables for the helper.
     pub env: Vec<(String, String)>,
-    /// How long the helper has to answer when it starts.
+    /// How long starting the helper and hearing its hello may take.
     pub start_timeout: Duration,
 }
 
@@ -89,8 +93,28 @@ pub struct Helper {
 impl Helper {
     /// Starts the helper and waits for it to say hello.
     pub async fn start(config: HelperConfig) -> Result<Helper, HelperError> {
-        let mut helper = Helper::spawn(&config)?;
-        match helper.hello(config.start_timeout).await {
+        let limit = config.start_timeout;
+        Helper::start_with(move || Helper::spawn(&config), limit).await
+    }
+
+    async fn start_with(
+        spawn: impl FnOnce() -> Result<Helper, HelperError> + Send + 'static,
+        limit: Duration,
+    ) -> Result<Helper, HelperError> {
+        let started = Instant::now();
+        // Starting a program can block for a long time, for example while antivirus
+        // software examines it. If it finishes after we have stopped waiting, the `Helper`
+        // it made is dropped unclaimed, which kills the process.
+        let mut helper = timeout(limit, spawn_blocking(spawn))
+            .await
+            .map_err(|_| HelperError::TimedOut)?
+            .map_err(|_| HelperError::CannotStart("Starting it failed.".into()))??;
+
+        let left = limit.saturating_sub(started.elapsed());
+        let hello = timeout(left, helper.hello())
+            .await
+            .unwrap_or(Err(HelperError::TimedOut));
+        match hello {
             Ok(info) => {
                 helper.info = info;
                 Ok(helper)
@@ -145,19 +169,18 @@ impl Helper {
         if let Some(kill) = self.kill.take() {
             let _ = kill.send(());
         }
-        self.stopped().await;
+        let _ = timeout(KILL_GRACE, self.stopped()).await;
     }
 
     fn send(&self, line: Vec<u8>) {
-        // This fails only once the process has ended, which fails the request anyway.
+        // This fails only once the writer has given up, and then the process is ended,
+        // which fails the request.
         let _ = self.input.send(Some(line));
     }
 
-    async fn hello(&self, limit: Duration) -> Result<HelperInfo, HelperError> {
+    async fn hello(&self) -> Result<HelperInfo, HelperError> {
         let params = json!({ "protocol": PROTOCOL_VERSION });
-        let answer = timeout(limit, self.request("helper/hello", params))
-            .await
-            .map_err(|_| HelperError::TimedOut)??;
+        let answer = self.request("helper/hello", params).await?;
 
         let unreadable =
             || HelperError::CannotStart("It gave an answer that could not be read.".into());
@@ -219,12 +242,14 @@ impl Helper {
         let (kill, killed) = oneshot::channel();
         let (end, ended) = watch::channel(false);
 
-        tokio::spawn(write_input(stdin, lines));
-        let answers = tokio::spawn(read_answers(stdout, state.clone()));
+        let broken = Arc::new(Notify::new());
+        tokio::spawn(write_input(stdin, lines, broken.clone()));
+        let answers = tokio::spawn(read_answers(stdout, state.clone(), broken.clone()));
         let logs = tokio::spawn(read_log(stderr, log.clone()));
         tokio::spawn(watch_process(
             child,
             killed,
+            broken,
             [answers, logs],
             state.clone(),
             log,
@@ -258,9 +283,14 @@ impl Drop for CancelOnDrop<'_> {
     }
 }
 
-async fn write_input(mut stdin: ChildStdin, mut lines: mpsc::UnboundedReceiver<Option<Vec<u8>>>) {
+async fn write_input(
+    mut stdin: impl AsyncWrite + Unpin,
+    mut lines: mpsc::UnboundedReceiver<Option<Vec<u8>>>,
+    broken: Arc<Notify>,
+) {
     while let Some(Some(line)) = lines.recv().await {
         if stdin.write_all(&line).await.is_err() || stdin.flush().await.is_err() {
+            broken.notify_one();
             break;
         }
     }
@@ -281,7 +311,7 @@ async fn for_each_line(pipe: impl AsyncRead + Unpin, mut each: impl FnMut(&[u8])
     }
 }
 
-async fn read_answers(stdout: impl AsyncRead + Unpin, state: Shared) {
+async fn read_answers(stdout: impl AsyncRead + Unpin, state: Shared, broken: Arc<Notify>) {
     for_each_line(stdout, |line| {
         // Anything that is not an answer is ignored: stray output, and notifications such
         // as `job/progress`, which nothing listens for yet.
@@ -305,6 +335,8 @@ async fn read_answers(stdout: impl AsyncRead + Unpin, state: Shared) {
         let _ = waiting.send(answer);
     })
     .await;
+    // No more answers can arrive.
+    broken.notify_one();
 }
 
 async fn read_log(stderr: impl AsyncRead + Unpin, log: Arc<Mutex<VecDeque<String>>>) {
@@ -318,18 +350,30 @@ async fn read_log(stderr: impl AsyncRead + Unpin, log: Arc<Mutex<VecDeque<String
     .await;
 }
 
-/// Waits for the process to end, then fails every request still waiting.
+/// Waits for the process to end, ending it if asked to or if it can no longer be talked to,
+/// then fails every request still waiting.
 async fn watch_process(
     mut child: Child,
     killed: oneshot::Receiver<()>,
+    broken: Arc<Notify>,
     readers: [JoinHandle<()>; 2],
     state: Shared,
     log: Arc<Mutex<VecDeque<String>>>,
     end: watch::Sender<bool>,
 ) {
-    let status = tokio::select! {
-        status = child.wait() => status,
-        _ = killed => {
+    // A helper that is exiting closes its pipes first, so it is given a moment.
+    let unusable = async {
+        broken.notified().await;
+        sleep(EXIT_GRACE).await;
+    };
+    let exited = tokio::select! {
+        status = child.wait() => Some(status),
+        _ = killed => None,
+        _ = unusable => None,
+    };
+    let status = match exited {
+        Some(status) => status,
+        None => {
             let _ = child.start_kill();
             child.wait().await
         }
@@ -358,15 +402,80 @@ async fn watch_process(
 /// Node cannot run a script given in Windows' long form (`\\?\C:\...`), which is how
 /// Windows and Tauri sometimes report where the app is installed.
 fn plain_path(path: &Path) -> PathBuf {
-    match path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
-        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
-        _ => path.to_path_buf(),
+    if let Some(long) = path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
+        if let Some(share) = long.strip_prefix(r"UNC\") {
+            return PathBuf::from(format!(r"\\{share}"));
+        }
+        if long.as_bytes().get(1) == Some(&b':') {
+            return PathBuf::from(long);
+        }
     }
+    path.to_path_buf()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const PATIENCE: Duration = Duration::from_secs(30);
+
+    /// A real helper that never answers.
+    fn silent() -> Helper {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/silent.mjs");
+        Helper::spawn(&HelperConfig {
+            node: "node".into(),
+            script,
+            // The port is never listened on, which the fixture does not mind.
+            env: vec![("PORT".into(), "9".into())],
+            start_timeout: PATIENCE,
+        })
+        .expect("node should run")
+    }
+
+    #[tokio::test]
+    async fn a_slow_spawn_times_out_and_is_still_killed() {
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let (made, late) = oneshot::channel();
+        let spawn = move || {
+            // Stands for a program that takes a long time to start.
+            let _ = released.recv_timeout(PATIENCE);
+            let helper = silent();
+            let _ = made.send(helper.ended.clone());
+            Ok(helper)
+        };
+
+        let started = Instant::now();
+        let result = Helper::start_with(spawn, Duration::from_millis(100)).await;
+        assert!(matches!(result, Err(HelperError::TimedOut)));
+        assert!(started.elapsed() < PATIENCE, "the spawn was waited for");
+
+        release.send(()).unwrap();
+        let mut ended = timeout(PATIENCE, late).await.unwrap().unwrap();
+        timeout(PATIENCE, ended.wait_for(|ended| *ended))
+            .await
+            .expect("the late process is still running")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn output_that_stops_is_noticed() {
+        let broken = Arc::new(Notify::new());
+        read_answers(tokio::io::empty(), Shared::default(), broken.clone()).await;
+        timeout(PATIENCE, broken.notified()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn input_that_cannot_be_written_is_noticed() {
+        let (stdin, far_end) = tokio::io::duplex(8);
+        drop(far_end);
+        let (input, lines) = mpsc::unbounded_channel();
+        input.send(Some(b"a line\n".to_vec())).unwrap();
+        let broken = Arc::new(Notify::new());
+        timeout(PATIENCE, write_input(stdin, lines, broken.clone()))
+            .await
+            .unwrap();
+        timeout(PATIENCE, broken.notified()).await.unwrap();
+    }
 
     #[test]
     fn long_form_drive_paths_are_made_plain() {
@@ -375,8 +484,18 @@ mod tests {
             plain(r"\\?\C:\Users\Zoë Smith\helper.mjs"),
             Path::new(r"C:\Users\Zoë Smith\helper.mjs")
         );
-        // Network and ordinary paths are left alone.
-        for text in [r"\\?\UNC\server\share\a", r"C:\a", "/usr/bin/node", "node"] {
+        assert_eq!(
+            plain(r"\\?\UNC\server\share\Zoë Smith\helper.mjs"),
+            Path::new(r"\\server\share\Zoë Smith\helper.mjs")
+        );
+        // Ordinary paths, and long forms with no plain spelling, are left alone.
+        for text in [
+            r"\\?\Volume{1}\a",
+            r"\\server\share\a",
+            r"C:\a",
+            "/usr/bin/node",
+            "node",
+        ] {
             assert_eq!(plain(text), Path::new(text));
         }
     }
