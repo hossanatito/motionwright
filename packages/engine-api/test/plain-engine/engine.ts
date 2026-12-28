@@ -40,10 +40,9 @@ export const plainEngine: Engine = {
   },
 
   async describe(ctx, { folder }) {
-    const profile = await mkdtemp(join(ctx.workDir, "chrome-"));
-    const options = { size: { width: 640, height: 360 }, profile };
-    try {
-      return await withPage(ctx, sourceFile(folder), options, async (page) => {
+    const size = { width: 640, height: 360 };
+    return runJob(ctx, {}, (job) =>
+      withPage(ctx, job, sourceFile(folder), size, async (page) => {
         const graphic = await page.evaluate(() => {
           const { graphic, showFrame } = globalThis as unknown as Partial<GraphicPage>;
           return showFrame && graphic;
@@ -55,14 +54,12 @@ export const plainEngine: Engine = {
           settings: [],
           problems: [{ severity: "error", message, file: "src/index.html" }],
         };
-      });
-    } finally {
-      await remove(ctx, profile);
-    }
+      }),
+    );
   },
 
   async preparePreview(ctx, target) {
-    const root = await buildPage(ctx, target);
+    const root = await buildPage(ctx.workDir, target);
     const page = await readFile(join(root, "index.html"), "utf8");
     const follow = `<script type="module">
       import { followHost, reportProblem } from "./follow-page.js";
@@ -80,50 +77,36 @@ export const plainEngine: Engine = {
 
   async render(ctx, request, { signal, progress }) {
     const { from, to, format, output, frameRate } = request;
-    throwIfCancelled(signal);
-    if (format === "png-sequence") await mkdir(output, { recursive: true });
-    const encoder = startFfmpeg(ctx, [
-      ...["-y", "-f", "image2pipe", "-c:v", "png"],
-      ...["-framerate", `${frameRate.num}/${frameRate.den}`, "-i", "pipe:0"],
-      ...ENCODING[format],
-      format === "png-sequence" ? join(output, "frame-%06d.png") : output,
-    ]);
-    signal.addEventListener("abort", encoder.stop);
-    try {
+    return runJob(ctx, { signal, output }, async (job) => {
+      if (format === "png-sequence") await mkdir(output, { recursive: true });
+      const encoder = startFfmpeg(ctx, job, [
+        ...["-y", "-f", "image2pipe", "-c:v", "png"],
+        ...["-framerate", `${frameRate.num}/${frameRate.den}`, "-i", "pipe:0"],
+        ...ENCODING[format],
+        format === "png-sequence" ? join(output, "frame-%06d.png") : output,
+      ]);
       let done = 0;
-      await drawFrames(ctx, request, from, to, signal, async (picture) => {
+      await drawFrames(ctx, job, request, from, to, async (picture) => {
         await encoder.write(picture);
         progress(++done, to - from);
       });
       await encoder.finish();
-      throwIfCancelled(signal);
-    } catch (error) {
-      encoder.stop();
-      await encoder.ended;
-      await remove(ctx, output);
-      // Being stopped makes Chrome and FFmpeg fail, but that is not why the render ended.
-      throwIfCancelled(signal);
-      throw error;
-    } finally {
-      signal.removeEventListener("abort", encoder.stop);
-    }
-    return { frames: to - from };
+      return { frames: to - from };
+    });
   },
 
   async still(ctx, request, { signal }) {
     const { frame, output } = request;
-    throwIfCancelled(signal);
-    try {
-      await drawFrames(ctx, request, frame, frame + 1, signal, (picture) =>
-        writeFile(output, picture),
-      );
-      throwIfCancelled(signal);
-    } catch (error) {
-      await remove(ctx, output);
-      // Being stopped makes Chrome fail, but that is not why the still ended.
-      throwIfCancelled(signal);
-      throw error;
-    }
+    await runJob(ctx, { signal, output }, async (job) => {
+      let picture: Uint8Array = new Uint8Array();
+      await drawFrames(ctx, job, request, frame, frame + 1, async (drawn) => {
+        picture = drawn;
+      });
+      // Written once Chrome is done with. While Chrome is in use, its end drops the work at once,
+      // and a write dropped half-way could still put the file there after it has been deleted.
+      throwIfCancelled(job.signal);
+      await writeFile(output, picture);
+    });
   },
 
   async guide() {
@@ -141,8 +124,9 @@ const ENCODING: Record<RenderFormat, string[]> = {
   "png-sequence": ["-c:v", "png", "-start_number", "0"],
 };
 
-/** Starts FFmpeg reading from its standard input. */
-function startFfmpeg(ctx: EngineContext, args: string[]) {
+/** Starts FFmpeg reading from its standard input. It is stopped with the job. */
+function startFfmpeg(ctx: EngineContext, job: Job, args: string[]) {
+  throwIfCancelled(job.signal);
   const ffmpeg = spawn(ctx.ffmpegPath, ["-v", "error", ...args], {
     stdio: ["pipe", "ignore", "pipe"],
     windowsHide: true,
@@ -163,8 +147,11 @@ function startFfmpeg(ctx: EngineContext, args: string[]) {
     );
   });
 
+  job.programs.push(ended);
+  // FFmpeg does not heed a polite request while it waits for its next picture.
+  job.signal.addEventListener("abort", () => ffmpeg.kill("SIGKILL"));
+
   return {
-    ended,
     async write(picture: Uint8Array) {
       const written = new Promise<undefined>((done) => {
         ffmpeg.stdin.write(picture, () => done(undefined));
@@ -177,38 +164,111 @@ function startFfmpeg(ctx: EngineContext, args: string[]) {
       const failure = await ended;
       if (failure) throw failure;
     },
-    // FFmpeg does not heed a polite request while it waits for its next picture.
-    stop: () => void ffmpeg.kill("SIGKILL"),
   };
+}
+
+/** A piece of work that uses other programs. */
+interface Job {
+  /** For its temporary files, Chrome's profile among them. Deleted when the job ends. */
+  folder: string;
+  /** Aborted on a cancel, and when the work is over. Ends the job's programs. */
+  signal: AbortSignal;
+  /** Settles as each program ends. */
+  programs: Promise<unknown>[];
+}
+
+/**
+ * How long a job waits for things to stop, in milliseconds from the cancel. One clock serves them
+ * all, so that a slow stop at each step cannot add up to the 5 seconds an engine has.
+ */
+const LIMITS = { programs: 2000, folder: 2500, output: 3000 };
+
+/**
+ * Does some work, then ends its programs and deletes its folder, and its output if it did not
+ * finish. Whatever has not stopped or been deleted in time is logged and left.
+ */
+async function runJob<T>(
+  ctx: EngineContext,
+  { signal, output }: { signal?: AbortSignal; output?: string },
+  work: (job: Job) => Promise<T>,
+): Promise<T> {
+  if (signal) throwIfCancelled(signal);
+  const folder = await mkdtemp(join(ctx.workDir, "job-"));
+  const stop = new AbortController();
+  const programs: Promise<unknown>[] = [];
+  let stoppedAt = 0;
+  const stopAll = () => {
+    if (stop.signal.aborted) return;
+    stoppedAt = performance.now();
+    stop.abort();
+  };
+  const timeLeft = (limit: number) => stoppedAt + limit - performance.now();
+
+  /** Ends the wait for work that carries on after it has been stopped. */
+  const stuck = new Promise<never>((_, reject) => {
+    stop.signal.addEventListener("abort", async () => {
+      await wait(LIMITS.programs);
+      reject(new Error("The work did not stop when it was told to"));
+    });
+  });
+  const clearUp = async () => {
+    stopAll();
+    const inTime = await Promise.race([
+      Promise.all(programs).then(() => true),
+      wait(timeLeft(LIMITS.programs)).then(() => false),
+    ]);
+    const took = Math.round(performance.now() - stoppedAt);
+    ctx.log(`Programs ${inTime ? "ended" : "had not ended"} ${took} ms after being stopped`);
+    await remove(ctx, folder, timeLeft(LIMITS.folder));
+  };
+
+  signal?.addEventListener("abort", stopAll);
+  if (signal?.aborted) stopAll();
+  try {
+    const job = { folder, signal: stop.signal, programs };
+    const result = await Promise.race([work(job), stuck]).finally(clearUp);
+    if (signal) throwIfCancelled(signal);
+    return result;
+  } catch (error) {
+    if (output) await remove(ctx, output, timeLeft(LIMITS.output));
+    // Being stopped makes Chrome and FFmpeg fail, but that is not why the work ended.
+    if (signal) throwIfCancelled(signal);
+    throw error;
+  } finally {
+    signal?.removeEventListener("abort", stopAll);
+  }
 }
 
 /**
  * Deletes a file or folder. Windows can hold on to a file for a moment after the program using it
  * has ended. One that stays busy is left, so as not to hide how the work ended or hold it up.
  */
-async function remove(ctx: EngineContext, path: string): Promise<void> {
-  const deadline = performance.now() + 1500;
-  for (;;) {
-    try {
-      await rm(path, { recursive: true, force: true });
-      return;
-    } catch (error) {
-      if (performance.now() > deadline) {
-        ctx.log(`Could not delete ${path}: ${error}`);
-        return;
+async function remove(ctx: EngineContext, path: string, milliseconds: number): Promise<void> {
+  const deadline = performance.now() + milliseconds;
+  let problem: unknown = "it took too long";
+  const tryUntilDeleted = async () => {
+    for (;;) {
+      try {
+        await rm(path, { recursive: true, force: true });
+        return true;
+      } catch (error) {
+        problem = error;
+        if (performance.now() > deadline) return false;
+        await wait(50);
       }
-      await wait(50);
     }
-  }
+  };
+  const deleted = await Promise.race([tryUntilDeleted(), wait(milliseconds).then(() => false)]);
+  if (!deleted) ctx.log(`Could not delete ${path}: ${problem}`);
 }
 
 function throwIfCancelled(signal: AbortSignal): void {
   if (signal.aborted) throw new RenderCancelled();
 }
 
-/** Copies the graphic and the pictures it uses into a new folder that needs nothing else. */
-async function buildPage(ctx: EngineContext, target: GraphicTarget): Promise<string> {
-  const root = await mkdtemp(join(ctx.workDir, "page-"));
+/** Copies the graphic and the pictures it uses into a new folder in `parent` that needs nothing else. */
+async function buildPage(parent: string, target: GraphicTarget): Promise<string> {
+  const root = await mkdtemp(join(parent, "page-"));
   const values: Values = { ...target.values };
   if (typeof values.logo === "string" && values.logo !== "") {
     const base = values.logo.startsWith("media/") ? target.projectFolder : target.folder;
@@ -227,18 +287,23 @@ async function buildPage(ctx: EngineContext, target: GraphicTarget): Promise<str
   return root;
 }
 
+/** Opens a page in a Chrome of its own, which is ended with the job. */
 async function withPage<T>(
   ctx: EngineContext,
+  job: Job,
   file: string,
-  { size, profile, signal }: { size: Size; profile: string; signal?: AbortSignal },
+  size: Size,
   use: (page: Page) => Promise<T>,
 ): Promise<T> {
-  const stop = new AbortController();
+  throwIfCancelled(job.signal);
+  // Chrome is ended by the signal and never asked to close, since on Windows it can agree to and
+  // then stay. Nothing is lost, as its profile is thrown away.
   const browser = await launchChrome(ctx.chromePath, {
-    signal: AbortSignal.any(signal ? [signal, stop.signal] : [stop.signal]),
-    profile,
+    signal: job.signal,
+    profile: join(job.folder, "chrome"),
   });
   const ended = programEnd(browser.process() as ChildProcess);
+  job.programs.push(ended);
   const work = async () => {
     const page = await browser.newPage();
     await page.setViewport(size);
@@ -250,19 +315,9 @@ async function withPage<T>(
     await ended;
     throw new Error("Chrome ended before the work was done");
   };
-  try {
-    // Puppeteer does not always notice that Chrome has ended: opening a page then takes it 30
-    // seconds to give up.
-    return await Promise.race([work(), gone()]);
-  } finally {
-    // Chrome is ended and not asked to close, since on Windows it can agree to and then stay.
-    // Nothing is lost, as its profile is thrown away.
-    const asked = performance.now();
-    stop.abort();
-    const inTime = await Promise.race([ended.then(() => true), wait(2000).then(() => false)]);
-    const took = Math.round(performance.now() - asked);
-    ctx.log(`Chrome ${inTime ? "ended" : "had not ended"} ${took} ms after being stopped`);
-  }
+  // Puppeteer does not always notice that Chrome has ended: opening a page then takes it 30
+  // seconds to give up.
+  return Promise.race([work(), gone()]);
 }
 
 function wait(milliseconds: number): Promise<void> {
@@ -275,25 +330,19 @@ async function programEnd(program: ChildProcess): Promise<void> {
 
 async function drawFrames(
   ctx: EngineContext,
+  job: Job,
   target: GraphicTarget,
   from: number,
   to: number,
-  signal: AbortSignal,
   take: (picture: Uint8Array) => Promise<void>,
 ): Promise<void> {
-  throwIfCancelled(signal);
-  const root = await buildPage(ctx, target);
-  try {
-    const options = { size: target.size, profile: join(root, "chrome"), signal };
-    await withPage(ctx, join(root, "index.html"), options, async (page) => {
-      await page.evaluate(() => (globalThis as unknown as GraphicPage).loaded);
-      for (let frame = from; frame < to; frame++) {
-        throwIfCancelled(signal);
-        await page.evaluate((n) => (globalThis as unknown as GraphicPage).showFrame(n), frame);
-        await take(await page.screenshot({ omitBackground: true }));
-      }
-    });
-  } finally {
-    await remove(ctx, root);
-  }
+  const root = await buildPage(job.folder, target);
+  await withPage(ctx, job, join(root, "index.html"), target.size, async (page) => {
+    await page.evaluate(() => (globalThis as unknown as GraphicPage).loaded);
+    for (let frame = from; frame < to; frame++) {
+      throwIfCancelled(job.signal);
+      await page.evaluate((n) => (globalThis as unknown as GraphicPage).showFrame(n), frame);
+      await take(await page.screenshot({ omitBackground: true }));
+    }
+  });
 }

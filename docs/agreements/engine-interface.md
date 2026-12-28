@@ -81,8 +81,10 @@ A person who presses Cancel should see it work at once. 5 seconds is the limit f
 - **A step does not notice that Chrome is gone.** If Chrome ends while Puppeteer is opening a page, Puppeteer can wait 30 seconds before it says so. Stop waiting for the step when Chrome's program ends.
 - **FFmpeg is asked to stop.** It does not heed a polite request while it waits for its next picture. End it with `SIGKILL`.
 - **A busy file is retried for long.** Windows can hold a file for a moment after its program has ended. Try again for a second or two, then log it. Node's own `maxRetries: 10` with `retryDelay: 100` can take over 5 seconds.
+- **The waits add up.** Limits of 2 seconds each for Chrome, FFmpeg and files can pass 5 seconds together. Start one clock at the cancel and let it end every wait, the one for Chrome to start included.
+- **A dropped step finishes later.** A picture still being written when the engine gives up on it can appear at `output` after `output` was deleted. Do not begin a write after a cancel. If one is under way, wait for it, then delete.
 
-`packages/engine-api/test/plain-engine/engine.ts` does all of this.
+`packages/engine-api/test/plain-engine/engine.ts` is an example. From the cancel, it gives programs and unfinished work 2 seconds and its files 3 seconds, then answers whatever happens. What has not stopped or been deleted by then is logged and left, so a program that cannot be ended, or a disk that takes over 2 seconds to write a picture, can still leave something behind.
 
 ## The preview page
 

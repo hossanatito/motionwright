@@ -135,9 +135,25 @@ export function defineEngineTests(
       }
     }
 
-    /** Cancels some work, and expects it to end as it should, in time, with nothing in `outputs`. */
+    /** A cancel that remembers when it was asked for. */
+    function newCancel() {
+      const controller = new AbortController();
+      const cancel = {
+        signal: controller.signal,
+        askedAt: 0,
+        abort() {
+          if (controller.signal.aborted) return;
+          logged.length = 0;
+          cancel.askedAt = performance.now();
+          controller.abort();
+        },
+      };
+      return cancel;
+    }
+
+    /** Expects cancelled work to end as it should, in time, with nothing in `outputs`. */
     async function expectCancelled(
-      cancel: AbortController,
+      cancel: ReturnType<typeof newCancel>,
       work: Promise<unknown>,
       outputs: string,
     ): Promise<void> {
@@ -145,9 +161,6 @@ export function defineEngineTests(
       onTestFinished(async () => {
         await Promise.race([Promise.allSettled([work]), wait(20_000)]);
       }, TIMEOUT);
-      logged.length = 0;
-      const asked = performance.now();
-      cancel.abort();
       // Well past the limit, so that a failure can say how long it really took.
       const outcome = await Promise.race([
         work.then(
@@ -156,7 +169,7 @@ export function defineEngineTests(
         ),
         wait(30_000).then(() => "it had not stopped after 30 seconds"),
       ]);
-      const seconds = (performance.now() - asked) / 1000;
+      const seconds = (performance.now() - cancel.askedAt) / 1000;
       const story = `after ${seconds.toFixed(1)} seconds; the engine logged: ${logged.join("; ")}`;
       expect(outcome, story).toMatchObject({ name: "RenderCancelled" });
       expect(seconds, `seconds to stop, ${story}`).toBeLessThan(CANCEL_LIMIT);
@@ -303,7 +316,7 @@ export function defineEngineTests(
 
     test.each(FORMATS)("stops within 5 seconds when cancelled, leaving no $format", async (as) => {
       const outputs = await newFolder(`cancelled-${as.format}`);
-      const cancel = new AbortController();
+      const cancel = newCancel();
       const firstFrame = Promise.withResolvers<void>();
       const render = engine.render(
         ctx,
@@ -322,24 +335,30 @@ export function defineEngineTests(
         },
       );
       await Promise.race([firstFrame.promise, render]);
+      cancel.abort();
       await expectCancelled(cancel, render, outputs);
     });
 
     test("stops a render that is cancelled on its last frame", async () => {
       const outputs = await newFolder("cancelled-late");
-      const cancel = new AbortController();
+      const cancel = newCancel();
+      const lastFrame = Promise.withResolvers<void>();
       const render = engine.render(
         ctx,
         { ...target(), from: 0, to: 5, format: "prores4444", output: join(outputs, "graphic.mov") },
         {
           signal: cancel.signal,
           progress: (done, total) => {
-            if (done === total) cancel.abort();
+            if (done !== total) return;
+            // At once, and not after the engine has had time to finish.
+            cancel.abort();
+            lastFrame.resolve();
           },
         },
       );
-      await expect(render).rejects.toMatchObject({ name: "RenderCancelled" });
-      expect(await readdir(outputs), "files left behind").toEqual([]);
+      await Promise.race([lastFrame.promise, render]);
+      expect(cancel.signal.aborted, "the engine reported its last frame").toBe(true);
+      await expectCancelled(cancel, render, outputs);
     });
 
     test("stops a still that is cancelled part-way", async () => {
@@ -350,7 +369,7 @@ export function defineEngineTests(
 
       for (const share of [0, 0.25, 0.5, 0.75, 0.9]) {
         const output = join(outputs, "graphic.png");
-        const cancel = new AbortController();
+        const cancel = newCancel();
         let ended = false;
         const picture = engine.still(
           ctx,
@@ -368,6 +387,7 @@ export function defineEngineTests(
           await rm(output, { force: true });
           continue;
         }
+        cancel.abort();
         await expectCancelled(cancel, picture, outputs);
       }
     });

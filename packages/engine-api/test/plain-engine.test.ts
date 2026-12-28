@@ -12,14 +12,21 @@ import { plainEngine } from "./plain-engine/engine.js";
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
-const { busy, chrome, onWrite, rm } = vi.hoisted(() => ({
+const { busy, chrome, ffmpeg, onWrite, rm, slowWrite } = vi.hoisted(() => ({
   busy: { on: false },
-  /** What the next Chrome does not answer, and the last one started. */
+  /**
+   * What the next Chrome does not answer, and the last one started. One that ignores `stop` lives on
+   * when it is ended, and opens no page. One that ignores `everything` also never says it started.
+   */
   chrome: {
-    ignores: "" as "" | "start" | "page" | "close",
+    ignores: "" as "" | "start" | "page" | "close" | "stop" | "everything",
     last: undefined as Browser | undefined,
   },
+  /** An FFmpeg that is `stuck` never says that it has ended. */
+  ffmpeg: { stuck: false },
   onWrite: { call: (_path: unknown) => {} },
+  /** A disk that takes a moment to begin writing this file. */
+  slowWrite: { path: "", begun: () => {} },
   rm: vi.fn<typeof import("node:fs/promises").rm>(),
 }));
 vi.mock("node:fs/promises", async (original) => {
@@ -32,10 +39,27 @@ vi.mock("node:fs/promises", async (original) => {
         ? Promise.reject(Object.assign(new Error("the file is busy"), { code: "EBUSY" }))
         : real.rm(...args),
     writeFile: async (...args: Parameters<typeof real.writeFile>) => {
+      if (args[0] === slowWrite.path) {
+        slowWrite.begun();
+        await new Promise((done) => setTimeout(done, 500));
+      }
       await real.writeFile(...args);
       onWrite.call(args[0]);
     },
   };
+});
+
+vi.mock("node:child_process", async (original) => {
+  const real = await original<typeof import("node:child_process")>();
+  const spawn = (...args: Parameters<typeof real.spawn>) => {
+    const program = real.spawn(...args);
+    if (ffmpeg.stuck) {
+      const emit = program.emit.bind(program) as (...event: unknown[]) => boolean;
+      program.emit = (...event: unknown[]) => event[0] !== "close" && emit(...event);
+    }
+    return program;
+  };
+  return { ...real, spawn };
 });
 
 vi.mock("puppeteer-core", async (original) => {
@@ -46,8 +70,10 @@ vi.mock("puppeteer-core", async (original) => {
         options?.signal?.addEventListener("abort", () => reject(new Error("Chrome was stopped")));
       });
     }
-    const browser = await real.launch(options);
-    if (chrome.ignores === "page") browser.newPage = () => new Promise(() => {});
+    if (chrome.ignores === "everything") return new Promise(() => {});
+    const immortal = chrome.ignores === "stop";
+    const browser = await real.launch(immortal ? { ...options, signal: undefined } : options);
+    if (chrome.ignores === "page" || immortal) browser.newPage = () => new Promise(() => {});
     if (chrome.ignores === "close") {
       const close = browser.close.bind(browser);
       browser.close = () => new Promise((done) => setTimeout(() => done(close()), 8000));
@@ -81,6 +107,8 @@ afterAll(async () => {
 
 afterEach(() => {
   chrome.ignores = "";
+  ffmpeg.stuck = false;
+  slowWrite.path = "";
 });
 
 test("a busy file does not hide that the render was cancelled, or hold it up", async () => {
@@ -123,6 +151,17 @@ test("a still cancelled as its file is written leaves no file", async () => {
   const still = plainEngine.still(ctx, { ...request, frame: 0, output }, { signal: cancel.signal });
   await expect(still).rejects.toMatchObject({ name: "RenderCancelled" });
   expect(cancel.signal.aborted).toBe(true);
+  expect(existsSync(output)).toBe(false);
+});
+
+test("a still cancelled while its file is being written leaves no file, then or later", async () => {
+  const cancel = new AbortController();
+  const output = join(root, "slow-write.png");
+  slowWrite.path = output;
+  slowWrite.begun = () => setTimeout(() => cancel.abort(), 100);
+  const still = plainEngine.still(ctx, { ...request, frame: 0, output }, { signal: cancel.signal });
+  await expect(still).rejects.toMatchObject({ name: "RenderCancelled" });
+  await new Promise((done) => setTimeout(done, 1000));
   expect(existsSync(output)).toBe(false);
 });
 
@@ -184,5 +223,41 @@ test.each(["finished", "cancelled"])(
     expect(outcome).toBe(how);
     expect(took).toBeLessThan(5000);
     expect(chromeEnded()).toBe(true);
+  },
+);
+
+// The waits must share one limit: if each had its own, together they could pass 5 seconds.
+test.each(["stop", "everything"] as const)(
+  "cancelling does not wait for programs that will not end, or for busy files: Chrome ignores %s",
+  async (ignores) => {
+    chrome.ignores = ignores;
+    ffmpeg.stuck = true;
+    for (const work of [
+      (signal: AbortSignal) => plainEngine.render(ctx, request, { signal, progress() {} }),
+      (signal: AbortSignal) =>
+        plainEngine.still(
+          ctx,
+          { ...request, frame: 0, output: join(root, "stuck.png") },
+          { signal },
+        ),
+    ]) {
+      chrome.last = undefined;
+      const cancel = new AbortController();
+      const outcome = work(cancel.signal).then(
+        () => "it carried on to the end",
+        (error) => error,
+      );
+      try {
+        if (ignores === "stop") await vi.waitUntil(() => chrome.last, 30_000);
+        else await new Promise((done) => setTimeout(done, 500));
+        busy.on = true;
+        cancel.abort();
+        const late = new Promise((done) => setTimeout(done, 4000, "it was still waiting"));
+        expect(await Promise.race([outcome, late])).toMatchObject({ name: "RenderCancelled" });
+      } finally {
+        busy.on = false;
+        await (chrome.last as Browser | undefined)?.close();
+      }
+    }
   },
 );

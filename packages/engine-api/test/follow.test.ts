@@ -450,11 +450,25 @@ test("Chrome lets neither packets nor name lookups out for WebRTC", async () => 
 
 /** The names in this file's test page that a Chrome network log says were asked of a name server. */
 function namesLookedUp(log: string): string[] {
-  const { constants, events } = JSON.parse(log);
+  const { constants, events } = readNetworkLog(log);
   const query = constants.logEventTypes.DNS_TRANSACTION_QUERY;
   const names = events
     .filter((event: { type: number }) => event.type === query)
     .map((event: { params?: { qname?: string } }) => event.params?.qname)
     .filter((name?: string) => name?.startsWith("name-in-"));
   return [...new Set<string>(names)].sort();
+}
+
+/**
+ * Reads a Chrome network log. Chrome finishes it as it closes. If it is ended first, the part that is
+ * missing could hold a lookup, so what is there cannot show that there were none.
+ */
+function readNetworkLog(log: string) {
+  try {
+    return JSON.parse(log);
+  } catch (error) {
+    throw new Error("Chrome was ended before it finished its network log. Run this test again.", {
+      cause: error,
+    });
+  }
 }

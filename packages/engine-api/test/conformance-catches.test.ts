@@ -13,6 +13,7 @@ const TESTS = {
   range: "renders exactly those frames as prores4444",
   rate: "keeps to a frame rate that is not a whole number",
   cancel: "stops within 5 seconds when cancelled, leaving no prores4444",
+  lastFrame: "stops a render that is cancelled on its last frame",
   programs: "leaves no program running after a render is finished",
 };
 
@@ -73,7 +74,8 @@ test.each<[string, Partial<Record<keyof typeof TESTS, RegExp>>]>([
   ["opaque background", { still: /that is transparent/, range: /that is transparent/ }],
   ["off-by-one range", { range: /first frame is frame 5/ }],
   ["ignores the frame rate", { rate: /frames a second in the rendered file/ }],
-  ["ignores cancel", { cancel: /carried on|had not stopped/ }],
+  ["ignores cancel", { cancel: /carried on|had not stopped/, lastFrame: /carried on/ }],
+  ["is slow to cancel its last frame", { lastFrame: /seconds to stop/ }],
   ["leaves Chrome running", { programs: /programs still running/ }],
 ])("an engine with this fault is caught: %s", (engine, faults) => {
   const expected = Object.entries(faults).map(([key, why]) => [key, expect.stringMatching(why)]);
