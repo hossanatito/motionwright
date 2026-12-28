@@ -182,7 +182,7 @@ A size has `id` (such as `"16x9"`), `width` and `height` in pixels. A new projec
 | `hidden` | yes/no | `false` | Its picture is off |
 | `clips` | list | | In any order |
 
-Graphics tracks and footage tracks both hold graphics, videos and images; which of the two a track is only labels it. A sound track holds sounds, and videos that have sound; it holds no graphics and no images.
+Graphics tracks and footage tracks both hold graphics, videos and images; which of the two a track is only labels it. A sound track holds sounds and videos, only ones whose `hasAudio` is true; it holds no graphics and no images.
 
 ### A clip
 
@@ -214,7 +214,7 @@ Graphics tracks and footage tracks both hold graphics, videos and images; which 
 
 - The matte's brightness is read. White shows the new clip, black shows the old one, and grey shows a mix in proportion. Transparent counts as black.
 - The matte is retimed to the transition's `length`: at transition frame `i`, counted from 0 at the new clip's start, the frame used is matte frame `floor(i × matteLength / transitionLength)`, where `matteLength` is the matte graphic's `length`.
-- The two clips may **overlap** by exactly `length` frames. Their sounds then crossfade linearly across the overlap.
+- The two clips may **overlap** by exactly `length` frames. Their sounds then crossfade linearly: over an overlap of `n` frames, at frame `i`, counted from 0 at the later clip's start, the new clip's sound is at `i / n` and the old one's at `1 − i / n`, on top of their volumes and fades.
 - Or they may only **touch**, the earlier one ending on the frame where the later one starts. The old clip's last frame is then held under the matte, and the new clip's sound starts at once.
 
 ### A media item
@@ -321,7 +321,7 @@ The app checks these when it reads a file, and will check them before it saves o
 - A clip's `length` is above zero, and `start + length` is at most 4294967295.
 - `speedPercent` is from 10 to 1000. `volumePercent` is at most 200.
 - `fadeIn` is at most `length`, and so is `fadeIn + fadeOut`.
-- Graphics and footage tracks hold no sounds (media of kind `audio`). Sound tracks hold no graphics, no images and no videos without sound.
+- Graphics and footage tracks hold no sounds (media of kind `audio`). Sound tracks hold no graphics, no images, and no media whose `hasAudio` is false, sounds as well as videos.
 - A media clip's `mediaId` is in the project's `media`.
 - A clip of a video or sound with a known length does not run past it: `trimStart + length × speedPercent / 100` is at most the media's `length`. Images have no such limit. So a clip that uses its whole file must be trimmed in the same request that speeds it up.
 - Clips on a track do not overlap, except as a transition allows: exactly two clips, the later one beginning exactly `transitionIn.length` frames before the earlier one ends, and ending no sooner than it.
@@ -343,10 +343,12 @@ The app checks these when it reads a file, and will check them before it saves o
 
 ### Project rules
 
-Phase 1 checks these after reading every file. None of them stops the project opening; each is reported on the clip concerned.
+Phase 1 checks these after reading every file. None of them stops the project opening; each is reported, on the clip concerned where there is one.
 
 - A media clip's file is missing from disk.
 - A clip's `graphicId`, or its transition's `matte`, names no graphic in `graphics/`.
+- A graphic's `graphic.json` is damaged, breaks a file rule or is from a newer MotionWright. It is reported on the clips that use the graphic, as a missing graphic is, and the file is not changed.
+- Two graphic folders share an `id`. The problem is reported, and the folder whose name sorts first is used.
 - A graphic clip runs past its graphic: `trimStart + length × speedPercent / 100` is more than the graphic's `length`. The graphic holds its last frame.
 
 A path, or a link on disk, is never followed outside the project folder.
@@ -358,7 +360,7 @@ A path, or a link on disk, is never followed outside the project folder.
 3. A file that is cut off, not JSON, without a format number, or the wrong shape is refused (`damaged`).
 4. A file that breaks a file rule is refused (`invalid`, with every problem found).
 
-Nothing else refuses a file, and a refused file is never changed.
+Nothing else refuses a file, and a refused file is never changed. A refused `graphic.json` does not stop its project opening.
 
 ## Edits
 
@@ -524,7 +526,7 @@ Cuts a clip in two at timeline frame `at`, which is strictly inside the clip: af
 - The second part gets `newClipId`, starts at `at`, keeps `fadeOut`, and has no fade-in and no transition. Its `trimStart` is `trimStart + floor((at − start) × speedPercent / 100)`.
 - Both keep the source, speed, volume and fit.
 - A fade or transition longer than its part is shortened to the part's length.
-- The result keeps the file rules like any other. A split inside an overlap with a neighbouring clip would leave three clips overlapping, so it is refused.
+- The result keeps the file rules like any other. A split inside an overlap with a neighbouring clip is refused, because the neighbour would overlap one of the parts with no matching transition.
 
 For example, a clip with `start` 30, `length` 90, `trimStart` 10, `speedPercent` 150, `fadeIn` 40, `fadeOut` 12 and a transition of length 15 from a clip it touches, split at 61:
 
