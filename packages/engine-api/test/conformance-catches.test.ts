@@ -73,7 +73,7 @@ test.each<[string, Partial<Record<keyof typeof TESTS, RegExp>>]>([
   ["opaque background", { still: /that is transparent/, range: /that is transparent/ }],
   ["off-by-one range", { range: /first frame is frame 5/ }],
   ["ignores the frame rate", { rate: /frames a second in the rendered file/ }],
-  ["ignores cancel", { cancel: /still rendering|carried on/ }],
+  ["ignores cancel", { cancel: /carried on|had not stopped/ }],
   ["leaves Chrome running", { programs: /programs still running/ }],
 ])("an engine with this fault is caught: %s", (engine, faults) => {
   const expected = Object.entries(faults).map(([key, why]) => [key, expect.stringMatching(why)]);

@@ -74,7 +74,15 @@ The value of an `image` setting is a path with forward slashes:
 - `progress(done, total)` counts frames. `total` is the number asked for, `done` never goes down, and the last report is `total` of `total`.
 - When `signal` is aborted, `render` and `still` reject with an error whose `name` is `RenderCancelled`, within 5 seconds, and leave nothing at `output`. This holds until the moment they end, so also while the last frame is being stored. If the signal is already aborted, they do not begin. Trouble with cleaning up, such as a file Windows still holds, is logged and does not replace that error. `RenderCancelled` is exported from `@motionwright/engine-api`. It is recognised by name because a plugin may carry its own copy of the class.
 
-FFmpeg does not heed a polite request to stop while it waits for its next picture. Stop it with `SIGKILL`.
+A person who presses Cancel should see it work at once. 5 seconds is the limit for a slow machine, not the aim. What makes an engine slow to answer, and what to do about it:
+
+- **Chrome is asked to close.** On Windows it can agree and then stay. Puppeteer's `browser.close()` waits 5 seconds before it ends Chrome. Do not ask: end Chrome and every program it started at once, then wait until it is gone, for 2 seconds at most. Its profile is temporary, so nothing is lost. With Puppeteer, aborting the `signal` given to `launch` does this.
+- **The cancel is noticed only between steps.** Starting Chrome alone can take 15 seconds on a slow machine. Ending Chrome from the signal itself covers every step.
+- **A step does not notice that Chrome is gone.** If Chrome ends while Puppeteer is opening a page, Puppeteer can wait 30 seconds before it says so. Stop waiting for the step when Chrome's program ends.
+- **FFmpeg is asked to stop.** It does not heed a polite request while it waits for its next picture. End it with `SIGKILL`.
+- **A busy file is retried for long.** Windows can hold a file for a moment after its program has ended. Try again for a second or two, then log it. Node's own `maxRetries: 10` with `retryDelay: 100` can take over 5 seconds.
+
+`packages/engine-api/test/plain-engine/engine.ts` does all of this.
 
 ## The preview page
 

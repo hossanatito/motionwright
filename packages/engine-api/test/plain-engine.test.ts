@@ -2,7 +2,8 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, expect, test, vi } from "vitest";
+import type { Browser } from "puppeteer-core";
+import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { testContext } from "../src/conformance.js";
 import type { EngineContext, RenderRequest } from "../src/index.js";
 import { plainEngine } from "./plain-engine/engine.js";
@@ -11,9 +12,13 @@ import { plainEngine } from "./plain-engine/engine.js";
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
-const { busy, stuck, onWrite, rm } = vi.hoisted(() => ({
+const { busy, chrome, onWrite, rm } = vi.hoisted(() => ({
   busy: { on: false },
-  stuck: { on: false },
+  /** What the next Chrome does not answer, and the last one started. */
+  chrome: {
+    ignores: "" as "" | "start" | "page" | "close",
+    last: undefined as Browser | undefined,
+  },
   onWrite: { call: (_path: unknown) => {} },
   rm: vi.fn<typeof import("node:fs/promises").rm>(),
 }));
@@ -35,12 +40,21 @@ vi.mock("node:fs/promises", async (original) => {
 
 vi.mock("puppeteer-core", async (original) => {
   const real = (await original<typeof import("puppeteer-core")>()).default;
-  const launch: typeof real.launch = (options) =>
-    stuck.on
-      ? new Promise((_, reject) => {
-          options?.signal?.addEventListener("abort", () => reject(new Error("Chrome was stopped")));
-        })
-      : real.launch(options);
+  const launch: typeof real.launch = async (options) => {
+    if (chrome.ignores === "start") {
+      return new Promise((_, reject) => {
+        options?.signal?.addEventListener("abort", () => reject(new Error("Chrome was stopped")));
+      });
+    }
+    const browser = await real.launch(options);
+    if (chrome.ignores === "page") browser.newPage = () => new Promise(() => {});
+    if (chrome.ignores === "close") {
+      const close = browser.close.bind(browser);
+      browser.close = () => new Promise((done) => setTimeout(() => done(close()), 8000));
+    }
+    chrome.last = browser;
+    return browser;
+  };
   return { default: { launch } };
 });
 
@@ -65,15 +79,27 @@ afterAll(async () => {
   await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
-test("a busy file does not hide that the render was cancelled", async () => {
+afterEach(() => {
+  chrome.ignores = "";
+});
+
+test("a busy file does not hide that the render was cancelled, or hold it up", async () => {
   const cancel = new AbortController();
+  let cancelled = 0;
   busy.on = true;
   try {
     const render = plainEngine.render(ctx, request, {
       signal: cancel.signal,
-      progress: () => cancel.abort(),
+      progress: () => {
+        cancelled = performance.now();
+        cancel.abort();
+      },
     });
     await expect(render).rejects.toMatchObject({ name: "RenderCancelled" });
+    const took = performance.now() - cancelled;
+    // Long enough to have tried again, as a file is often free a moment later.
+    expect(took).toBeGreaterThan(1000);
+    expect(took).toBeLessThan(5000);
   } finally {
     busy.on = false;
   }
@@ -100,9 +126,17 @@ test("a still cancelled as its file is written leaves no file", async () => {
   expect(existsSync(output)).toBe(false);
 });
 
-test("cancelling does not wait for a Chrome that is slow to start", async () => {
-  stuck.on = true;
-  try {
+/** Whether the last Chrome started is gone. */
+const chromeEnded = () => {
+  const program = chrome.last?.process();
+  return (program?.exitCode ?? program?.signalCode ?? null) !== null;
+};
+
+// `page` is what Puppeteer does when Chrome ends as a page is being opened: it waits 30 seconds.
+test.each(["start", "page"] as const)(
+  "cancelling does not wait for a Chrome that does not answer: %s",
+  async (ignores) => {
+    chrome.ignores = ignores;
     for (const work of [
       (signal: AbortSignal) => plainEngine.render(ctx, request, { signal, progress() {} }),
       (signal: AbortSignal) =>
@@ -112,16 +146,43 @@ test("cancelling does not wait for a Chrome that is slow to start", async () => 
           { signal },
         ),
     ]) {
+      chrome.last = undefined;
       const cancel = new AbortController();
       const outcome = work(cancel.signal).then(
         () => "it carried on to the end",
         (error) => error,
       );
-      setTimeout(() => cancel.abort(), 200);
+      if (ignores === "page") await vi.waitUntil(() => chrome.last, 30_000);
+      setTimeout(() => cancel.abort(), 100);
       const late = new Promise((done) => setTimeout(done, 5000, "it was still waiting"));
       expect(await Promise.race([outcome, late])).toMatchObject({ name: "RenderCancelled" });
+      if (ignores === "page") expect(chromeEnded()).toBe(true);
     }
-  } finally {
-    stuck.on = false;
-  }
-});
+  },
+);
+
+// On Windows, Chrome can agree to close and then stay. Puppeteer gives it 5 seconds.
+test.each(["finished", "cancelled"])(
+  "a render that is %s does not wait for a Chrome that will not close",
+  async (how) => {
+    chrome.ignores = "close";
+    const cancel = new AbortController();
+    let lastFrame = 0;
+    const outcome = await plainEngine
+      .render(ctx, request, {
+        signal: cancel.signal,
+        progress: () => {
+          lastFrame = performance.now();
+          if (how === "cancelled") cancel.abort();
+        },
+      })
+      .then(
+        () => "finished",
+        (error) => (error.name === "RenderCancelled" ? "cancelled" : error),
+      );
+    const took = performance.now() - lastFrame;
+    expect(outcome).toBe(how);
+    expect(took).toBeLessThan(5000);
+    expect(chromeEnded()).toBe(true);
+  },
+);
