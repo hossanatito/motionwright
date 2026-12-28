@@ -45,6 +45,8 @@ pub enum Edit {
     AddMedia {
         item: MediaItem,
     },
+    /// Refused while a clip, or a graphic's value or default, uses the file.
+    /// The file stays on disk.
     RemoveMedia {
         media_id: MediaId,
     },
@@ -91,6 +93,12 @@ pub enum Edit {
         #[serde(deserialize_with = "Option::deserialize")]
         #[cfg_attr(feature = "specta", specta(type = Option<Transition>))]
         transition: Option<Transition>,
+    },
+    /// Points a graphic clip at another graphic, such as a copy made for it
+    /// alone.
+    SetClipGraphic {
+        clip_id: ClipId,
+        graphic_id: GraphicId,
     },
     SetGraphicValue {
         graphic_id: GraphicId,

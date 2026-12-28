@@ -5,7 +5,12 @@ Things learned or put off while building the foundation. The Phase 1 plan must p
 ## Must be done
 
 - **Children end with the app.** Closing MotionWright normally ends its helper. A crash does not end what the helper started. Put the helper in a Windows job object, and a process group elsewhere, before it starts Chrome or FFmpeg.
-- **Time to clean up.** When the app closes, running jobs need a moment to delete their files before the helper is stopped.
+- **Time to clean up.** A cancelled or closing helper now gives jobs 6 seconds to stop. Hold each engine to that with real jobs; one that takes longer is left behind.
+- **No commands for graphics.** Test in WebView2 that a graphic's page cannot call a command. wry adds its start-up scripts, with Tauri's invoke key, to subframes too, and Tauri treats `http://<registered-scheme>.localhost` as local, so give graphics an address that is not of that form.
+- **Progress.** Rust drops `job/progress` today, and export needs it.
+- **Engine calls.** Agree the helper's method names and shapes before the plugin work and the export work split.
+- **Third-party notices** for the Rust crates, React and the other packages, generated and checked in `windows-app.yml`, before the installer is shared with anyone else.
+- **One project, two copies of the app.** Decide what happens when both open it.
 - **A hung helper.** A request has no time limit, because renders are long. The app needs another way to notice a helper that has stopped answering, and the window needs a limit on waiting for a command.
 - **No network for graphics.** A page's own policy still lets out preconnects, WebRTC and moving to another address. The window needs its own block below the page, like the switches listed in the [engine interface](../agreements/engine-interface.md), tested in WebView2 on Windows. The switches have only been tried in Chrome.
 - **Fonts and modules in previews.** Preview pages run on an opaque address, so the files must be served with `Access-Control-Allow-Origin: *`.
@@ -27,5 +32,7 @@ Things learned or put off while building the foundation. The Phase 1 plan must p
 ## Small things put off
 
 - `mw-runtime`: a crash dump that takes over a second loses the helper's exit code; a start that never returns holds a thread at exit.
+- `mw-runtime`: a helper whose output closes early is killed after 1 second, also while `stop` is giving it 7.
+- Engine tests do not check straight alpha, BT.709 or the absence of a sound track, and the plain test engine does not mark its video as BT.709.
 - Engine tests: a parent id that Windows has used again can show a false leftover program.
 - Chat edits need an edit of their own in Phase 2, because `setGraphicValue` marks a value as edited by hand.

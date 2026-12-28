@@ -7,7 +7,7 @@ The interface version is 1 (`ENGINE_API_VERSION`). An engine's manifest names th
 ## Words used here
 
 - **Frame.** Time is counted in whole frames, starting at 0. A graphic of length 90 has frames 0 to 89. A frame rate is a fraction: 30 is `{ "num": 30, "den": 1 }`.
-- **The graphic's folder.** The folder in `graphics/` that holds one graphic. The app owns `graphic.json` in it. The engine owns `src/` in it.
+- **The graphic's folder.** The folder in `graphics/` that holds one graphic. The app owns `graphic.json` in it. Everything else in it belongs to the graphic; the engine writes only in `src/`.
 - **The context.** Every call that does work receives the app's own Chrome, FFmpeg and ffprobe, a folder to work in (`workDir`), and `log`.
 
 ## What an engine provides
@@ -16,7 +16,7 @@ An engine is an object with a manifest and six abilities.
 
 | | Receives | Gives back |
 | --- | --- | --- |
-| `manifest` | | `id`, `name`, `version`, `apiVersion: 1`, `license`. The id is written like a setting's id, and never changes, because project files store it |
+| `manifest` | | `id`, `name`, `version`, `engineVersion`, `apiVersion: 1`, `license`. The id is written like a setting's id and never changes. Project files store it with `version`, the plugin's own; `engineVersion` is that of the engine inside |
 | `create` | The graphic's folder, a length, a frame rate, perhaps the name of a template | Nothing. The new source is in `src/` |
 | `describe` | The graphic's folder and a frame rate | The length, the editable settings, and any problems in the source |
 | `preparePreview` | A target | A folder to serve and the page in it to open |
@@ -37,7 +37,7 @@ A **target** is what to draw: the graphic's folder, the project's folder, the se
 
 ### Describing
 
-A broken source is not a crash. `describe` reports it as a problem with severity `error` and a message a person can act on, with the file and line if known. If the source is too broken to give a length, the length is 0.
+A broken source is not a crash. `describe` reports it as a problem with severity `error` and a message a person can act on, with the file and line if known. A length is at least 1, as `graphic.json` requires. If the source is too broken to give one, the description has no length, and has an error that says why.
 
 ### Settings and values
 
@@ -61,7 +61,9 @@ The value of an `image` setting is a path with forward slashes:
 ### Rendering
 
 - `from` is included and `to` is not: 5 to 15 is ten frames.
+- The app asks `render` and `still` only for frames inside the graphic, 0 to its length less 1. Where a clip is longer, the app repeats the last frame itself.
 - The background is transparent, in renders and in stills.
+- Alpha is straight, not premultiplied. Video colour is BT.709. A render has no sound track.
 - A video file has the frame rate that was asked for, exactly: 30000/1001 is not 30.
 - The folder that holds `output` exists. A file already at `output` is replaced.
 
@@ -90,7 +92,7 @@ A person who presses Cancel should see it work at once. 5 seconds is the limit f
 
 The page follows; it never leads. It does not play by itself. The editor's clock says "show frame 10" and the page answers "frame 10 is showing". This is what keeps several engines, footage and sound together.
 
-`preparePreview` returns `{ root, entry }`. The app serves the folder `root` and opens `entry`, a path inside it with forward slashes. Everything the page needs must be in `root`, including fonts, scripts and the pictures its settings name. The values are fixed when the page is made.
+`preparePreview` returns `{ root, entry }`. The app serves the folder `root` at an address of that preview's own and opens `entry`, a path inside it with forward slashes. Everything the page needs must be in `root`, including fonts, scripts and the pictures its settings name. The values are fixed when the page is made.
 
 **When something changes,** the app prepares the preview again, gives the frame its new address, and the new page says `ready` in its turn. `connectPreview` then sends it the last frame that was asked for, so it goes back to where the old page was. A last `shown` from the old page can still arrive after the editor has asked for the new one, so the editor disregards `shown` from then until the next `ready`.
 
@@ -154,7 +156,7 @@ Neither file depends on anything. They are TypeScript, written so that removing 
 
 Graphics are untrusted. The preview frame has `sandbox="allow-scripts"` and never `allow-same-origin`, so the page has no address of its own, no storage, and no way to reach the app. The app serves it like this:
 
-- Each graphic has its own address, which serves `root` and nothing else.
+- Each prepared preview has its own address, which serves its `root` and nothing else.
 - Every file is sent with `Access-Control-Allow-Origin: *`. Without it an isolated page cannot load its own fonts or script modules.
 - Every page is sent with this policy:
 
@@ -205,4 +207,4 @@ The graphic made when no template is named is always tested a little, with a sho
 
 The check for programs left running follows them from the test's own process. It relies on Vitest running each test file in a process of its own, as it does unless told otherwise, and it cannot see a program that has cut itself loose from the one that started it.
 
-Some rules above are for the engine's author to keep, because the suite does not check them: a render cannot reach the network, a file already at `output` is replaced, earlier previews are left alone, and fonts have loaded before `ready`. How the messages behave is tested in `packages/engine-api/test/follow.test.ts`; an engine that uses `followHost` has that behaviour already.
+Some rules above are for the engine's author to keep, because the suite does not check them: a render cannot reach the network, alpha is straight, colour is BT.709, there is no sound track, a file already at `output` is replaced, earlier previews are left alone, and fonts have loaded before `ready`. How the messages behave is tested in `packages/engine-api/test/follow.test.ts`; an engine that uses `followHost` has that behaviour already.

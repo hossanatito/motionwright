@@ -1,6 +1,6 @@
 # The project format
 
-One of the three shared agreements in the [build design](../superpowers/specs/2026-12-28-motionwright-design.md). The types live in `crates/mw-project`, which also reads and checks the files. The TypeScript side copies the shapes written here.
+One of the three shared agreements in the [build design](../superpowers/specs/2026-12-28-motionwright-design.md). The types live in `crates/mw-project`, which also reads and checks the files. `packages/engine-api` copies the setting shapes written here.
 
 This is format 1. It defines files and edits. Applying edits, undo and saving come in Phase 1.
 
@@ -22,6 +22,10 @@ My launch video/
 ```
 
 A project names a graphic by the `id` inside its `graphic.json`, not by the folder's name. A full example is in `crates/mw-project/tests/fixtures/launch-video/`.
+
+Besides `graphic.json`, everything in a graphic's folder belongs to the graphic. The engine writes only in `src/`; Rust copies in the pictures the user picks for that graphic alone. [Commands](commands.md) says how a graphic is made.
+
+A graphic's folder is kept while the project or undo can reach it. Unused folders are deleted only when the project is opened, and only those that nothing, history included, refers to.
 
 ## Common to both files
 
@@ -204,7 +208,9 @@ Graphics tracks and footage tracks both hold graphics, videos and images; which 
 
 **Which source frame.** Count a clip's frames on the timeline from 0. Timeline frame `i` of a clip shows source frame `trimStart + floor(i × speedPercent / 100)`, and its sound follows at the same speed. `length` is timeline time, so changing the speed does not move the clip's ends; it changes how much of the source is used. `trimStart` is a position in the source and is not scaled by speed. A 60-frame clip at 200% with `trimStart` 30 uses source frames from 30 up to 150.
 
-**A graphic shorter than its clip** holds its last frame for the rest of the clip.
+**Files at another rate.** Source frames, `trimStart` and a media `length` are all counted in project frames, whatever the file's own rate. Source frame `f` shows the last picture of the file whose time is at or before `f × den / num` seconds from the file's start. In a 30 fps project, frames 0 to 7 of a 24 fps file show its pictures 0 0 1 2 3 4 4 5. Preview and export must both do this; FFmpeg's `fps` filter does not by default.
+
+**A graphic shorter than its clip** holds its last frame for the rest of the clip. The exporter repeats that frame itself: the app never asks an engine to draw outside frames 0 to `length − 1`. A preview page asked for a later frame shows the last one.
 
 **Fades.** `fadeIn` and `fadeOut` are linear. They affect the picture, to transparent, and the sound, to silence, on top of the clip's volume. With `i` counted as above, the fade-in multiplies by `i / fadeIn` while `i` is below `fadeIn`, and the fade-out multiplies by `(length − i) / fadeOut` while `length − i` is below `fadeOut`.
 
@@ -224,11 +230,9 @@ Graphics tracks and footage tracks both hold graphics, videos and images; which 
 | `id` | id | |
 | `file` | string | Path from the project folder, under `media/`, with `/` separators |
 | `kind` | `"video"`, `"audio"` or `"image"` | |
-| `length` | frames, optional | Length of a video or sound in project frames, at 100% speed |
+| `length` | frames, optional | Length of a video or sound in project frames at 100% speed, rounded down but at least 1 |
 | `width`, `height` | pixels, optional | |
 | `hasAudio` | yes/no | |
-
-Importing rounds a very short sound up to 1 frame, so that a `length` is never 0.
 
 ## graphic.json
 
@@ -237,7 +241,7 @@ Importing rounds a very short sound up to 1 frame, so that a `length` is never 0
   "formatVersion": 1,
   "id": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01",
   "name": "Title",
-  "engine": { "id": "hyperframes", "version": "0.10.80" },
+  "engine": { "id": "hyperframes", "version": "0.1.0" },
   "length": 90,
   "settings": [
     { "id": "headline", "label": "Headline", "group": "text", "type": "text", "default": "Hello", "maxLength": 80 },
@@ -275,7 +279,7 @@ Importing rounds a very short sound up to 1 frame, so that a `length` is never 0
 | `formatVersion` | number | `1` |
 | `id` | id | What clips and transitions name |
 | `name` | string | |
-| `engine` | object | `id` and `version` of the engine plugin that made it |
+| `engine` | object | `id` and `version` of the engine plugin that made it. The version is the plugin's; its manifest names the version of the engine it carries |
 | `length` | frames | The graphic's own length |
 | `settings` | list | What can be edited, in the order the screen lists it |
 | `values` | object | Setting id to value. A setting not listed has its default |
@@ -292,10 +296,12 @@ Every setting has `id`, `label`, `group` (`"text"`, `"colour"`, `"font"`, `"timi
 | `"colour"` | `default` | string, `#RRGGBB` or `#RRGGBBAA` |
 | `"toggle"` | `default` yes/no | `true` or `false` |
 | `"choice"` | `default` string; `options`, a list of `{ "value", "label" }` | string, one of the option values |
-| `"font"` | `default` string | string, a font family name |
+| `"font"` | `default` string | string, a font family name (see below) |
 | `"image"` | `default`, a string or `null`; it must be written | string: a picture's path, or `""` for no picture |
 
 A picture's path is relative and uses `/`. One that starts `media/` is in the project's `media` folder; any other is inside the graphic's own folder.
+
+A font's file is one shipped with the app or one in the graphic's own folder. Brand fonts come in Phase 3.
 
 A whole number is written without a decimal point: `80`, not `80.0`. `step` guides the control on screen; a value need not be a multiple of it.
 
@@ -349,6 +355,9 @@ Phase 1 checks these after reading every file. None of them stops the project op
 - A clip's `graphicId`, or its transition's `matte`, names no graphic in `graphics/`.
 - A graphic's `graphic.json` is damaged, breaks a file rule or is from a newer MotionWright. It is reported on the clips that use the graphic, as a missing graphic is, and the file is not changed.
 - Two graphic folders share an `id`. The problem is reported, and the folder whose name sorts first is used.
+- A picture setting names a file that is missing. It is reported on the clips that show the graphic, as missing media is.
+- A font setting names a family that is neither shipped with the app nor in the graphic's folder.
+- A graphic's engine is not installed, or the installed version cannot read the graphic. The graphic is reported and keeps its last render, if there is one.
 - A graphic clip runs past its graphic: `trimStart + length × speedPercent / 100` is more than the graphic's `length`. The graphic holds its last frame.
 
 A path, or a link on disk, is never followed outside the project folder.
@@ -458,7 +467,7 @@ Adds an imported file, already copied into `media/`.
 
 ### removeMedia
 
-Takes a file off the list. A file that clips still use cannot be removed.
+Takes a file off the list. It is refused while a clip, or any graphic's value or default, uses the file. The file stays on disk, so that undo works.
 
 ```json edit
 { "type": "removeMedia", "mediaId": "00000000-0000-4000-8000-0000000000b1" }
@@ -538,6 +547,8 @@ For example, a clip with `start` 30, `length` 90, `trimStart` 10, `speedPercent`
 
 The second `trimStart` is `10 + floor(31 × 1.5)`, which is 56.
 
+Both parts of a split graphic clip go on showing the same graphic, so changing it changes both. When the user, or a chat edit, changes one clip only, the app first copies the graphic for that clip and points the clip at the copy.
+
 ```json edit
 {
   "type": "splitClip",
@@ -569,6 +580,14 @@ Adds or changes a clip's transition, or removes it with `null`. `transition` may
 
 ```json edit
 { "type": "setTransition", "clipId": "00000000-0000-4000-8000-0000000000c1", "transition": null }
+```
+
+### setClipGraphic
+
+Points a graphic clip at another graphic, such as a copy made for that clip alone. A hand edit of the copy goes in the same request.
+
+```json edit
+{ "type": "setClipGraphic", "clipId": "00000000-0000-4000-8000-0000000000c2", "graphicId": "00000000-0000-4000-8000-0000000000d2" }
 ```
 
 ### setGraphicValue
