@@ -153,7 +153,7 @@ These were read from the published packages on 28 December 2026, not run. The sy
 | --- | --- | --- |
 | A graphic on disk | A folder with `index.html`; length comes from a paused GSAP timeline the page registers | One such folder per graphic, with a background left unpainted so it is transparent |
 | Editable settings | A built-in list of variables on the graphic (text, number, colour, yes/no, choice, font, image), bound to text, pictures and CSS | Maps MotionWright settings straight onto it. Values are fixed when the page loads, so a hand edit reloads the preview page |
-| Preview that follows a clock | `<hyperframes-player>` with `seek(seconds)`, and a mode (`sandbox-origin="opaque"`) that isolates the graphic and is driven by messages | The "show frame N" page, converting frames to seconds. Its default mode is not isolated and must not be used |
+| Preview that follows a clock | A page runtime with `seek(seconds)`. There is also a ready-made player element, whose default mode is not isolated | The "show frame N" page, which loads the runtime directly in one sandboxed frame and converts frames to seconds. Skipping the player element saves a message hop |
 | Rendering | `executeRenderJob` renders a time range with progress and cancelling, to transparent WebM, ProRes 4444 or a PNG sequence | Passes the app's own Chrome and FFmpeg; converts frames to seconds |
 | Size | Taken from the graphic's source; rescaling only to fixed presets of the same shape | Prepares a copy of the graphic at each project size |
 | Working offline | The player and templates fetch their runtime and GSAP from the internet if these are missing | Ships both inside the app, since graphics have no network access |
@@ -258,7 +258,7 @@ Phases follow the PRD's stages. Inside a phase the listed parts are built in par
 
 ### Phase 0 in detail
 
-**Sync test.** A throwaway Tauri app plays one HyperFrames clip, one Remotion clip, footage and sound for 60 seconds. Every layer shows or reports its own frame number: the graphics draw it, the footage has it burned in, and the sound has a click each second. The app measures the widest gap between layers on every screen refresh and shows the result at the end. It then exports the same 60 seconds and compares sampled frames of the export with the preview.
+**Sync test.** A throwaway Tauri app plays one HyperFrames clip, one Remotion clip, footage and sound for 60 seconds. Every layer shows or reports its own frame number: the graphics draw it, the footage has it burned in, and the sound has a click each second. The app measures the widest gap between layers on every screen refresh and shows the result at the end. It also photographs its own window while playing, because one photograph shows what every layer really displayed at one moment. The rendered graphics and the export are made on GitHub's Windows machine when the app is built, so the owner's PC needs no Chrome or FFmpeg for this test; the app compares sampled frames of that export with what the owner's PC shows.
 
 - It runs at 1080p and 30 frames a second, twice: once with the graphics as live pages, and once with their Chrome-rendered versions swapped in.
 - It passes if, in both runs, every layer stays within one frame for the full 60 seconds and transparent graphics sit correctly over the footage, and if the export matches the swapped-in run.
