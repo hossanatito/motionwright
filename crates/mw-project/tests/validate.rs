@@ -99,10 +99,63 @@ fn frame_rate_cannot_contain_zero() {
 #[test]
 fn output_sizes() {
     project_problems(|p| p.sizes.clear(), &["sizes"]);
-    project_problems(|p| p.sizes[1].width = 0, &["sizes[1].width"]);
-    project_problems(|p| p.sizes[1].height = 1081, &["sizes[1].height"]);
     project_problems(|p| p.sizes[2].id = "16x9".into(), &["sizes[2].id"]);
-    project_problems(|p| p.sizes[0].id.clear(), &["sizes[0].id"]);
+    for pixels in [0, 14, 1081, 8194, u32::MAX] {
+        project_problems(|p| p.sizes[1].width = pixels, &["sizes[1].width"]);
+        project_problems(|p| p.sizes[1].height = pixels, &["sizes[1].height"]);
+    }
+    for pixels in [16, 8192] {
+        project_problems(
+            |p| (p.sizes[1].width, p.sizes[1].height) = (pixels, pixels),
+            &[],
+        );
+    }
+}
+
+/// Names that may become part of a file name or a message.
+const BAD_NAMES: [&str; 8] = ["", ".", ".hidden", "..", "a/b", "a b", "é", "a:b"];
+
+fn good_names() -> [String; 3] {
+    ["A-z_0.9".into(), "x".into(), "a".repeat(64)]
+}
+
+#[test]
+fn size_ids_engine_ids_and_setting_ids_are_plain_names() {
+    let too_long = "a".repeat(65);
+    for bad in BAD_NAMES.into_iter().chain([too_long.as_str()]) {
+        project_problems(|p| p.sizes[0].id = bad.into(), &["sizes[0].id"]);
+        graphic_problems(|g| g.engine.id = bad.into(), &["engine.id"]);
+        graphic_problems(|g| g.settings[2].id = bad.into(), &["settings[2].id"]);
+    }
+    for good in good_names() {
+        project_problems(|p| p.sizes[0].id = good.clone(), &[]);
+        graphic_problems(|g| g.engine.id = good.clone(), &[]);
+        graphic_problems(|g| g.settings[2].id = good.clone(), &[]);
+    }
+}
+
+#[test]
+fn frame_rate_is_from_1_to_240() {
+    for (num, den) in [(1, 1), (240, 1), (30000, 1001), (u32::MAX, u32::MAX)] {
+        project_problems(|p| p.frame_rate = FrameRate { num, den }, &[]);
+    }
+    for (num, den) in [
+        (241, 1),
+        (1, 2),
+        (240_001, 1000),
+        (u32::MAX, 1),
+        (1, u32::MAX),
+    ] {
+        project_problems(|p| p.frame_rate = FrameRate { num, den }, &["frameRate"]);
+    }
+}
+
+#[test]
+fn media_dimensions_are_at_least_one() {
+    project_problems(|p| p.media[0].width = Some(0), &["media[0].width"]);
+    project_problems(|p| p.media[2].height = Some(0), &["media[2].height"]);
+    project_problems(|p| p.media[0].width = Some(1), &[]);
+    project_problems(|p| p.media[0].width = None, &[]);
 }
 
 #[test]
@@ -298,7 +351,33 @@ fn a_media_clip_needs_its_media() {
 }
 
 #[test]
-fn each_track_holds_its_own_kind_of_thing() {
+fn graphics_and_footage_tracks_hold_the_same_things() {
+    // The fixture's graphic clip and logo image, each on the other's track.
+    project_problems(
+        |p| {
+            let graphic = p.tracks[1].clips[0].source;
+            let logo = p.tracks[0].clips[1].source;
+            // A footage clip wiping to a graphic clip on one track.
+            p.tracks[0].clips[1].source = graphic;
+            p.tracks[1].clips[0].source = logo;
+        },
+        &[],
+    );
+    project_problems(
+        |p| p.tracks[1].clips[0].source = p.tracks[0].clips[0].source,
+        &[],
+    );
+    for track in [0, 1] {
+        let path = format!("tracks[{track}].clips[0].source");
+        project_problems(
+            |p| p.tracks[track].clips[0].source = p.tracks[2].clips[0].source,
+            &[&path],
+        );
+    }
+}
+
+#[test]
+fn a_sound_track_holds_only_sound() {
     const SOURCE: &str = "tracks[2].clips[0].source";
     project_problems(
         |p| p.tracks[2].clips[0].source = p.tracks[1].clips[0].source,
@@ -320,18 +399,6 @@ fn each_track_holds_its_own_kind_of_thing() {
             p.media[0].has_audio = false;
         },
         &[SOURCE],
-    );
-    project_problems(
-        |p| p.tracks[0].clips[0].source = p.tracks[2].clips[0].source,
-        &["tracks[0].clips[0].source"],
-    );
-    project_problems(
-        |p| p.tracks[0].clips[0].source = p.tracks[1].clips[0].source,
-        &["tracks[0].clips[0].source"],
-    );
-    project_problems(
-        |p| p.tracks[1].clips[0].source = p.tracks[0].clips[0].source,
-        &["tracks[1].clips[0].source"],
     );
 }
 
@@ -427,14 +494,12 @@ fn media_files_stay_under_the_media_folder() {
 #[test]
 fn a_graphic_needs_a_length_and_an_engine() {
     graphic_problems(|g| g.length = 0, &["length"]);
-    graphic_problems(|g| g.engine.id.clear(), &["engine.id"]);
     graphic_problems(|g| g.engine.version.clear(), &["engine.version"]);
 }
 
 #[test]
 fn setting_ids_are_unique() {
     graphic_problems(|g| g.settings[2].id = "size".into(), &["settings[2].id"]);
-    graphic_problems(|g| g.settings[2].id.clear(), &["settings[2].id"]);
 }
 
 #[test]
@@ -585,4 +650,15 @@ fn many_overlapping_clips_are_checked_quickly() {
     let first = project.tracks[1].clips[0].clone();
     project.tracks[1].clips = (0..50_000).map(|_| another(&first, 0, 90)).collect();
     assert_eq!(validate_project(&project).len(), 49_999);
+}
+
+#[test]
+fn an_image_setting_must_say_its_default_even_if_it_is_none() {
+    let text = read("graphics/title-a1b2/graphic.json");
+    let without = text.replace(r#""type": "image", "default": null"#, r#""type": "image""#);
+    assert_ne!(text, without);
+    assert!(matches!(
+        parse_graphic(&without),
+        Err(LoadError::Damaged { .. })
+    ));
 }

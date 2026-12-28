@@ -10,8 +10,8 @@ use std::hash::Hash;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Clip, ClipSource, FORMAT_VERSION, Graphic, MediaId, MediaItem, MediaKind, Project, Setting,
-    SettingKind, SettingValue, Track, TrackKind,
+    Clip, ClipSource, FORMAT_VERSION, FrameRate, Graphic, MediaId, MediaItem, MediaKind, Project,
+    Setting, SettingKind, SettingValue, Track, TrackKind,
 };
 
 /// One broken rule.
@@ -54,12 +54,7 @@ impl Problems {
 pub fn validate_project(project: &Project) -> Vec<Problem> {
     let mut problems = Problems::default();
     problems.version(project.format_version);
-    if project.frame_rate.num == 0 {
-        problems.add("frameRate.num", "The frame rate cannot be zero.");
-    }
-    if project.frame_rate.den == 0 {
-        problems.add("frameRate.den", "The frame rate cannot be divided by zero.");
-    }
+    check_frame_rate(&mut problems, project.frame_rate);
     check_sizes(&mut problems, project);
 
     let mut media = HashMap::new();
@@ -75,6 +70,11 @@ pub fn validate_project(project: &Project) -> Vec<Problem> {
         }
         if item.kind != MediaKind::Image && item.length == Some(0) {
             problems.add(format!("media[{i}].length"), "This file has no length.");
+        }
+        for (side, pixels) in [("width", item.width), ("height", item.height)] {
+            if pixels == Some(0) {
+                problems.add(format!("media[{i}].{side}"), "This file has no size.");
+            }
         }
     }
 
@@ -92,22 +92,36 @@ pub fn validate_project(project: &Project) -> Vec<Problem> {
     problems.0
 }
 
+fn check_frame_rate(problems: &mut Problems, rate: FrameRate) {
+    let (num, den) = (u64::from(rate.num), u64::from(rate.den));
+    if num == 0 {
+        problems.add("frameRate.num", "The frame rate cannot be zero.");
+    } else if den == 0 {
+        problems.add("frameRate.den", "The frame rate cannot be divided by zero.");
+    } else if num < den || num > 240 * den {
+        problems.add(
+            "frameRate",
+            "The frame rate must be from 1 to 240 frames a second.",
+        );
+    }
+}
+
 fn check_sizes(problems: &mut Problems, project: &Project) {
     if project.sizes.is_empty() {
         problems.add("sizes", "A project needs at least one size.");
     }
     let mut ids = HashSet::new();
     for (i, size) in project.sizes.iter().enumerate() {
-        if size.id.is_empty() {
-            problems.add(format!("sizes[{i}].id"), "A size needs an id.");
+        if !is_plain_name(&size.id) {
+            problems.add(format!("sizes[{i}].id"), BAD_NAME);
         }
         problems.unique(&mut ids, size.id.as_str(), format!("sizes[{i}].id"));
         // H.264, which the export writes, needs even sides.
         for (side, pixels) in [("width", size.width), ("height", size.height)] {
-            if pixels == 0 || pixels % 2 != 0 {
+            if !(16..=8192).contains(&pixels) || pixels % 2 != 0 {
                 problems.add(
                     format!("sizes[{i}].{side}"),
-                    "Width and height must be even numbers above zero.",
+                    "Width and height must be even numbers from 16 to 8192.",
                 );
             }
         }
@@ -179,8 +193,8 @@ fn check_source(
     let source = format!("{path}.source");
     let media_id = match clip.source {
         ClipSource::Graphic { .. } => {
-            if track != TrackKind::Graphics {
-                problems.add(source, "Graphics go on a graphics track.");
+            if track == TrackKind::Sound {
+                problems.add(source, "A graphic cannot go on a sound track.");
             }
             return;
         }
@@ -193,17 +207,13 @@ fn check_source(
         );
         return;
     };
-    match track {
-        TrackKind::Graphics => {
-            problems.add(source.as_str(), "A graphics track only holds graphics.");
+    // Otherwise a graphics track and a footage track hold the same things.
+    if track == TrackKind::Sound {
+        if item.kind == MediaKind::Image || !item.has_audio {
+            problems.add(source, "This file has no sound.");
         }
-        TrackKind::Footage if item.kind == MediaKind::Audio => {
-            problems.add(source.as_str(), "Sounds go on a sound track.");
-        }
-        TrackKind::Sound if item.kind == MediaKind::Image || !item.has_audio => {
-            problems.add(source.as_str(), "This file has no sound.");
-        }
-        _ => {}
+    } else if item.kind == MediaKind::Audio {
+        problems.add(source, "Sounds go on a sound track.");
     }
     // A picture can be shown for any length of time.
     if item.kind == MediaKind::Image {
@@ -284,11 +294,8 @@ fn check_overlaps(problems: &mut Problems, t: usize, track: &Track) {
 pub fn validate_graphic(graphic: &Graphic) -> Vec<Problem> {
     let mut problems = Problems::default();
     problems.version(graphic.format_version);
-    if graphic.engine.id.is_empty() {
-        problems.add(
-            "engine.id",
-            "The graphic does not say which engine made it.",
-        );
+    if !is_plain_name(&graphic.engine.id) {
+        problems.add("engine.id", BAD_NAME);
     }
     if graphic.engine.version.is_empty() {
         problems.add("engine.version", "The engine's version is missing.");
@@ -300,8 +307,8 @@ pub fn validate_graphic(graphic: &Graphic) -> Vec<Problem> {
     let mut settings: HashMap<&str, &Setting> = HashMap::new();
     for (i, setting) in graphic.settings.iter().enumerate() {
         let path = format!("settings[{i}]");
-        if setting.id.is_empty() {
-            problems.add(format!("{path}.id"), "A setting needs an id.");
+        if !is_plain_name(&setting.id) {
+            problems.add(format!("{path}.id"), BAD_NAME);
         }
         if settings.contains_key(setting.id.as_str()) {
             problems.add(format!("{path}.id"), "This id is used more than once.");
@@ -420,6 +427,17 @@ fn fits(kind: &SettingKind, value: &SettingValue) -> Result<(), &'static str> {
         _ => (false, "This is the wrong kind of value for this setting."),
     };
     if ok { Ok(()) } else { Err(message) }
+}
+
+const BAD_NAME: &str =
+    "An id is 1 to 64 letters, digits, dots, dashes or underscores, and does not start with a dot.";
+
+fn is_plain_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && !name.starts_with('.')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
 }
 
 fn is_colour(text: &str) -> bool {

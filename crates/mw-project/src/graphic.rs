@@ -131,6 +131,9 @@ pub enum SettingKind {
         default: String,
     },
     Image {
+        /// Must be written, as `null` for no picture.
+        #[serde(deserialize_with = "Option::deserialize")]
+        #[cfg_attr(feature = "specta", specta(type = Option<String>))]
         default: Option<String>,
     },
 }

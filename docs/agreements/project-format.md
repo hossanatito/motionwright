@@ -28,8 +28,9 @@ A project names a graphic by the `id` inside its `graphic.json`, not by the fold
 - They are UTF-8 JSON. Field names are camelCase. A byte order mark and Windows line endings are accepted.
 - `formatVersion` is `1`.
 - Times and lengths are whole frames at the project's frame rate, from 0 to 4294967295.
-- Ids are UUIDs written as lowercase hyphenated strings.
+- Ids of projects, tracks, clips, media and graphics are UUIDs written as lowercase hyphenated strings.
 - Every field below must be present unless the table gives a default or says it is optional.
+- A **name id** (a size's, an engine's or a setting's `id`) is 1 to 64 ASCII letters, digits, `.`, `-` or `_`, and does not start with a dot.
 - A file of the current format may hold fields the app does not know. They are ignored, not refused, and are gone after the app next saves the file.
 - An unknown `type`, `kind` or other listed word is not ignored: the file is reported as damaged.
 
@@ -175,11 +176,13 @@ A size has `id` (such as `"16x9"`), `width` and `height` in pixels. A new projec
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `id` | id | | |
-| `kind` | `"graphics"`, `"footage"` or `"sound"` | | What it holds |
+| `kind` | `"graphics"`, `"footage"` or `"sound"` | | See below |
 | `name` | string | | |
 | `muted` | yes/no | `false` | Its sound is off |
 | `hidden` | yes/no | `false` | Its picture is off |
 | `clips` | list | | In any order |
+
+Graphics tracks and footage tracks both hold graphics, videos and images; which of the two a track is only labels it. A sound track holds sounds, and videos that have sound; it holds no graphics and no images.
 
 ### A clip
 
@@ -197,9 +200,22 @@ A size has `id` (such as `"16x9"`), `width` and `height` in pixels. A new projec
 | `fit` | `"cover"` or `"contain"` | `"cover"` | Fill the frame and crop, or show the whole picture |
 | `transitionIn` | object or `null` | `null` | `{ "matte": graphic id, "length": frames }` |
 
-**Speed.** `length` is timeline time, so changing the speed does not move the clip's ends. It changes how much of the source is used: `length × speedPercent / 100` frames, starting at `trimStart`. `trimStart` is a position in the source and is not scaled by speed. A 60-frame clip at 200% with `trimStart` 30 plays source frames 30 up to 150.
+### How a clip plays
 
-**Transitions.** A transition reveals its clip over the earlier one through a black-and-white graphic, the matte. The earlier clip on the same track either overlaps the later one by exactly `length` frames, or ends on the frame where it starts. In the second case its last frame is held under the matte.
+**Which source frame.** Count a clip's frames on the timeline from 0. Timeline frame `i` of a clip shows source frame `trimStart + floor(i × speedPercent / 100)`, and its sound follows at the same speed. `length` is timeline time, so changing the speed does not move the clip's ends; it changes how much of the source is used. `trimStart` is a position in the source and is not scaled by speed. A 60-frame clip at 200% with `trimStart` 30 uses source frames from 30 up to 150.
+
+**A graphic shorter than its clip** holds its last frame for the rest of the clip.
+
+**Fades.** `fadeIn` and `fadeOut` are linear. They affect the picture, to transparent, and the sound, to silence, on top of the clip's volume. With `i` counted as above, the fade-in multiplies by `i / fadeIn` while `i` is below `fadeIn`, and the fade-out multiplies by `(length − i) / fadeOut` while `length − i` is below `fadeOut`.
+
+### Transitions
+
+`transitionIn` reveals its clip over the earlier clip on the same track, through a black-and-white graphic, the matte.
+
+- The matte's brightness is read. White shows the new clip, black shows the old one, and grey shows a mix in proportion. Transparent counts as black.
+- The matte is retimed to the transition's `length`: at transition frame `i`, counted from 0 at the new clip's start, the frame used is matte frame `floor(i × matteLength / transitionLength)`, where `matteLength` is the matte graphic's `length`.
+- The two clips may **overlap** by exactly `length` frames. Their sounds then crossfade linearly across the overlap.
+- Or they may only **touch**, the earlier one ending on the frame where the later one starts. The old clip's last frame is then held under the matte, and the new clip's sound starts at once.
 
 ### A media item
 
@@ -211,6 +227,8 @@ A size has `id` (such as `"16x9"`), `width` and `height` in pixels. A new projec
 | `length` | frames, optional | Length of a video or sound in project frames, at 100% speed |
 | `width`, `height` | pixels, optional | |
 | `hasAudio` | yes/no | |
+
+Importing rounds a very short sound up to 1 frame, so that a `length` is never 0.
 
 ## graphic.json
 
@@ -275,7 +293,7 @@ Every setting has `id`, `label`, `group` (`"text"`, `"colour"`, `"font"`, `"timi
 | `"toggle"` | `default` yes/no | `true` or `false` |
 | `"choice"` | `default` string; `options`, a list of `{ "value", "label" }` | string, one of the option values |
 | `"font"` | `default` string | string, a font family name |
-| `"image"` | `default` string or `null` | string: a picture's path, or `""` for no picture |
+| `"image"` | `default`, a string or `null`; it must be written | string: a picture's path, or `""` for no picture |
 
 A picture's path is relative and uses `/`. One that starts `media/` is in the project's `media` folder; any other is inside the graphic's own folder.
 
@@ -283,54 +301,70 @@ A whole number is written without a decimal point: `80`, not `80.0`. `step` guid
 
 ## Rules
 
-The app checks these when it reads a file, and will check them before it saves one. Each broken rule is reported with its place, such as `tracks[0].clips[2].length`, and a sentence for the user.
+There are two kinds of rule. **File rules** can be checked from one file alone, and a file that breaks one is refused. **Project rules** need the other files; breaking one is reported on the clip concerned, and the project still opens.
 
-### motionwright.json
+Each broken rule is reported with its place, such as `tracks[0].clips[2].length`, and a sentence for the user.
 
-- The frame rate's `num` and `den` are above zero.
-- There is at least one size. Size ids are not empty. Widths and heights are even and above zero, because H.264 needs even sides.
+### File rules
+
+The app checks these when it reads a file, and will check them before it saves one.
+
+#### motionwright.json
+
+- `formatVersion` is 1.
+- The frame rate's `num` and `den` are above zero, and `num / den` is from 1 to 240 frames a second.
+- There is at least one size. A size's `id` is a name id. Widths and heights are even, because H.264 needs even sides, and from 16 to 8192.
 - No two tracks, clips, media items or sizes share an id. Clip ids are unique across the whole project.
 - A media `file` starts with `media/` and stays there. It has no empty, `.` or `..` parts, no backslash, drive letter, or any of `: * ? " < > |` or control characters. No part ends with a dot or a space, or is a name Windows keeps for a device, such as `CON` or `nul.txt`.
 - A video or sound `length`, when given, is above zero.
+- A media `width` or `height`, when given, is at least 1.
 - A clip's `length` is above zero, and `start + length` is at most 4294967295.
 - `speedPercent` is from 10 to 1000. `volumePercent` is at most 200.
-- `fadeIn + fadeOut` is at most `length`.
-- A graphics track holds only graphics. A footage track holds videos and images. A sound track holds sounds, and videos that have sound.
+- `fadeIn` is at most `length`, and so is `fadeIn + fadeOut`.
+- Graphics and footage tracks hold no sounds (media of kind `audio`). Sound tracks hold no graphics, no images and no videos without sound.
 - A media clip's `mediaId` is in the project's `media`.
-- A clip of a video or sound with a known length does not run past it: `trimStart + length × speedPercent / 100` is at most the media's `length`. Images have no such limit.
-- Clips on a track do not overlap, except as a transition allows: exactly two clips, the later one beginning exactly `transitionIn.length` frames before the earlier one ends.
-- A clip with a transition has a clip on the same track that reaches its start. The transition is at least one frame and no longer than the clip. Sound tracks have no transitions; use fades.
+- A clip of a video or sound with a known length does not run past it: `trimStart + length × speedPercent / 100` is at most the media's `length`. Images have no such limit. So a clip that uses its whole file must be trimmed in the same request that speeds it up.
+- Clips on a track do not overlap, except as a transition allows: exactly two clips, the later one beginning exactly `transitionIn.length` frames before the earlier one ends, and ending no sooner than it.
+- A clip with a transition has a clip on the same track that reaches its start.
+- A transition's `length` is from 1 to its clip's `length`.
+- Sound tracks have no transitions; use fades.
 
-### graphic.json
+#### graphic.json
 
-- `engine.id`, `engine.version` are not empty, and `length` is above zero.
-- Setting ids are not empty and not repeated.
-- Numbers are finite. `step` is above zero. `min` is not above `max`.
+- `formatVersion` is 1.
+- `engine.id` is a name id, `engine.version` is not empty, and `length` is above zero.
+- Each setting's `id` is a name id, and no two are the same.
+- A number setting's `default`, `min`, `max` and `step` are finite. `step` is above zero. `min` is not above `max`.
 - A choice has at least one option and no option value twice.
-- Every default and every stored value fits its setting: the right type, within `maxLength` or `min` and `max`, a colour written as above, a listed choice, a picture path that stays inside the project.
+- An image setting has a `default`, which may be `null`.
+- Every default and every stored value fits its setting: the right type, within `maxLength`, or within `min` and `max`; a colour written as `#RRGGBB` or `#RRGGBBAA`; a listed choice; a picture path that stays inside the project.
 - `values` names only settings that exist.
 - `editedByHand` names only settings that exist and have a stored value.
 
-### Checked only when a project is opened
+### Project rules
 
-One file cannot show these. Phase 1 checks them after reading every file:
+Phase 1 checks these after reading every file. None of them stops the project opening; each is reported on the clip concerned.
 
-- Each `graphicId` and `matte` names a graphic in `graphics/`, and no two graphics share an id.
-- A graphic clip does not run past its graphic: `trimStart + length × speedPercent / 100` is at most the graphic's `length`. The length is only in `graphic.json`.
-- Media files exist. A path, or a link on disk, does not lead outside the project folder.
+- A media clip's file is missing from disk.
+- A clip's `graphicId`, or its transition's `matte`, names no graphic in `graphics/`.
+- A graphic clip runs past its graphic: `trimStart + length × speedPercent / 100` is more than the graphic's `length`. The graphic holds its last frame.
+
+A path, or a link on disk, is never followed outside the project folder.
 
 ## Opening a file
 
 1. `formatVersion` is read first, on its own.
 2. A number above the one the app knows means a newer MotionWright made the file. It is refused (`tooNew`), and the rest is not looked at.
 3. A file that is cut off, not JSON, without a format number, or the wrong shape is refused (`damaged`).
-4. A file that breaks a rule above is refused (`invalid`, with every problem found).
+4. A file that breaks a file rule is refused (`invalid`, with every problem found).
 
-A refused file is never changed.
+Nothing else refuses a file, and a refused file is never changed.
 
 ## Edits
 
-Every change to a project, by hand or by AI, is one of these. The screens send them in a request whose edits are undone and redone together. `label` is what the undo button says. The rules above hold for the result of the whole request, so the edits inside it may pass through states that would break them: adding a transition and sliding the clip to overlap is one request.
+The list covers changes to the timeline and hand edits to graphics. An AI change to a graphic is not one of these: it replaces the graphic's folder, after a version of the folder is saved. So `setGraphicValue` always means a hand edit.
+
+The screens send edits in a request whose edits are undone and redone together. `label` is what the undo button says. The file rules hold for the result of the whole request, so the edits inside it may pass through states that would break them: adding a transition and sliding the clip to overlap is one request.
 
 ```json editRequest
 {
@@ -484,7 +518,23 @@ Sets where a clip starts, how long it lasts and how far into the source it begin
 
 ### splitClip
 
-Cuts a clip in two at timeline frame `at`, which lies inside the clip. The first part keeps the id; the part from `at` onwards gets `newClipId`.
+Cuts a clip in two at timeline frame `at`, which is strictly inside the clip: after `start` and before `start + length`.
+
+- The first part keeps the id, `fadeIn` and `transitionIn`, and has no fade-out.
+- The second part gets `newClipId`, starts at `at`, keeps `fadeOut`, and has no fade-in and no transition. Its `trimStart` is `trimStart + floor((at − start) × speedPercent / 100)`.
+- Both keep the source, speed, volume and fit.
+- A fade or transition longer than its part is shortened to the part's length.
+- The result keeps the file rules like any other. A split inside an overlap with a neighbouring clip would leave three clips overlapping, so it is refused.
+
+For example, a clip with `start` 30, `length` 90, `trimStart` 10, `speedPercent` 150, `fadeIn` 40, `fadeOut` 12 and a transition of length 15 from a clip it touches, split at 61:
+
+| | `start` | `length` | `trimStart` | `fadeIn` | `fadeOut` | `transitionIn` |
+| --- | --- | --- | --- | --- | --- | --- |
+| Before | 30 | 90 | 10 | 40 | 12 | length 15 |
+| First part | 30 | 31 | 10 | 31 | 0 | length 15 |
+| Second part | 61 | 59 | 56 | 0 | 12 | `null` |
+
+The second `trimStart` is `10 + floor(31 × 1.5)`, which is 56.
 
 ```json edit
 {
@@ -543,9 +593,8 @@ Goes back to the default: removes the setting from `values` and from `editedByHa
 ## How hand edits survive chat edits
 
 - Changing a setting by hand is `setGraphicValue`. It changes `values`, marks the setting in `editedByHand`, and calls no AI.
-- A chat edit may rewrite a graphic's source, settings and defaults. It keeps the value of every setting in `editedByHand`, unless the user asks to replace it. A default it changes does not affect a stored value.
-- If a chat edit removes a setting, or changes its type or limits so that the stored value no longer fits, it must remove or adjust the value and its mark, or the file will not open.
 - Before any AI change, the graphic's folder is copied to `.motionwright/history/`, so undo can restore it.
+- A chat edit may rewrite a graphic's source, settings and defaults. It may never drop or alter a value named in `editedByHand`. A change that would, including one that removes the setting or changes its type or limits so that the value no longer fits, is rejected and retried, or the user is asked. A value changes or goes only if the user says so.
 
 ## Upgrading older files
 
