@@ -1,6 +1,6 @@
 /** What an engine plugin says about itself. */
 export interface EngineManifest {
-  /** Short, stable and lower case, such as `hyperframes`. Saved in project files. */
+  /** Short and never changed, such as `hyperframes`. The same characters as a setting's id. */
   id: string;
   /** The name people see. */
   name: string;
@@ -10,12 +10,17 @@ export interface EngineManifest {
   license: string;
 }
 
-/** What the app lends an engine for the length of one call. */
+/** What the app lends an engine. */
 export interface EngineContext {
+  /** The only Chrome an engine may use. */
   chromePath: string;
+  /** For engines that do not ship their own FFmpeg. */
   ffmpegPath: string;
   ffprobePath: string;
-  /** An existing folder for the engine's own temporary files. */
+  /**
+   * An existing folder for temporary files and prepared previews. The app owns it, and may empty it
+   * between runs. An engine deletes its temporary files when a call ends, but never a preview.
+   */
   workDir: string;
   log(message: string): void;
 }
@@ -39,6 +44,7 @@ export type Values = Record<string, SettingValue>;
 export type SettingGroup = "text" | "colour" | "font" | "timing" | "other";
 
 interface SettingBase {
+  /** 1 to 64 letters, digits, `.`, `-` or `_`, without a leading dot. No two settings share one. */
   id: string;
   label: string;
   group: SettingGroup;
@@ -47,6 +53,7 @@ interface SettingBase {
 export interface TextSetting extends SettingBase {
   type: "text";
   default: string;
+  /** Counted in Unicode characters. */
   maxLength?: number;
 }
 
@@ -141,7 +148,10 @@ export interface DescribeRequest {
 }
 
 export interface PreparedPreview {
-  /** A folder to serve. The page loads nothing from outside it. */
+  /**
+   * A new folder to serve, inside `workDir`. The page loads nothing from outside it. It lasts until
+   * the app deletes it, once the preview has been replaced or closed.
+   */
   root: string;
   /** The page to open, relative to `root`, with forward slashes. */
   entry: string;
