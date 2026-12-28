@@ -212,8 +212,10 @@ const checks = {
       assert.equal(run.pass, false);
       assert.ok(run.worstGapFrames.footage >= 2);
       assert.ok(run.samplesOverOneFrame > run.samples / 2, "the delay was there on every refresh, but was not counted");
-      assert.ok(median(run.playingChecks.map(behind)) >= 2, "the pictures do not show the delay");
+      assert.ok(run.playingChecks.some((check) => behind(check) >= 2), "no picture shows the delay");
     }
+    // A machine short of time holds the rendered graphics back too, so only the live run is sure to show it throughout.
+    assert.ok(median(report.runs.live.playingChecks.map(behind)) >= 2, "most pictures do not show the delay");
   },
 
   "a layer that claims to be on time but is not fails on the pictures": async () => {
