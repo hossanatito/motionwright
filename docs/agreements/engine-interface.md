@@ -1,0 +1,161 @@
+# The engine interface
+
+An engine turns a graphic's source into pictures. HyperFrames is the first; Remotion and community engines connect the same way. This document says what an engine must do. The types are in `packages/engine-api/src/types.ts`, and the tests in `packages/engine-api/src/conformance.ts` hold an engine to it.
+
+The interface version is 1 (`ENGINE_API_VERSION`). An engine's manifest names the version it was written for.
+
+## Words used here
+
+- **Frame.** Time is counted in whole frames, starting at 0. A graphic of length 90 has frames 0 to 89. A frame rate is a fraction: 30 is `{ "num": 30, "den": 1 }`.
+- **The graphic's folder.** The folder in `graphics/` that holds one graphic. The app owns `graphic.json` in it. The engine owns `src/` in it.
+- **The context.** Every call that does work receives the app's own Chrome, FFmpeg and ffprobe, a `workDir` for temporary files, and `log`. An engine uses these programs and never downloads its own.
+
+## What an engine provides
+
+An engine is an object with a manifest and six abilities.
+
+| | Receives | Gives back |
+| --- | --- | --- |
+| `manifest` | | `id`, `name`, `version`, `apiVersion: 1`, `license`. The id is lower case letters, digits and hyphens, and never changes, because project files store it |
+| `create` | The graphic's folder, a length, a frame rate, perhaps the name of a template | Nothing. The new source is in `src/` |
+| `describe` | The graphic's folder and a frame rate | The length, the editable settings, and any problems in the source |
+| `preparePreview` | A target | A folder to serve and the page in it to open |
+| `render` | A target, a range of frames, a format, where to write | How many frames it wrote |
+| `still` | A target, one frame, where to write | Nothing. A transparent PNG is at `output` |
+| `guide` | | Markdown that teaches the AI to write graphics for this engine |
+
+A **target** is what to draw: the graphic's folder, the project's folder, the setting values, the size and the frame rate.
+
+### Rules for every ability
+
+- Only `create` writes to the graphic's folder, and only to `src/`. Everything else goes in `workDir` or at `output`.
+- Any path may contain spaces and non-English letters.
+- Calls may overlap, for the same graphic or for different ones.
+- When a call ends, however it ends, it leaves no program running.
+
+### Describing
+
+A broken source is not a crash. `describe` reports it as a problem with severity `error` and a message a person can act on, with the file and line if known. If the source is too broken to give a length, the length is 0.
+
+### Settings and values
+
+A setting has the same JSON shape here as in `graphic.json`; see `project-format.md`. Its `type` is `text`, `number`, `colour`, `toggle`, `choice`, `font` or `image`.
+
+`values` holds values by setting id. A setting that is missing from it uses its default. The app checks values against their settings before the engine sees them.
+
+The value of an `image` setting is a path with forward slashes:
+
+| Value | Meaning |
+| --- | --- |
+| `media/logo.png` | A file in the project's media folder: `projectFolder` + `media/logo.png` |
+| `src/mark.png`, or any other path | A file in the graphic's own folder: `folder` + the path |
+| `""` | No picture. A default of `null` means the same |
+
+### Rendering
+
+- `from` is included and `to` is not: 5 to 15 is ten frames.
+- The background is transparent, in renders and in stills.
+- The folder that holds `output` exists. A file already at `output` is replaced.
+
+| Format | `output` is |
+| --- | --- |
+| `prores4444` | A `.mov` file, ProRes 4444 with transparency |
+| `webm-alpha` | A `.webm` file, VP9 or VP8 with transparency |
+| `png-sequence` | A folder the engine makes, holding one PNG for each frame and nothing else. Sorting the names gives the frame order |
+
+- `progress(done, total)` counts frames. `total` is the number asked for, `done` never goes down, and the last report is `total` of `total`.
+- When `signal` is aborted, `render` and `still` reject with an error whose `name` is `RenderCancelled`, within 5 seconds, and leave nothing at `output`. If the signal is already aborted, they do not begin. `RenderCancelled` is exported from `@motionwright/engine-api`. It is recognised by name because a plugin may carry its own copy of the class.
+
+FFmpeg does not heed a polite request to stop while it waits for its next picture. Stop it with `SIGKILL`.
+
+## The preview page
+
+The page follows; it never leads. It does not play by itself. The editor's clock says "show frame 10" and the page answers "frame 10 is showing". This is what keeps several engines, footage and sound together.
+
+`preparePreview` returns `{ root, entry }`. The app serves the folder `root` and opens `entry`, a path inside it with forward slashes. Everything the page needs must be in `root`, including fonts, scripts and the pictures its settings name. The values are fixed when the page is made; after a change the app prepares the preview again.
+
+### Messages
+
+| From | Message | Meaning |
+| --- | --- | --- |
+| Editor | `{ "mw": 1, "type": "show", "frame": 10 }` | Show this frame |
+| Page | `{ "mw": 1, "type": "ready", "length": 90 }` | Any frame can now be drawn |
+| Page | `{ "mw": 1, "type": "shown", "frame": 10 }` | This frame has been drawn |
+| Page | `{ "mw": 1, "type": "problem", "message": "…" }` | Something went wrong |
+
+- `ready` is sent once, after fonts and pictures have loaded.
+- `shown` is sent one animation frame after the drawing settles: not before, and not two frames after.
+- If several `show` messages arrive while a frame is being drawn, only the newest is drawn next. The others get no answer.
+- A frame past the end shows the last frame, and `shown` names the frame that was drawn. Asking a 90-frame graphic for frame 200 is answered with `shown` 89.
+- If drawing a frame fails, the page sends `problem` in place of `shown`, and later frames still work.
+- A frame looks the same whichever frame was shown before it.
+- Each side ignores messages it cannot read. The page listens only to its parent window, and the editor only to the window of its own preview frame. The editor must check the window and not the origin: every isolated page has the origin `"null"`.
+- Chrome stops animation frames in a preview that is hidden, so a hidden page may not answer.
+
+### The two files that speak them
+
+An engine does not write these messages itself. In the page:
+
+```js
+import { followHost } from "@motionwright/engine-api/follow-page";
+
+await document.fonts.ready;
+followHost({
+  length: 90,
+  showFrame(frame) {
+    // Draw it. Return a promise if drawing takes time.
+  },
+});
+```
+
+In the editor, connect before setting the frame's address:
+
+```js
+import { connectPreview } from "@motionwright/engine-api/follow-host";
+
+const preview = connectPreview(frame, { onReady, onShown, onProblem });
+frame.src = address;
+preview.show(10); // kept until the page is ready
+preview.close();
+```
+
+Neither file depends on anything. They are TypeScript, written so that removing the types leaves plain browser JavaScript: bundle them, or strip their types with Node's `stripTypeScriptTypes`.
+
+## The sandbox
+
+Graphics are untrusted. The preview frame has `sandbox="allow-scripts"` and never `allow-same-origin`, so the page has no address of its own, no storage, and no way to reach the app. The app serves it like this:
+
+- Each graphic has its own address, which serves `root` and nothing else.
+- Every file is sent with `Access-Control-Allow-Origin: *`. Without it an isolated page cannot load its own fonts or script modules.
+- Every page is sent with this policy:
+
+```
+default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval'; object-src 'none'; base-uri 'self'; form-action 'none'
+```
+
+- The editor's own policy lists only the graphics' addresses in `frame-src`, so a page cannot send its frame elsewhere.
+
+**The policy alone does not cut a page off from the network.** Tried in Chrome 159: a `preconnect` link, a WebRTC connection, and a page that tries to leave for another address each open a connection to a server of the page's choosing, although nothing is loaded from it. The app must also block the network below the page, as the tests do by giving Chrome a proxy that does not exist. Renders run with the same limits.
+
+## Testing an engine
+
+Add a test file to the engine's package and run it with Vitest:
+
+```ts
+import { defineEngineTests, testContext } from "@motionwright/engine-api/conformance";
+import { myEngine } from "../src/index.js";
+
+defineEngineTests("my engine", async () => ({ engine: myEngine, ctx: testContext() }));
+```
+
+`testContext()` finds Chrome, FFmpeg and ffprobe in the usual places. To choose others, set `MW_CHROME_PATH`, `MW_FFMPEG_PATH` and `MW_FFPROBE_PATH`. If one is missing the suite fails and names it; it never skips. FFmpeg needs the `libvpx-vp9`, `prores_ks` and `png` encoders, which the common builds have.
+
+The suite works on the graphic that `create` makes when no template is named. With its default settings, that graphic must:
+
+- leave part of the picture empty,
+- look different on every frame from 5 to 20,
+- have a text setting and an image setting that both show on frame 10.
+
+`packages/engine-api/test/plain-engine` is the smallest engine that passes, and a good place to start reading. It is for tests only.
+
+Some rules above are for the engine's author to keep, because the suite does not check them: a call leaves no program running, a render cannot reach the network, a file already at `output` is replaced, and fonts have loaded before `ready`. How the messages behave is tested in `packages/engine-api/test/follow.test.ts`; an engine that uses `followHost` has that behaviour already.
