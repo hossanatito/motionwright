@@ -8,6 +8,8 @@ import { testContext } from "@motionwright/engine-api/conformance";
 import { hyperframes } from "../src/index.ts";
 
 export const FRAME_RATE = { num: 30, den: 1 };
+/** The graphic that most tests work on. The app never lists it. */
+export const TEST_TEMPLATE = { template: "engine-test", length: 90, frameRate: FRAME_RATE };
 export const neverCancelled = () => ({ signal: new AbortController().signal, progress() {} });
 
 /** A temporary folder with a graphic made from the test template, and all a test needs to draw it. */
@@ -24,7 +26,7 @@ export async function newProject() {
     logGraphic: (text) => void graphicLogged.push(text),
   };
   const folder = join(root, "graphics", "title");
-  await hyperframes.create(ctx, { folder, length: 90, frameRate: FRAME_RATE });
+  await hyperframes.create(ctx, { folder, ...TEST_TEMPLATE });
   const target: GraphicTarget = {
     folder,
     projectFolder: root,
@@ -42,7 +44,7 @@ export async function newProject() {
     /** Makes a graphic from the test template with some of its source changed. */
     async changedGraphic(name: string, change: (source: string) => string): Promise<string> {
       const changed = join(root, "graphics", name);
-      await hyperframes.create(ctx, { folder: changed, length: 90, frameRate: FRAME_RATE });
+      await hyperframes.create(ctx, { folder: changed, ...TEST_TEMPLATE });
       const file = join(changed, "src", "index.html");
       await writeFile(file, change(await readFile(file, "utf8")));
       return changed;

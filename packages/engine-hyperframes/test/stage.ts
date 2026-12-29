@@ -8,7 +8,6 @@ import type { EngineContext, Setting, Size } from "@motionwright/engine-api";
 import { launchChrome, testContext } from "@motionwright/engine-api/conformance";
 import type { Page } from "puppeteer-core";
 import type { GraphicPage } from "../src/browser.ts";
-import { TEMPLATES } from "../src/create.ts";
 import { hyperframes } from "../src/index.ts";
 import { buildPage, fileInside } from "../src/page.ts";
 import { FRAME_RATE } from "./tools.ts";
@@ -22,11 +21,6 @@ export const STARTERS = [
   { id: "end-card", name: "End card", seconds: 4 },
 ] as const;
 export type StarterId = (typeof STARTERS)[number]["id"];
-
-// `create` makes only what the plugin lists.
-for (const starter of STARTERS) {
-  if (!TEMPLATES.some(({ id }) => id === starter.id)) TEMPLATES.push(starter);
-}
 
 export const SHAPES = {
   wide: { width: 1920, height: 1080 },

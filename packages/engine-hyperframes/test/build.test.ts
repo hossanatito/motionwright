@@ -5,7 +5,7 @@ import { basename, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Engine } from "@motionwright/engine-api";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
-import { FRAME_RATE, neverCancelled, newProject, readPixels } from "./tools.ts";
+import { FRAME_RATE, neverCancelled, newProject, readPixels, TEST_TEMPLATE } from "./tools.ts";
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
@@ -30,7 +30,7 @@ test("the built plugin works with nothing else around it", async () => {
   const { ctx, root, target } = project;
 
   const made = join(root, "graphics", "from the built plugin");
-  await hyperframes.create(ctx, { folder: made, length: 45, frameRate: FRAME_RATE });
+  await hyperframes.create(ctx, { folder: made, ...TEST_TEMPLATE, length: 45 });
   const description = await hyperframes.describe(ctx, { folder: made, frameRate: FRAME_RATE });
   expect(description).toMatchObject({ length: 45, problems: [] });
 

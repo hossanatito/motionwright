@@ -4,7 +4,12 @@ import type { CreateRequest, EngineContext, EngineTemplate } from "@motionwright
 import { inPlainWords, PlainError } from "./problems.ts";
 
 /** What people can start a graphic from, in the order they are shown. */
-export const TEMPLATES: EngineTemplate[] = [];
+export const TEMPLATES: EngineTemplate[] = [
+  { id: "opening-title", name: "Opening title", seconds: 4 },
+  { id: "name-label", name: "Name label", seconds: 4 },
+  { id: "call-out", name: "Call-out", seconds: 3 },
+  { id: "end-card", name: "End card", seconds: 4 },
+];
 
 /** The graphic that the engine tests work on. It is never listed. */
 const TEST_TEMPLATE = "engine-test";
