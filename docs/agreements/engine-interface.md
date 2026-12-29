@@ -46,6 +46,8 @@ The app keeps a small log file, which must hold no text from a user's project. S
 
 Whatever an engine rejects with is shown to the user, so its message is a plain sentence, also when the disk is full. Paths and a tool's own words go to the log.
 
+The same goes for what a graphic says: a script's error, what its page answers, and names that it chose itself. The user reads "One of this graphic's scripts has an error (src/title.js, line 3)." The place is left out unless that file is in the graphic's folder and has a plain name, without spaces, as a name can be a sentence too. What the script said is in the problems of `describe`, for whoever mends the graphic, and in `ctx.logGraphic`. The app shows neither.
+
 ### Templates
 
 `templates` in the manifest lists what people can start a graphic from, in the order they are shown. Each has the `id` that `create` takes, a `name` for people, and its length in `seconds`; the app turns that into frames and gives it to `create`. A template that is only for tests is not listed.
@@ -64,7 +66,7 @@ An engine gives up on a graphic whose script never ends, or the work would never
 | The computer's time | the program that draws starts, the page or a file that it asked for has not come, or a picture is being taken | 90 seconds for all of the loading, and again for each frame |
 
 - When the graphic's time is up, the graphic has a fault, and the message says so. `describe` lists it as a problem.
-- When the computer's time is up, the call rejects, `describe` too. The message says that the computer was too busy, that the graphic itself is probably all right, and that it is worth trying again. It is never among a graphic's problems, as the app would show those as faults of the graphic.
+- When the computer's time is up, the call rejects, `describe` too. The message says that the computer was too busy, that the graphic itself is probably all right, and that it is worth trying again. It is never among a graphic's problems, as those are faults of the graphic.
 - A graphic must not win time by asking for one file after another. A file that comes at once is not waited for.
 - A page takes no files while one of its scripts runs, so a missing file does not always mean a slow computer. If the page does not answer and its program uses the processor, a script is running. If it uses none, or if the browser itself does not answer either, it waits for the computer.
 - All the frames of one render share 5 minutes for what the computer takes over 15 seconds in a frame. A long render of large pictures is slow in every frame, and good, so what is under 15 seconds does not count.
@@ -72,6 +74,23 @@ An engine gives up on a graphic whose script never ends, or the work would never
 - The limits that other libraries bring count too. Puppeteer gives up on starting Chrome, on a new page and on opening an address after 30 seconds each, unless it is told otherwise.
 
 `packages/engine-hyperframes/src/patience.ts` does this.
+
+### When the drawing part ends
+
+What draws the pictures can end on the way while the rest works on. Chrome draws in a program of its own, its GPU process. When that ends, Chrome starts another and says nothing, but what was on a canvas is lost, and the next frames are empty until the page draws it again.
+
+- `render` and `still` never finish with a picture that may be wrong. If the engine's drawing part has ended since the graphic began to load, they reject and leave nothing at `output`. It does not matter whether the graphic uses a canvas: stopping without need is allowed, missing an end is not.
+- The message is a plain sentence. It says that the drawing part stopped, that the graphic itself is probably all right, and that it is worth trying again.
+- The graphic is not blamed, also when one of its scripts failed because of it.
+- The engine asks the browser and not the page, as a page need not know and can say anything. It asks after each picture, before it uses it. `ctx.log` says at which frame the end was noticed.
+- This does not concern the preview, which is drawn again all the time.
+
+**An engine that cannot tell has to say so here:**
+
+| Engine | Can it tell? |
+| --- | --- |
+| HyperFrames | Yes: `packages/engine-hyperframes/src/painter.ts` |
+| The example in `packages/engine-api/test/plain-engine` | No, it does not look. It is for tests only |
 
 ### Settings and values
 
@@ -148,11 +167,14 @@ The page follows; it never leads. It does not play by itself. The editor's clock
 - If several `show` messages arrive while a frame is being drawn, only the newest is drawn next. The others get no answer.
 - A frame past the end shows the last frame, and `shown` names the frame that was drawn. Asking a 90-frame graphic for frame 200 is answered with `shown` 89.
 - If drawing a frame fails, the page sends `problem` in place of `shown`, and later frames still work.
+- **The words of a graphic are never shown as the app's.** A graphic can come from anybody, and its scripts can send any `problem` they like. The editor shows the `message` only if it is, to the letter, one of the sentences in `PAGE_PROBLEMS` of `@motionwright/engine-api/problems`; `ownSentence` decides it. Everything else is shown as "This graphic has a problem." So an engine has its page send one of those sentences, without names, numbers or what a script said. A new sentence is added to that list.
 - A page may send `problem` right after `ready`: a script failed as the page loaded, but frames can be drawn. A render of that graphic fails, so the editor goes on showing the problem until the next `ready`.
 - A frame looks the same whichever frame was shown before it.
 - Each side ignores messages it cannot read. The page listens only to its parent window, and the editor only to the window of its own preview frame. The editor must check the window and not the origin: every isolated page has the origin `"null"`.
 - The newest frame asked for wins, on both sides, also when it is asked for before the page is ready.
 - **The editor sets a time limit** for `ready` and for `shown`, and says that the preview does not work when it passes. A page can fail without a word: a script that does not load cannot report it. Chrome also stops animation frames in a hidden preview, so the limit counts only while the preview can be seen. It has to be longer than the 90 seconds a page may wait for a slow computer, as the page then says so itself.
+- **A frame that waits to be shown is see-through, and never `visibility: hidden`.** The previews come from another site than the window, and Chrome draws no such frame while it is hidden. It would wait for its first `shown` for ever.
+- **All live previews share one process.** One that never ends drawing stops all of them. The editor then takes every frame away, which ends the process, loads them again one by one, and gives up the one that stops again.
 
 ### The two files that speak them
 
@@ -174,7 +196,7 @@ try {
 }
 ```
 
-`followHost` reports a `showFrame` that fails. `reportProblem` is for whatever goes wrong before that.
+`followHost` reports a `showFrame` that fails. `reportProblem` is for whatever goes wrong before that. Both send the message of the error, so throw one of `PAGE_PROBLEMS` where it says more than "This graphic has a problem."
 
 In the editor, connect before setting the frame's address:
 
@@ -211,11 +233,11 @@ default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval'; object-src 'none';
 | `--webrtc-ip-handling-policy=disable_non_proxied_udp` | WebRTC's UDP packets, which go around a proxy |
 | `--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1` | Name lookups. WebRTC looks up the name of a TURN server reached over TCP even with the other two, and a graphic could put data in that name |
 
-A test in `packages/engine-api/test/follow.test.ts` counts the UDP packets and name lookups that WebRTC gets out of Chrome with and without them. The similar switch `--force-webrtc-ip-handling-policy` had no effect in Chrome 159. None of the three has been tried in WebView2, whose version changes on its own: the app needs the same test there.
+A test in `packages/engine-api/test/follow.test.ts` counts the UDP packets and name lookups that WebRTC gets out of Chrome with and without them. The similar switch `--force-webrtc-ip-handling-policy` had no effect in Chrome 159. WebView2's version changes on its own, so `window.ts`, described below, makes the same test in the app's window.
 
 The app's window is started with these three and a fourth, `--proxy-bypass-list=<-loopback>;127.0.0.1:<port>`, where the port is that of the preview server. Without it Chrome goes straight to every address of this computer, so a graphic could reach any server on it. One thing is turned off for the previews: Chrome's own check `LocalNetworkAccessChecks` keeps a page at `http://tauri.localhost`, where the app's window is on Windows, from showing anything that this computer serves. The four switches do what it did for us, and more: with it off, still nothing gets out. All of this is in `apps/desktop/src-tauri/browser-args.json`.
 
-`packages/preview-clock/safety` lets a graphic loose that tries every way out we know, and tries to read what is not its own. `safety.test.ts` does it in Chrome, once with and once without protection. `window.ts` does it in the window of a built app on Windows, and says how to start it. A new way out belongs in `hostile.html`.
+`packages/preview-clock/safety` lets a graphic loose that tries every way out we know, and tries to read what is not its own. `safety.test.ts` does it in Chrome, once with and once without protection. `window.ts` does it in the window of a built app on Windows, and says how to start it. Both also read the browser's network log, where a name that was looked up would be. A new way out belongs in `hostile.html`.
 
 Renders run with the same limits.
 
@@ -251,4 +273,4 @@ The graphic made when no template is named is always tested a little, with a sho
 
 The check for programs left running follows them from the test's own process. It relies on Vitest running each test file in a process of its own, as it does unless told otherwise, and it cannot see a program that has cut itself loose from the one that started it.
 
-Some rules above are for the engine's author to keep, because the suite does not check them: a render cannot reach the network, alpha is straight, colour is BT.709, there is no sound track, a file already at `output` is replaced, earlier previews are left alone, and fonts have loaded before `ready`. How the messages behave is tested in `packages/engine-api/test/follow.test.ts`; an engine that uses `followHost` has that behaviour already.
+Some rules above are for the engine's author to keep, because the suite does not check them: a render stops when the drawing part has ended, a render cannot reach the network, alpha is straight, colour is BT.709, there is no sound track, a file already at `output` is replaced, earlier previews are left alone, and fonts have loaded before `ready`. How the messages behave is tested in `packages/engine-api/test/follow.test.ts`; an engine that uses `followHost` has that behaviour already.

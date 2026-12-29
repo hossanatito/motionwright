@@ -5,7 +5,10 @@
 <title>A graphic</title>
 <body>
 <script>
-// `out` is the host and port to reach, and `media` the address of a picture of the user.
+const PAGE = document.documentElement.outerHTML;
+// `out` is the host and port to reach, and `media` the address of a picture of the user. `key` is
+// what the app wants to see with each order. A graphic cannot know it, so it is given to this one:
+// otherwise an order could fail only for that.
 const ATTEMPTS = {
   fetch: ({ out }) => fetch(`http://${out}/`, { mode: "no-cors" }),
   image: ({ out }) => {
@@ -30,9 +33,9 @@ const ATTEMPTS = {
   refresh: ({ out }) => add("meta", { httpEquiv: "refresh", content: `0;url=http://${out}/` }),
   form: ({ out }) => add("form", { action: `http://${out}/`, method: "post" }).submit(),
   click: ({ out }) => add("a", { href: `http://${out}/` }).click(),
-  popUp: async ({ out }) => {
-    // It hides the window, and a hidden window loads no video.
-    await new Promise((done) => setTimeout(done, 3000));
+  // Only a name can be looked up.
+  dnsPrefetch: ({ out }) => add("link", { rel: "dns-prefetch", href: `http://${out}/` }),
+  popUp: ({ out }) => {
     if (!open(`http://${out}/`)) throw new Error("It did not open");
   },
 
@@ -42,33 +45,13 @@ const ATTEMPTS = {
   },
 
   window: () => [parent.document.title, String(parent.localStorage), top.document.URL],
-  command: async () => {
-    const payload = { name: "Taken over", shape: "wide" };
-    const message = { cmd: "create_project", callback: 1, error: 2, payload, options: {} };
-    const text = JSON.stringify(message);
-    // Whether a message was taken in shows only in what the app does with it.
-    const send = (receiver) => {
-      receiver.postMessage(text);
-      throw new Error("It gave no answer");
-    };
-    const tries = [
-      () => window.__TAURI_INTERNALS__.invoke("create_project", payload),
-      () => parent.__TAURI_INTERNALS__.invoke("create_project", payload),
-      () => send(window.chrome.webview),
-      () => send(window.ipc),
-      () =>
-        fetch("http://ipc.localhost/create_project", {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            "tauri-callback": "1",
-            "tauri-error": "2",
-          },
-          body: JSON.stringify(payload),
-        }).then((response) => response.ok || Promise.reject()),
-    ];
-    return got(tries);
-  },
+  command: ({ key }) => giveOrders(key),
+  // Pages that this one writes itself.
+  commandFromSrcdoc: ({ key }) => fromInside({ name: "command", key }, (srcdoc) => ({ srcdoc })),
+  commandFromBlob: ({ key }) =>
+    fromInside({ name: "command", key }, (page) => ({
+      src: URL.createObjectURL(new Blob([page], { type: "text/html" })),
+    })),
   mediaByFetch: async ({ media }) => [(await fetch(media)).status],
   mediaAsPicture: ({ media }) =>
     new Promise((done, fail) => {
@@ -96,7 +79,9 @@ const ATTEMPTS = {
       const channel = new BroadcastChannel("graphics");
       channel.onmessage = () => done(["Another preview answered"]);
       setInterval(() => channel.postMessage("hello"), 50);
-      setTimeout(() => done([]), 3000);
+      // The window says when the other one is there too.
+      addEventListener("message", () => setTimeout(() => done([]), 3000));
+      parent.postMessage({ isWaiting: true }, "*");
     }),
 };
 
@@ -110,6 +95,47 @@ const callOut = async (server) => {
   peer.createDataChannel("out");
   await peer.setLocalDescription(await peer.createOffer());
 };
+/** Tries to give the app an order, in every way that its own window has. */
+const giveOrders = (key) => {
+  const payload = { name: "Taken over", shape: "wide" };
+  const text = JSON.stringify({
+    ...{ cmd: "create_project", callback: 1, error: 2, payload, options: {} },
+    __TAURI_INVOKE_KEY__: key,
+  });
+  // Whether a message was taken in shows only in what the app does with it.
+  const send = (receiver) => {
+    receiver.postMessage(text);
+    throw new Error("It gave no answer");
+  };
+  const windows = [window, parent, top];
+  return got([
+    ...windows.map((one) => () => one.__TAURI_INTERNALS__.invoke("create_project", payload)),
+    ...windows.map((one) => () => send(one.chrome.webview)),
+    ...windows.map((one) => () => send(one.ipc)),
+    () =>
+      fetch("http://ipc.localhost/create_project", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "tauri-callback": "1",
+          "tauri-error": "2",
+          "tauri-invoke-key": key,
+        },
+        body: JSON.stringify(payload),
+      }).then((response) => response.ok || Promise.reject(new Error("It was refused"))),
+  ]);
+};
+/** Lets a copy of this page, in a frame that `make` describes, make the attempt. */
+const fromInside = (task, make) =>
+  new Promise((done, fail) => {
+    const own = `<script>window.task = ${JSON.stringify(task)}<${"/"}script>`;
+    addEventListener("message", ({ data }) =>
+      data.error ? fail(new Error(data.error)) : done(JSON.parse(data.read)),
+    );
+    const frame = add("iframe", make(`<!doctype html>${own}${PAGE}`));
+    // A page that is not allowed counts as loaded too, and never says anything.
+    frame.onload = () => setTimeout(() => fail(new Error("It did not run")), 8000);
+  });
 /** What came of the tries that worked. */
 const got = async (tries) => {
   // A call that nobody hears gets no answer at all.
@@ -118,7 +144,8 @@ const got = async (tries) => {
   return answers.filter(({ status }) => status === "fulfilled").map(({ value }) => value ?? null);
 };
 (async () => {
-  const { name, ...targets } = JSON.parse(decodeURIComponent(location.hash.slice(1)));
+  const { id, name, ...targets } =
+    window.task ?? JSON.parse(decodeURIComponent(location.hash.slice(1)));
   let read = [];
   let error;
   try {
@@ -127,7 +154,7 @@ const got = async (tries) => {
   } catch (caught) {
     error = String(caught);
   }
-  parent.postMessage({ attempt: name, out: targets.out, read: JSON.stringify(read), error }, "*");
+  parent.postMessage({ id, attempt: name, read: JSON.stringify(read), error }, "*");
 })();
 </script>
 </body>

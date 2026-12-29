@@ -88,9 +88,63 @@ export async function readPixels(ctx: EngineContext, file: string, width: number
     ...["-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"],
   ]);
   return {
+    data: pixels,
     height: pixels.length / 4 / width,
     at: (x: number, y: number) => [
       ...pixels.subarray((y * width + x) * 4, (y * width + x + 1) * 4),
     ],
   };
+}
+
+export interface Difference {
+  /** How many pixels are not the same. */
+  count: number;
+  /** The largest difference in opacity or in a colour, from 0 to 255. */
+  most: number;
+  /** Both in words, and where the pixels are. */
+  text: string;
+}
+export const SAME: Difference = { count: 0, most: 0, text: "no pixel differs" };
+
+/** How two pictures of the same width differ. Both are red, green, blue and opacity, a byte each. */
+export function differenceOf(one: Buffer, other: Buffer, width: number): Difference {
+  if (one.equals(other)) return SAME;
+  if (one.length !== other.length) {
+    const [a, b] = [one, other].map(({ length }) => length / 4 / width);
+    return { count: Number.NaN, most: 255, text: `${a} and ${b} pixels high` };
+  }
+  const box = { left: width, top: Number.POSITIVE_INFINITY, right: 0, bottom: 0 };
+  /** How many pixels differ by how much. */
+  const levels = new Map<number, number>();
+  let worst = { apart: 0, text: "" };
+  for (let at = 0; at < one.length; at += 4) {
+    if (one.readUInt32LE(at) === other.readUInt32LE(at)) continue;
+    const [a, b] = [[...one.subarray(at, at + 4)], [...other.subarray(at, at + 4)]];
+    const seen = asSeen(b);
+    const apart = Math.max(...asSeen(a).map((value, part) => Math.abs(value - (seen[part] ?? 0))));
+    levels.set(apart, (levels.get(apart) ?? 0) + 1);
+    const [x, y] = [(at / 4) % width, Math.floor(at / 4 / width)];
+    box.left = Math.min(box.left, x);
+    box.right = Math.max(box.right, x);
+    box.top = Math.min(box.top, y);
+    box.bottom = Math.max(box.bottom, y);
+    if (apart > worst.apart) {
+      worst = { apart, text: ` The most is at ${x}, ${y}: ${a} and ${b}` };
+    }
+  }
+  const count = [...levels.values()].reduce((sum, pixels) => sum + pixels, 0);
+  const each = [...levels]
+    .sort(([a], [b]) => b - a)
+    .slice(0, 5)
+    .map(([apart, pixels]) => `${pixels} by ${apart}`);
+  const text =
+    `${count} of ${one.length / 4} pixels differ, ${each.join(", ")}, between ` +
+    `${box.left}, ${box.top} and ${box.right}, ${box.bottom}.${worst.text}`;
+  return { count, most: worst.apart, text };
+}
+
+/** Red, green and blue weighted by opacity, as the colour of an invisible pixel means nothing. */
+function asSeen([red = 0, green = 0, blue = 0, opacity = 0]: number[]): number[] {
+  const seen = [red, green, blue].map((colour) => Math.round((colour * opacity) / 255));
+  return [...seen, opacity];
 }

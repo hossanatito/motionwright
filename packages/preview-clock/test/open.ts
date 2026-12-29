@@ -21,8 +21,13 @@ export interface Opened {
   ): Promise<void>;
   /** The frame that a layer's strip shows in a photograph, or nothing if it is not to be read. */
   photograph(...rows: number[]): Promise<(number | undefined)[]>;
+  /** Another window hides this one until the answer is called. */
+  hide(): Promise<() => Promise<void>>;
   close(): Promise<void>;
 }
+
+/** GitHub's Windows machines are several times slower than most. */
+const UNTIL_MS = 60_000;
 
 export async function openStage(
   folder: string,
@@ -37,21 +42,25 @@ export async function openStage(
 <script type="module" src="page.js"></script>`,
   );
   const server = await serve(folder, trouble);
-  const browser = await openChrome(args);
+  const names = "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost";
+  const browser = await openChrome([names, ...args]);
   const page = await browser.newPage();
   const mistakes: string[] = [];
   page.on("pageerror", (error) => mistakes.push(String(error)));
   await page.setViewport(size);
-  await page.goto(`${server.address}/index.html`);
+  // The media and the graphics are of another site than the stage, as in the app. The graphics then
+  // have a process of their own, and are drawn only where they can be seen.
+  const address = server.address.replace("127.0.0.1", "localhost");
+  await page.goto(`${address}/index.html`);
   await page.waitForFunction("globalThis.preview");
 
   const run: Opened["run"] = (work, ...args) =>
     page.evaluate(`(${work})(globalThis.preview, ...${JSON.stringify(args)})`) as never;
-  return {
+  const opened: Opened = {
     server,
     run,
     async until(what, work, ...args) {
-      const giveUp = Date.now() + 20_000;
+      const giveUp = Date.now() + UNTIL_MS;
       while (!(await run(work as never, ...args))) {
         if (Date.now() > giveUp) throw new Error(`It did not happen in time: ${what}.`);
         await new Promise((done) => setTimeout(done, 20));
@@ -64,12 +73,23 @@ export async function openStage(
         `(${readStrips})(${JSON.stringify([picture, strips, BITS])})`,
       )) as (number | undefined)[];
     },
+    async hide() {
+      const other = await browser.newPage();
+      await other.bringToFront();
+      await opened.until("the hidden window", () => document.hidden);
+      return async () => {
+        await page.bringToFront();
+        await other.close();
+        await opened.until("the window", () => !document.hidden);
+      };
+    },
     async close() {
       await browser.close();
       await server.close();
       if (mistakes.length > 0) throw new Error(`The page made mistakes: ${mistakes.join("\n")}`);
     },
   };
+  return opened;
 }
 
 /** Runs in the page. */

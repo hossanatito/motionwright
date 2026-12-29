@@ -1,10 +1,17 @@
 // Starts a built MotionWright and checks what its window shows.
 //
 //   node scripts/smoke.mjs <program> [--screenshots <folder>] [--devtools-port <port>]
+//                                    [--holder <program>]
 //
 // First it hides the helper's script and checks that the app says so. Then it puts the script
-// back, presses "Try again" beside that message and checks that the helper runs. Last, it starts
+// back, presses "Try again" beside that message and checks that the helper runs. Then it starts
 // the app again and checks that the helper runs by itself.
+//
+// Last, with --holder and only on Windows, it starts the app while another program holds the
+// browser that the app's window needs. The app has to wait for it, and to say so if it waits in
+// vain. That program is src-tauri/examples/hold-browser.rs:
+//
+//   cargo build --release -p motionwright-desktop --features tauri/custom-protocol --example hold-browser
 //
 // It needs no network. Without one, the first download of the video tools fails as well and has a
 // "Try again" of its own, but the window still says how the helper is doing.
@@ -23,10 +30,15 @@ import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { startApp } from "./started-app.ts";
 
 const { positionals, values } = parseArgs({
   allowPositionals: true,
-  options: { screenshots: { type: "string" }, "devtools-port": { type: "string" } },
+  options: {
+    screenshots: { type: "string" },
+    "devtools-port": { type: "string" },
+    holder: { type: "string" },
+  },
 });
 if (positionals.length !== 1) throw new Error("Name the program to test.");
 const program = resolve(positionals[0]);
@@ -130,37 +142,29 @@ function connect(url) {
   return promise;
 }
 
-async function openWithDevTools(port) {
+/** `begin` is called when the app has started, and what it promises is waited for. */
+async function openWithDevTools(port, begin) {
   const pages = () =>
     fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(5000) })
       .then((response) => response.json())
       .catch(() => undefined);
   if (await pages()) throw new Error(`Another program is already using port ${port}.`);
 
-  const app = spawn(program, [], { stdio: "ignore" });
-  let startError;
-  app.on("error", (error) => {
-    startError = error;
-  });
+  const app = startApp(program);
   const close = async () => {
-    if (process.platform === "win32") {
-      // WebView2 and the helper are separate programs that the app started.
-      spawnSync("taskkill", ["/PID", String(app.pid), "/T", "/F"], { stdio: "ignore" });
-    } else {
-      app.kill();
-    }
     // Logged, not thrown, so that it does not hide what went wrong before it.
+    await app.stop().catch((error) => console.error(error.message));
     await until(
       async () => !(await pages()),
-      () => "The app did not close",
+      () => "The app's browser did not close",
     ).catch((error) => console.error(error.message));
   };
 
   try {
+    await begin?.(app);
     const socket = await until(
       async () => {
-        if (startError) throw new Error(`The app could not be started: ${startError.message}`);
-        if (app.exitCode !== null) throw new Error(`The app stopped with code ${app.exitCode}`);
+        app.checkRunning();
         const page = (await pages())?.find(({ type }) => type === "page");
         return page && connect(page.webSocketDebuggerUrl);
       },
@@ -199,8 +203,10 @@ async function openWithDevTools(port) {
       },
       screenshot: async () => (await send("Page.captureScreenshot")).data,
       close,
+      words: app.words,
     };
   } catch (error) {
+    console.error(await app.words());
     report();
     await close();
     throw error;
@@ -218,10 +224,10 @@ function report() {
   });
 }
 
-/** Starts the app, runs `check` with its window, and closes it. */
-async function withApp(check) {
+/** Starts the app, runs `check` with its window, and closes it. `begin` is for the time before. */
+async function withApp(check, begin) {
   const port = values["devtools-port"];
-  const app = await (port ? openWithDevTools(port) : openWithDriver());
+  const app = await (port ? openWithDevTools(port, begin) : openWithDriver());
   const text = () => app.run(`return document.body?.innerText ?? ""`);
   try {
     await check({
@@ -253,6 +259,7 @@ async function withApp(check) {
       },
     });
   } catch (error) {
+    if (app.words) console.error(await app.words());
     report();
     throw error;
   } finally {
@@ -282,3 +289,131 @@ await withApp(async (app) => {
   await app.screenshot("ready");
 });
 console.log("The app becomes ready.");
+
+/** What the app writes when its window is refused at first. src/window.rs has the same words. */
+const REFUSED = "The window could not be opened yet";
+/** The beginning of the message that it shows when it gives up. */
+const NO_WINDOW = "MotionWright could not open its window";
+
+/** Takes the browser that the app's window needs. Answers with what lets it go. */
+async function holdBrowser() {
+  const holder = spawn(resolve(values.holder), [], {
+    stdio: ["pipe", "pipe", "inherit"],
+    // Otherwise its browser would take the port that the app is read through.
+    env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: undefined },
+  });
+  let isHolding = false;
+  let end;
+  holder.stdout.on("data", (text) => {
+    isHolding ||= String(text).includes("holding");
+  });
+  holder.on("error", (error) => {
+    end = error.message;
+  });
+  holder.on("exit", (code) => {
+    end = `code ${code}`;
+  });
+  const letGo = async () => {
+    holder.stdin.end();
+    await until(
+      () => end !== undefined,
+      () => "The program that holds the browser did not end",
+    ).catch((error) => {
+      holder.kill();
+      throw error;
+    });
+  };
+  try {
+    await until(
+      () => {
+        if (end !== undefined) throw new Error(`The browser could not be held: ${end}`);
+        return isHolding;
+      },
+      () => "The browser could not be held",
+      OPEN_LIMIT_MS,
+    );
+  } catch (error) {
+    holder.kill();
+    throw error;
+  }
+  return letGo;
+}
+
+/** Waits until the window has been refused. If it never is, nothing here is proved. */
+async function waitForRefusal(app) {
+  await until(
+    async () => {
+      app.checkRunning();
+      return (await app.words()).includes(REFUSED);
+    },
+    async () =>
+      `The app's window was not refused although its browser is held. ${await app.words()}`,
+  );
+}
+
+async function waitForTheBrowser() {
+  const letGo = await holdBrowser();
+  let isLetGo = false;
+  const release = async () => {
+    if (!isLetGo) await letGo();
+    isLetGo = true;
+  };
+  try {
+    await withApp(
+      (app) => app.waitFor("The video engine is running"),
+      async (app) => {
+        await waitForRefusal(app);
+        await release();
+      },
+    );
+  } finally {
+    await release();
+  }
+}
+
+/** Closes the message of a program that has these words. Answers with all that its windows say. */
+function closeMessage({ pid }, words) {
+  const script = fileURLToPath(new URL("windows/close-message.ps1", import.meta.url));
+  const args = ["-NoProfile", "-File", script, String(pid), words];
+  const { stdout, stderr } = spawnSync("pwsh", args, { encoding: "utf8", timeout: LIMIT_MS });
+  return `${stdout ?? ""}${stderr ?? ""}`;
+}
+
+async function giveUpOnTheBrowser() {
+  const letGo = await holdBrowser();
+  const app = startApp(program);
+  try {
+    await waitForRefusal(app);
+    // Other windows come before it: the first one, which is still empty, and the later tries.
+    let shown = "";
+    await until(
+      () => {
+        app.checkRunning();
+        shown = closeMessage(app.process, NO_WINDOW);
+        return shown.includes(NO_WINDOW);
+      },
+      () => `The app did not say that it cannot open its window. Its windows say: ${shown}`,
+      2 * LIMIT_MS,
+    );
+    await until(
+      () => app.hasEnded(),
+      () => "The app did not end after its message",
+    );
+    const { exitCode } = app.process;
+    if (exitCode !== 1) throw new Error(`The app ended with code ${exitCode} instead of 1`);
+  } catch (error) {
+    console.error(await app.words());
+    report();
+    throw error;
+  } finally {
+    await app.stop().catch((error) => console.error(error.message));
+    await letGo();
+  }
+}
+
+if (values.holder && process.platform === "win32") {
+  await waitForTheBrowser();
+  console.log("The app waits for a browser that is held, and then opens its window.");
+  await giveUpOnTheBrowser();
+  console.log("The app says so if its window cannot be opened, and ends.");
+}

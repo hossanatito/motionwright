@@ -49,8 +49,9 @@ pub struct GraphicPreview {
     /// is the same again when a change is undone. No two graphics have the same key.
     pub key: String,
     /// The page to show in a sandboxed frame. It speaks the messages of
-    /// `docs/agreements/engine-interface.md`.
-    pub live_url: String,
+    /// `docs/agreements/engine-interface.md`. Nothing if there can be no live pages, because the
+    /// computer let the app have no port. The render comes all the same.
+    pub live_url: Option<String>,
     /// The video that `GraphicRendered` would bring, if this key has been rendered already. No
     /// event follows then.
     pub rendered_url: Option<String>,
@@ -143,7 +144,16 @@ impl Drop for Page {
 struct Renders {
     /// The next one is the last.
     waiting: Vec<Render>,
-    now: Option<(GraphicId, String, CancellationToken)>,
+    now: Option<Now>,
+}
+
+/// The render that is being made, or that is still stopping.
+struct Now {
+    graphic: GraphicId,
+    key: String,
+    given_up: CancellationToken,
+    /// Of its project. One that was opened again since has another.
+    closed: CancellationToken,
 }
 
 struct Render {
@@ -203,8 +213,9 @@ impl Previews {
         let key = look.key.clone();
         self.give_up_others(id, &key);
         let live_url = match self.page(id, &key) {
-            Some(url) => url,
-            None => self.make_page(project, &look).await?,
+            Some(url) => Some(url),
+            None if self.server.origin().is_none() => None,
+            None => Some(self.make_page(project, &look).await?),
         };
         let file = rendered_file(project.folder(), &key);
         let is_there = in_background(move || Ok(is_whole(&file))).await?;
@@ -387,23 +398,21 @@ impl Previews {
         let mut renders = lock(&self.renders);
         let is_old = |render: &Render| render.look.graphic.id == id && render.look.key != key;
         renders.waiting.retain(|render| !is_old(render));
-        if let Some((now, now_key, given_up)) = &renders.now
-            && *now == id
-            && now_key != key
+        if let Some(now) = &renders.now
+            && now.graphic == id
+            && now.key != key
         {
-            given_up.cancel();
+            now.given_up.cancel();
         }
     }
 
     fn render_next(&self, render: Render) {
         let mut renders = lock(&self.renders);
         let (id, key) = (render.look.graphic.id, render.look.key.clone());
-        let is_now = renders
-            .now
-            .as_ref()
-            .is_some_and(|(now, now_key, given_up)| {
-                *now == id && *now_key == key && !given_up.is_cancelled()
-            });
+        let is_now = renders.now.as_ref().is_some_and(|now| {
+            let is_ending = now.given_up.is_cancelled() || now.closed.is_cancelled();
+            now.graphic == id && now.key == key && !is_ending
+        });
         if is_now {
             return;
         }
@@ -423,9 +432,11 @@ impl Previews {
             let next = {
                 let mut renders = lock(&self.renders);
                 let next = renders.waiting.pop();
-                renders.now = next.as_ref().map(|render| {
-                    let look = &render.look;
-                    (look.graphic.id, look.key.clone(), render.given_up.clone())
+                renders.now = next.as_ref().map(|render| Now {
+                    graphic: render.look.graphic.id,
+                    key: render.look.key.clone(),
+                    given_up: render.given_up.clone(),
+                    closed: render.project.closed(),
                 });
                 next
             };
@@ -722,13 +733,18 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub fn prepare(builder: tauri::Builder<Wry>) -> tauri::Builder<Wry> {
     builder.plugin(
         tauri::plugin::Builder::<Wry>::new("previews")
-            // Plugins are set up in order, and those of the programs and the engines come before.
+            // Plugins are set up in order, and those of the log, the programs and the
+            // engines come before.
             .setup(|app, _| {
+                let server = app.state::<Arc<PreviewServer>>().inner().clone();
+                if let Some(refusal) = server.refusal() {
+                    log::error!("{refusal}");
+                }
                 let previews = Arc::new(Previews::new(
                     app.clone(),
                     app.state::<Arc<Programs>>().inner().clone(),
                     app.state::<Arc<Engines>>().inner().clone(),
-                    app.state::<Arc<PreviewServer>>().inner().clone(),
+                    server,
                 ));
                 app.manage(previews.clone());
                 tauri::async_runtime::spawn(previews.render_all());
@@ -768,7 +784,7 @@ mod tests {
     const PATIENCE: Duration = Duration::from_secs(30);
 
     /// Stands in for the helper. `how.json` beside it says what a render does, and may change
-    /// while it runs. It writes down each request in `asked.jsonl`, and answers one that is
+    /// while it runs. One that is cancelled takes `stopMs` to stop. It writes down each request in `asked.jsonl`, and answers one that is
     /// cancelled once its work has stopped, as the real one does.
     const HELPER: &str = r#"
         import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -803,7 +819,10 @@ mod tests {
               if (render === "refuse") throw new Error("This graphic takes too long to draw.");
               if (render === "empty") writeFileSync(request.output, "");
               if (render === "empty") return { frames: 0 };
-              if (cancelled.has(id) && render !== "deaf") throw new Error("cancelled");
+              if (cancelled.has(id) && render !== "deaf") {
+                await pause(how().stopMs ?? 0);
+                throw new Error("cancelled");
+              }
               if (!render) break;
               await pause(20);
             }
@@ -908,6 +927,12 @@ mod tests {
 
     impl Test {
         fn start(how: Value) -> Test {
+            let (server, listener) = PreviewServer::new(None);
+            tokio::spawn(server.clone().serve(listener.unwrap()));
+            Self::start_with(how, server)
+        }
+
+        fn start_with(how: Value, server: Arc<PreviewServer>) -> Test {
             let folder = tempfile::tempdir().unwrap();
             let script = folder.path().join("helper.mjs");
             fs::write(&script, HELPER).unwrap();
@@ -920,8 +945,6 @@ mod tests {
             let (programs, _) = Programs::new(host.clone(), source);
             let config = HelperConfig::new("node".into(), script);
             let helper = tokio::spawn(async move { host.run(config).await });
-            let (server, listener) = PreviewServer::new(None);
-            tokio::spawn(server.clone().serve(listener.unwrap()));
             let (sender, told) = unbounded_channel();
             let previews = Arc::new(Previews::new(
                 Listener(sender),
@@ -971,6 +994,23 @@ mod tests {
         async fn prepare(&self, id: GraphicId) -> Result<GraphicPreview, String> {
             let preparing = self.previews.prepare(&self.project, id);
             timeout(PATIENCE, preparing).await.expect("it should end")
+        }
+
+        /// The address of its live page.
+        async fn live(&self, id: GraphicId) -> String {
+            self.prepare(id).await.unwrap().live_url.unwrap()
+        }
+
+        async fn close(&self) {
+            let current = self.current.clone();
+            in_background(move || current.close()).await.unwrap();
+        }
+
+        /// Opens the project again that was closed.
+        async fn reopen(&mut self) {
+            let (current, folder) = (self.current.clone(), self.project.folder().to_owned());
+            in_background(move || current.open(&folder)).await.unwrap();
+            self.project = self.current.get().unwrap();
         }
 
         async fn told(&mut self) -> Told {
@@ -1056,7 +1096,8 @@ mod tests {
         let id = test.add("Title");
         let preview = test.prepare(id).await.unwrap();
         assert_eq!(preview.rendered_url, None);
-        assert_eq!(test.get(&preview.live_url).await, (200, "Title".into()));
+        let live_url = preview.live_url.clone().unwrap();
+        assert_eq!(test.get(&live_url).await, (200, "Title".into()));
 
         let Told::Rendered(told_id, key, url) = test.told().await else {
             panic!("it should be rendered");
@@ -1212,8 +1253,8 @@ mod tests {
         assert_ne!((&new.key, &new.live_url), (&old.key, &old.live_url));
         test.wait_until(|| test.renders().len() == 2).await;
         assert_eq!(test.asked("job/cancel").len(), 1);
-        assert_eq!(test.get(&old.live_url).await.0, 404);
-        assert_eq!(test.get(&new.live_url).await.0, 200);
+        assert_eq!(test.get(old.live_url.as_ref().unwrap()).await.0, 404);
+        assert_eq!(test.get(new.live_url.as_ref().unwrap()).await.0, 200);
         test.wait_until(|| test.previews_made().len() == 1).await;
         assert_ne!(test.previews_made(), old_folders);
 
@@ -1330,13 +1371,12 @@ mod tests {
         let a = test.prepare(ids[0]).await.unwrap();
         test.prepare(ids[1]).await.unwrap();
         test.wait_until(|| test.renders().len() == 1).await;
-        let current = test.current.clone();
-        in_background(move || current.close()).await.unwrap();
+        test.close().await;
         test.wait_until(|| test.asked("job/cancel").len() == 1)
             .await;
         test.wait_until(|| test.previews_made().is_empty()).await;
         test.wait_until(|| test.names_in("cache").is_empty()).await;
-        assert_eq!(test.get(&a.live_url).await.0, 404);
+        assert_eq!(test.get(&a.live_url.unwrap()).await.0, 404);
         assert_eq!(
             test.prepare(ids[0]).await,
             Err(EditError::Closed.to_string())
@@ -1344,6 +1384,92 @@ mod tests {
         sleep(WAIT * 3).await;
         assert_eq!(test.renders().len(), 1);
         assert!(test.told.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_project_opened_again_gets_a_render_that_is_still_stopping() {
+        let mut test = Test::start(json!({ "render": "wait", "stopMs": 1500 }));
+        let id = test.add("Title");
+        let before = test.prepare(id).await.unwrap();
+        test.wait_until(|| test.renders().len() == 1).await;
+        test.close().await;
+        test.wait_until(|| test.asked("job/cancel").len() == 1)
+            .await;
+        test.reopen().await;
+        let again = test.prepare(id).await.unwrap();
+        assert_eq!((&again.key, &again.rendered_url), (&before.key, &None));
+        test.how(json!({}));
+        assert!(matches!(test.told().await, Told::Rendered(_, key, _) if key == before.key));
+        assert_eq!(test.renders().len(), 2);
+        assert!(test.told.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn the_page_asked_for_longest_ago_makes_room_for_another() {
+        let test = Test::start(json!({ "render": "wait" }));
+        let mut urls = Vec::new();
+        let mut ids = Vec::new();
+        for number in 0..PAGES {
+            let id = test.add(&format!("Title {number}"));
+            urls.push(test.live(id).await);
+            ids.push(id);
+        }
+        // The first is asked for again, so now the second has waited longest.
+        assert_eq!(test.live(ids[0]).await, urls[0]);
+        assert_eq!(test.previews_made().len(), PAGES);
+        test.prepare(test.add("One more")).await.unwrap();
+        assert_eq!(test.get(&urls[1]).await.0, 404);
+        for url in [&urls[0], &urls[2], &urls[PAGES - 1]] {
+            assert_eq!(test.get(url).await.0, 200);
+        }
+        test.wait_until(|| test.previews_made().len() == PAGES)
+            .await;
+        // It comes back when it is wanted.
+        let back = test.live(ids[1]).await;
+        assert_eq!(test.get(&back).await.0, 200);
+    }
+
+    #[tokio::test]
+    async fn a_page_that_is_ready_after_the_project_closed_is_not_kept() {
+        let test = Test::start(json!({}));
+        let id = test.add("Title");
+        let closed = test.project.closed();
+        let root = test.folder.path().join("work").join("preview-late");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("index.html"), "Late").unwrap();
+        let address = test.previews.server.open(&root, "index.html").unwrap();
+        let url = address.url.clone();
+        let page = Page {
+            key: "late".into(),
+            address: Some(address),
+            root: root.clone(),
+            closed,
+            asked: Instant::now(),
+        };
+        assert_eq!(test.get(&url).await.0, 200);
+        test.close().await;
+        let refusal = test.previews.keep(id, page).unwrap_err();
+        assert_eq!(refusal, EditError::Closed.to_string());
+        assert!(lock(&test.previews.pages).is_empty());
+        assert_eq!(test.get(&url).await.0, 404);
+        test.wait_until(|| !root.exists()).await;
+    }
+
+    #[tokio::test]
+    async fn without_a_port_a_graphic_is_still_rendered() {
+        let mut test = Test::start_with(json!({}), PreviewServer::without_port());
+        let id = test.add("Title");
+        let preview = test.prepare(id).await.unwrap();
+        assert_eq!((&preview.live_url, &preview.rendered_url), (&None, &None));
+        let Told::Rendered(_, key, url) = test.told().await else {
+            panic!("it should be rendered");
+        };
+        assert_eq!(key, preview.key);
+        // And shown at once from then on.
+        let again = test.prepare(id).await.unwrap();
+        assert_eq!((again.live_url, again.rendered_url), (None, Some(url)));
+        // Nobody could load a page, so none is made.
+        assert!(test.asked("engine/preparePreview").is_empty());
     }
 
     #[tokio::test]

@@ -105,7 +105,14 @@ export async function makeNoise(file: string, seconds: number) {
 }
 
 /** The page of a graphic. It draws its strip with plain elements, as graphics draw themselves. */
-export async function makePage(folder: string, look: Look, row: number, followPage: string) {
+export async function makePage(
+  folder: string,
+  look: Look,
+  row: number,
+  followPage: string,
+  /** From this frame on it never ends drawing. */
+  loopsFrom = Infinity,
+) {
   await mkdir(folder, { recursive: true });
   await writeFile(join(folder, "follow-page.js"), followPage);
   const { x, y, square } = stripAt(look, row);
@@ -129,6 +136,7 @@ export async function makePage(folder: string, look: Look, row: number, followPa
   followHost({
     length: ${look.seconds * look.framesPerSecond},
     showFrame(frame) {
+      while (frame >= ${loopsFrom});
       squares.forEach((square, index) => {
         const isWhite = index === 0 || (index <= ${BITS} && (frame >> (${BITS} - index)) & 1);
         square.style.background = isWhite ? "#fff" : "#000";

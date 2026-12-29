@@ -1,8 +1,8 @@
 // Runs first in every page made from a graphic, ahead of the graphic's own scripts. page.ts sets
-// `window.motionwright` to the target before it: `{ values, pictures, size, frameRate }`.
+// `window.motionwright` to the target before it, and to the sentences that the user may be told.
 (() => {
   const VARIABLES = "data-composition-variables";
-  const { values, pictures, size, frameRate } = window.motionwright;
+  const { values, pictures, size, frameRate, says } = window.motionwright;
   const framesPerSecond = frameRate.num / frameRate.den;
 
   /** The browser's own, which go on while the page's clock stands still. */
@@ -59,19 +59,18 @@
   // The export asks Chrome itself which scripts fail: see faults.ts. What the page can tell is for
   // the preview, where nobody else does, and says why a graphic never gets ready.
 
-  /** What is wrong besides scripts: `{ kind, message, url, line }`, by kind of trouble. */
-  const problems = [];
   /**
-   * The scripts that have thrown: the problem in the same form, what the page was doing `during`
-   * it, and the event that told of it.
+   * What is wrong besides scripts: `{ kind, message, told, url, line }`. `message` is for whoever
+   * mends the graphic. The user gets `told`, one of `says`, where a problem stops the graphic.
    */
+  const problems = [];
+  /** The scripts that have thrown: the problem in the same form, and the event that told of it. */
   const faults = [];
   /** The same for each promise that was rejected and that nothing has caught yet. */
   const rejected = new Map();
   /** A graphic says with `preventDefault()` that it has dealt with an error itself. */
   const isOpen = ({ event }) => !event.defaultPrevented;
   const UNKNOWN = "It is in a file, but the browser does not say which.";
-  let during = "One of the graphic's scripts failed as it started.";
   window.addEventListener(
     "error",
     (event) => {
@@ -81,7 +80,7 @@
         if (message.startsWith("ResizeObserver loop")) return;
         const place = isOwn(url) ? { url, line } : placeIn(error?.stack);
         const said = message === "Script error." ? UNKNOWN : message.replace(/^Uncaught /, "");
-        faults.push({ problem: { kind: "script", message: said, ...place }, during, event });
+        faults.push({ problem: { kind: "script", message: said, ...place }, event });
         return;
       }
       const { currentSrc, src, href } = event.target;
@@ -98,7 +97,7 @@
       /^AbortError: (The play\(\) request was interrupted|The user aborted a request|Transition was skipped)/;
     if (isStop.test(message)) return;
     const problem = { kind: "script", message, ...placeIn(reason?.stack) };
-    rejected.set(promise, { problem, during, event });
+    rejected.set(promise, { problem, event });
   });
   window.addEventListener("rejectionhandled", ({ promise }) => rejected.delete(promise));
 
@@ -155,7 +154,10 @@
     for (const { id, type } of declaredVariables()) {
       if (type !== "image" || typeof values[id] !== "string" || values[id] === "") continue;
       if (pictures[id]) pictureNames[pictures[id]] = values[id];
-      else problems.push({ kind: "picture", message: `The picture "${values[id]}" is missing.` });
+      else {
+        const message = `The picture "${values[id]}" is missing.`;
+        problems.push({ kind: "picture", message, told: says.missing });
+      }
       values[id] = pictures[id] ?? "";
     }
   };
@@ -193,7 +195,7 @@
     if (missing || document.readyState !== "complete") return missing;
     if (!root()) {
       const message = "The page has no element with data-composition-id, so there is no graphic.";
-      return { kind: "graphic", message };
+      return { kind: "graphic", message, told: says.empty };
     }
     return undefined;
   };
@@ -207,12 +209,19 @@
   // How long to wait is for whoever asked to say, as the page cannot tell a slow computer from a
   // script that never ends.
   let givenUp;
+  /** The problem of a page that was given up on, by what whoever did so has said, if anything. */
+  const late = (message, told = message) => {
+    const kind = "graphic";
+    return givenUp.message
+      ? { kind, message: givenUp.message, told: givenUp.message }
+      : { kind, message, told };
+  };
   let stopWaiting;
   let isFileAwaited = false;
   /** Waits for something until `giveUp`, then rejects with the problem that `message` tells. */
-  const unlessGivenUp = (step, message, isFile = false) => {
+  const unlessGivenUp = (step, message, { told, isFile = false } = {}) => {
     const stopped = new Promise((_, reject) => {
-      stopWaiting = () => reject({ kind: "graphic", message: givenUp.message ?? message });
+      stopWaiting = () => reject(late(message, told));
     });
     isFileAwaited = isFile;
     if (givenUp) stopWaiting();
@@ -227,13 +236,12 @@
     setClock((frame / framesPerSecond) * 1000);
     window.__player.renderSeek(frame / framesPerSecond);
     runAnimationFrame();
-    const waiting = "It took too long, as the graphic waits for something that never comes.";
-    await unlessGivenUp(window.__hfWaitForSeekCompletion?.(), waiting);
+    await unlessGivenUp(window.__hfWaitForSeekCompletion?.(), says.waits);
     // A font or a picture is fetched when the first thing that uses it is laid out, which may be
     // only now.
     document.body.getBoundingClientRect();
     if (document.fonts.status === "loading") {
-      await unlessGivenUp(document.fonts.ready, "A font took too long to load.", true);
+      await unlessGivenUp(document.fonts.ready, says.slowFont, { isFile: true });
     }
     await loadPictures();
   };
@@ -253,7 +261,8 @@
       for (const [key, url] of fresh) {
         const image = typeof key === "string" ? Object.assign(new Image(), { src: url }) : key;
         const decoded = image.decode().catch(() => {});
-        await unlessGivenUp(decoded, `The picture ${nameOf(url)} took too long to load.`, true);
+        const message = `The picture ${nameOf(url)} took too long to load.`;
+        await unlessGivenUp(decoded, message, { told: says.slowPicture, isFile: true });
       }
       // Showing them may have led to more.
       shown = found;
@@ -331,6 +340,7 @@
     error?.kind ? error : { kind: "script", message: String(error), ...placeIn(error?.stack) };
 
   window.motionwright = {
+    says,
     problems,
     /** The scripts that have thrown, without those that the graphic has dealt with. */
     faults: () => faults.filter(isOpen),
@@ -358,8 +368,7 @@
         if (document.readyState !== "complete") began = browser.now();
         const cause = [...faults, ...rejected.values()].find(isOpen)?.problem;
         if (givenUp || (cause && browser.now() - began > AFTER_A_FAULT)) {
-          const message = givenUp?.message ?? "The graphic did not get ready to be drawn in time.";
-          return cause ?? { kind: "graphic", message };
+          return cause ?? late(says.late);
         }
         // Some pages wait for one or more of these before they start.
         setClock(0);
@@ -388,14 +397,12 @@
 
     /** Draws a frame. Answers with what stopped that, or nothing. */
     async show(frame) {
-      during = `Frame ${frame} could not be drawn.`;
       givenUp = undefined;
       try {
         await draw(frame);
         return undefined;
       } catch (error) {
-        const problem = asProblem(error);
-        return { ...problem, message: `${during} ${problem.message}` };
+        return asProblem(error);
       }
     },
 

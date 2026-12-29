@@ -3,6 +3,8 @@
 
 /** A sound output repeats itself for at most this long before it counts as stopped. */
 const STUCK_AFTER_MS = 250;
+/** The clock is asked many times a second, and once a second in a hidden window. */
+const LEAP_MS = 5000;
 
 /** What the sound output says about itself. In seconds, but `outputAt` is in system milliseconds. */
 export interface SoundReading {
@@ -26,6 +28,8 @@ export class PlayClock {
   /** The last moment at which the output's time had moved. */
   #moved = { at: 0, raw: -1, second: 0 };
   #furthest = -Infinity;
+  /** When it was last asked whether it has lept, and the output's own time then. */
+  #before: { at: number; raw: number | undefined } | undefined;
 
   constructor(read?: (now: number) => SoundReading) {
     this.#read = read;
@@ -38,6 +42,7 @@ export class PlayClock {
    */
   startAt(now: number, second: number, output?: number): void {
     this.#furthest = -Infinity;
+    this.#before = undefined;
     this.#moved = { at: now, raw: -1, second };
     const reading = this.#read?.(now);
     if (!reading) return;
@@ -59,6 +64,25 @@ export class PlayClock {
     return this.#furthest;
   }
 
+  /**
+   * Whether the time has made a leap since this was last asked that the sound output did not make
+   * with it, because the computer slept. Ask it each time before `position`.
+   */
+  hasLept(now: number): boolean {
+    const reading = this.source === "sound" ? this.#read?.(now) : undefined;
+    const raw = reading && this.#rawOf(reading);
+    const before = this.#before;
+    this.#before = { at: now, raw };
+    if (!before || now - before.at <= LEAP_MS) return false;
+    if (raw === undefined || before.raw === undefined) return true;
+    // A window that was held up plays what it had handed over.
+    return raw - before.raw < (now - before.at) / 2000;
+  }
+
+  #rawOf({ outputTime, currentTime }: SoundReading): number {
+    return this.#useReport ? outputTime : currentTime;
+  }
+
   /** The second of the sound output at which a second of the timeline is heard. */
   outputAt(second: number): number {
     return this.#start.output + second - this.#start.second;
@@ -72,7 +96,7 @@ export class PlayClock {
     const reading = this.#read?.(now);
     if (!reading) return this.#fromSystem(now);
     const second = this.#heard(reading, now);
-    const raw = this.#useReport ? reading.outputTime : reading.currentTime;
+    const raw = this.#rawOf(reading);
     if (raw !== this.#moved.raw) this.#moved = { at: now, raw, second };
     if (reading.running && now - this.#moved.at <= STUCK_AFTER_MS) return second;
     this.source = "system";

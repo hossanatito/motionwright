@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -8,9 +8,10 @@ import type { Setting, Size } from "@motionwright/engine-api";
 import { launchChrome, testContext } from "@motionwright/engine-api/conformance";
 import type { Page } from "puppeteer-core";
 import type { GraphicPage } from "../src/browser.ts";
+import { fileInside } from "../src/files.ts";
 import { hyperframes } from "../src/index.ts";
-import { buildPage, fileInside } from "../src/page.ts";
-import { FRAME_RATE, withLog } from "./tools.ts";
+import { buildPage } from "../src/page.ts";
+import { type Difference, differenceOf, FRAME_RATE, readPixels, SAME, withLog } from "./tools.ts";
 
 // Draws the starter graphics in one Chrome that stays open, and measures what is on the page.
 
@@ -121,10 +122,26 @@ export async function openStage() {
     }
   }
 
+  let compared = 0;
+  /** How two pictures of the same size, as PNGs, differ. */
+  async function compare(one: Uint8Array, other: Uint8Array): Promise<Difference> {
+    if (Buffer.from(one).equals(other)) return SAME;
+    const width = Buffer.from(one).readUInt32BE(16);
+    const read = async (picture: Uint8Array) => {
+      const file = join(root, `compared-${compared++}.png`);
+      await writeFile(file, picture);
+      const { data } = await readPixels(ctx, file, width);
+      await rm(file);
+      return data;
+    };
+    return differenceOf(await read(one), await read(other), width);
+  }
+
   return {
     root,
     ctx,
     browser,
+    compare,
     folderOf,
     descriptions: Object.fromEntries(descriptions),
     settings,
@@ -139,6 +156,7 @@ export async function openStage() {
     },
   };
 }
+
 export type Stage = Awaited<ReturnType<typeof openStage>>;
 
 export interface Drawing {

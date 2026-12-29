@@ -7,6 +7,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./settings": "./src/settings.ts",
+    "./problems": "./src/problems.ts",
     "./follow-page": "./src/follow-page.ts",
     "./follow-host": "./src/follow-host.ts",
     "./conformance": "./src/conformance.ts",

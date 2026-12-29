@@ -2,14 +2,23 @@ import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { extname, join } from "node:path";
-import type { EngineContext, GraphicTarget } from "@motionwright/engine-api";
+import type { EngineContext, GraphicProblem, GraphicTarget } from "@motionwright/engine-api";
 import puppeteer, { type HTTPRequest, type Page } from "puppeteer-core";
 import { type Fault, ScriptFaults } from "./faults.ts";
+import { fileInside } from "./files.ts";
 import { type Job, throwIfCancelled } from "./job.ts";
 import { Loading } from "./loading.ts";
-import { ENTRY, fileInside } from "./page.ts";
+import { ENTRY } from "./page.ts";
+import { Painter, PainterStopped } from "./painter.ts";
 import { Patience } from "./patience.ts";
-import { ADDRESS, GraphicFault, type PageProblem, PlainError, pathOf } from "./problems.ts";
+import {
+  ADDRESS,
+  faultOfPage,
+  GraphicFault,
+  type PageProblem,
+  PlainError,
+  pathOf,
+} from "./problems.ts";
 
 /** What page/start.js offers in every page. */
 export interface GraphicPage {
@@ -27,8 +36,11 @@ export interface GraphicPage {
 /** A graphic that is ready to be drawn. */
 export interface OpenGraphic {
   page: Page;
+  /** The page's folder. */
+  root: string;
   faults: ScriptFaults;
   patience: Patience;
+  painter: Painter;
 }
 
 /** The same rules the app gives a preview: everything from the graphic's own folder, no more. */
@@ -85,17 +97,22 @@ const SAME_EACH_TIME = [
 /**
  * Opens a folder made by `buildPage` in a Chrome of its own, waits until the graphic can be drawn,
  * and ends that Chrome with the job. Rejects with a `GraphicFault` if the graphic never gets ready.
+ * `isDrawn` is for a graphic that `drawFrame` is to draw.
  */
 export async function withGraphic<T>(
   ctx: EngineContext,
   job: Job,
   root: string,
-  { size, scale = 1 }: Pick<GraphicTarget, "size" | "scale">,
+  {
+    size,
+    scale = 1,
+    isDrawn = false,
+  }: Pick<GraphicTarget, "size" | "scale"> & { isDrawn?: boolean },
   use: (graphic: OpenGraphic) => Promise<T>,
 ): Promise<T> {
   throwIfCancelled(job.signal);
   const loading = new Loading((text) => ctx.logGraphic(text));
-  const patience = new Patience(ctx, job.signal, loading);
+  const patience = new Patience(ctx, job.signal, loading, root);
   job.signal.addEventListener("abort", () => loading.end());
   // Chrome is ended by the signal and never asked to close, since on Windows it can agree to and
   // then stay. Nothing is lost, as its profile is thrown away.
@@ -144,9 +161,13 @@ export async function withGraphic<T>(
     });
     return { page, faults };
   };
+  let painter: Painter | undefined;
+  const began = performance.now();
   const work = async () => {
     const opened = patience.wait(openEmptyPage(), { during: "opening an empty page" });
     const { page, faults } = await opened;
+    painter = new Painter(page);
+    if (isDrawn) await patience.wait(painter.watch(), { during: "drawing an empty page" });
     patience.watch(page, faults);
     // A fault that is known may well be why the page is stuck, and says more than that it is.
     const late = () =>
@@ -163,8 +184,25 @@ export async function withGraphic<T>(
     const asking = () =>
       patience.wait(faults.all(), { during: "telling which script failed", late });
     const [fault] = problem?.kind === "script" ? await asking() : [];
-    if (problem) throw new GraphicFault(fault?.problem ?? problem);
-    return use({ page, faults, patience });
+    if (problem) throw await faultOfPage(fault?.problem ?? problem, root);
+    return use({ page, root, faults, patience, painter });
+  };
+  const log = async (error: unknown) => {
+    const failedAt = performance.now();
+    // Whatever else went wrong, the end of what draws may be why.
+    const isKnown = error instanceof PainterStopped || job.signal.aborted;
+    const why = !isKnown && (await painter?.mayHaveStopped()) ? painter?.stopped : error;
+    if (why instanceof PainterStopped) {
+      ctx.log(`Chrome's drawing part had ended, noticed ${why.noticed}`);
+    } else if (isDrawn && painter && !(error instanceof PlainError || job.signal.aborted)) {
+      const after = ((failedAt - began) / 1000).toFixed(1);
+      ctx.log(
+        `Chrome failed ${painter.when}, after ${after} s. Its drawing part is not known to have ended`,
+      );
+    }
+    // The user is not told what the page or its scripts said.
+    if (error instanceof GraphicFault) ctx.logGraphic(inFull(error.problem));
+    throw why;
   };
   const gone = async () => {
     await ended;
@@ -176,29 +214,34 @@ export async function withGraphic<T>(
   };
   // Puppeteer does not always notice that Chrome has ended: opening a page then takes it 30
   // seconds to give up.
-  return Promise.race([work(), gone()]);
+  return Promise.race([work().catch(log), gone()]);
 }
 
 /** Fails if a script has failed already, even if the graphic can be drawn without it. */
-export async function checkStart({ faults, patience }: OpenGraphic): Promise<void> {
+export async function checkStart({ root, faults, patience }: OpenGraphic): Promise<void> {
   const during = "telling whether a script failed";
-  stopFor(await patience.wait(faults.thrown(), { during, late: () => NO_ANSWER }));
+  await stopFor(await patience.wait(faults.thrown(), { during, late: () => NO_ANSWER }), root);
 }
 
 /** Fails if a script has failed that no `drawFrame` stopped for. `frame` was the last one drawn. */
-export async function checkEnd({ faults, patience }: OpenGraphic, frame: number): Promise<void> {
+export async function checkEnd(
+  { root, faults, patience }: OpenGraphic,
+  frame: number,
+): Promise<void> {
   const during = "telling whether a script failed";
   const [fault] = await patience.wait(faults.all(), { during, late: () => tooLong(frame) });
-  stopFor(fault);
+  await stopFor(fault, root);
 }
 
 export const NO_ANSWER = "The graphic stopped answering. One of its scripts may never end.";
 
-function stopFor(fault: Fault | undefined): void {
-  if (!fault) return;
-  const { problem, during } = fault;
-  throw new GraphicFault({ ...problem, message: `${during} ${problem.message}` });
+async function stopFor(fault: Fault | undefined, root: string): Promise<void> {
+  if (fault) throw await faultOfPage(fault.problem, root, fault.during);
 }
+
+/** All that is known of a problem, for the graphic's own log. */
+const inFull = ({ message, file, line }: GraphicProblem) =>
+  `${message}${file ? ` (${file}${line ? `, line ${line}` : ""})` : ""}`;
 
 const tooLong = (frame: number) =>
   `Frame ${frame} took too long to draw. One of the graphic's scripts may never end.`;
@@ -211,12 +254,12 @@ const tooLong = (frame: number) =>
  * page. So the session of `ScriptFaults` stays attached until Chrome ends.
  */
 export async function drawFrame(
-  ctx: EngineContext,
-  { page, faults, patience }: OpenGraphic,
+  { page, root, faults, patience, painter }: OpenGraphic,
   frame: number,
   { fast }: { fast: boolean },
 ): Promise<Uint8Array> {
   patience.restart("draw");
+  painter.frame = frame;
   faults.during = `Frame ${frame} could not be drawn.`;
   const late = () => tooLong(frame);
   const drawing = page.evaluate(
@@ -225,13 +268,16 @@ export async function drawFrame(
   );
   const during = "drawing a frame";
   const problem = await patience.wait(drawing, { during, late, canGiveUp: true });
-  if (problem) {
-    ctx.logGraphic(problem.message);
-    throw new GraphicFault(problem);
-  }
-  stopFor(await patience.wait(faults.thrown(), { during, late }));
+  if (problem) throw await faultOfPage(problem, root, faults.during);
+  await stopFor(await patience.wait(faults.thrown(), { during, late }), root);
   const picture = page.screenshot({ omitBackground: true, optimizeForSpeed: fast });
-  return patience.wait(picture, { during: "taking a picture of a frame", late, isChromes: true });
+  const waiting = { during: "taking a picture of a frame", late, isChromes: true };
+  const taken = await patience.wait(picture, waiting);
+  const looking = painter.hasStopped();
+  if (await patience.wait(looking, { during: "asking whether Chrome's drawing part has ended" })) {
+    throw painter.stopped;
+  }
+  return taken;
 }
 
 /** Answers a request with a file from `root`, and refuses all others. */

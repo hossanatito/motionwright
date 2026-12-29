@@ -20,6 +20,15 @@ export interface Answers {
   graphics: Record<string, GraphicPreview | { error: string }>;
 }
 
+/** What the user sees of the footage: its own strip, read from the video or what covers it. */
+export interface Look {
+  clock: number;
+  /** Nothing if there is no picture. */
+  seen: number | null;
+  /** How many videos the stage has made by then. */
+  made: number;
+}
+
 export interface Sample {
   at: number;
   clock: number;
@@ -43,6 +52,8 @@ Document.prototype.createElement = function (this: Document, ...args: [string]) 
   const element = createElement.apply(this, args);
   if (element instanceof HTMLVideoElement) {
     videos.add(element);
+    // The tests read its pictures, and it is of another site.
+    element.crossOrigin = "anonymous";
     element.addEventListener("loadstart", () => {
       if (element.src) named.push(nameOfUrl(element.src));
     });
@@ -86,6 +97,60 @@ AudioBufferSourceNode.prototype.start = function (...args) {
   handed.started++;
   return startBuffer.apply(this, args);
 };
+
+/** Where the strip is in a picture, and how many squares it has. */
+interface Strip {
+  x: number;
+  y: number;
+  square: number;
+  width: number;
+}
+const reader = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+function readStrip(picture: HTMLVideoElement | HTMLCanvasElement, strip: Strip): number | null {
+  if (!reader) return null;
+  const { x, y, square, width } = strip;
+  reader.canvas.width = width;
+  reader.drawImage(picture, -x, -y - square / 2);
+  const { data } = reader.getImageData(0, 0, width, 1);
+  const bits = Array.from({ length: width / square }, (_, index) =>
+    (data[Math.round((index + 0.5) * square) * 4] ?? 0) > 128 ? 1 : 0,
+  );
+  if (bits[0] !== 1 || bits.at(-1) !== 0) return null;
+  return bits.slice(1, -1).reduce<number>((frame, bit) => frame * 2 + bit, 0);
+}
+
+/** The sound outputs that the stage has opened. */
+const outputs: AudioContext[] = [];
+const { resume } = AudioContext.prototype;
+let isOutputStuck = false;
+globalThis.AudioContext = class extends AudioContext {
+  constructor(options?: AudioContextOptions) {
+    super(options);
+    outputs.push(this);
+  }
+  override resume(): Promise<void> {
+    return isOutputStuck ? new Promise(() => {}) : resume.call(this);
+  }
+};
+/** All that has been connected to a sound output, for the recording. */
+const heardNodes = new Set<AudioNode>();
+let recorder: AudioWorkletNode | undefined;
+const connect = AudioNode.prototype.connect as (this: AudioNode, to: AudioNode) => AudioNode;
+AudioNode.prototype.connect = function (this: AudioNode, ...args: [AudioNode]) {
+  if (args[0] === outputs.at(-1)?.destination) {
+    heardNodes.add(this);
+    if (recorder) connect.call(this, recorder);
+  }
+  return connect.apply(this, args);
+} as unknown as typeof AudioNode.prototype.connect;
+const RECORDER = `registerProcessor("recorder", class extends AudioWorkletProcessor {
+  process([[left]]) {
+    this.port.postMessage({ frame: currentFrame, left: left ?? new Float32Array(128) });
+    return true;
+  }
+});`;
+/** What went to the output, and the time of its first sample there, in samples. */
+let recorded: { frame: number; left: Float32Array }[] = [];
 
 let stage: Stage;
 let answers: Answers;
@@ -171,12 +236,29 @@ export const api = {
     const shown: Record<string, number> = {};
     for (const element of document.querySelectorAll("#stage video, #stage iframe")) {
       const { src } = element as HTMLVideoElement;
-      if (!src || getComputedStyle(element).visibility === "hidden") continue;
+      const { visibility, opacity } = getComputedStyle(element);
+      if (!src || visibility === "hidden" || opacity === "0") continue;
       const name = nameOfUrl(src);
       const frame = coming.get(name)?.findLast(({ at }) => at <= now)?.frame;
       shown[name] = frame ?? -1;
     }
     return shown;
+  },
+  /** Looks at the footage on every refresh until something is so, or the project stands still. */
+  async lookAt(name: string, strip: Strip, until: (look: Look) => boolean): Promise<Look[]> {
+    const looks: Look[] = [];
+    while (stage.playing) {
+      await new Promise(requestAnimationFrame);
+      const pictures = [
+        ...document.querySelectorAll<HTMLVideoElement>("#stage video[src], #stage canvas"),
+      ];
+      const top = pictures.findLast((one) => getComputedStyle(one).visibility !== "hidden");
+      const seen = top ? readStrip(top, strip) : null;
+      const look = { clock: stage.frame, seen, made: api.videosOf(name) };
+      looks.push(look);
+      if (until(look)) break;
+    }
+    return looks;
   },
   /** The words on the stage. */
   words: () => [...document.querySelectorAll("#stage p")].map((line) => line.textContent),
@@ -189,6 +271,16 @@ export const api = {
       samples.push({ at: performance.now(), clock: stage.frame, shown: api.shown() });
     }
     return samples;
+  },
+  /** Plays until this many different frames of a file have been on the screen. */
+  async watchFrames(name: string, count: number): Promise<number> {
+    const seen = new Set<number>();
+    while (seen.size < count && stage.playing) {
+      await new Promise(requestAnimationFrame);
+      const frame = api.shown()[name];
+      if (frame !== undefined) seen.add(frame);
+    }
+    return seen.size;
   },
   watchFor: (ms: number) => new Promise<void>((done) => setTimeout(done, ms)),
   /** What was handed to the sound output so far, and what was taken back before its time. */
@@ -213,6 +305,53 @@ export const api = {
   letGo() {
     areAllHeld = false;
   },
+  /** What the sound output says of itself, or nothing if there is none. */
+  output: () => outputs.at(-1)?.state,
+  /** The sound output stops, and will not start again until it is let go. */
+  async stopOutput() {
+    isOutputStuck = true;
+    await outputs.at(-1)?.suspend();
+  },
+  /** From now on the left channel of the output is recorded. */
+  async record() {
+    const output = outputs.at(-1);
+    if (!output) throw new Error("There is no sound output.");
+    const code = URL.createObjectURL(new Blob([RECORDER], { type: "text/javascript" }));
+    await output.audioWorklet.addModule(code);
+    recorder = new AudioWorkletNode(output, "recorder", { numberOfOutputs: 0 });
+    recorder.port.onmessage = ({ data }) => recorded.push(data);
+    for (const node of heardNodes) connect.call(node, recorder);
+  },
+  /**
+   * Compares the recording with a file that should be heard from this sample on, and begins a new
+   * one. `shift` is how many samples the sound came too late or too early into the file, `exact`
+   * how many are the file's own without a gap or a jump, and `rest` how many there are after them.
+   */
+  compareRecording(file: Float32Array, from: number) {
+    const all = recorded;
+    recorded = [];
+    const heard = new Map(all.map(({ frame, left }) => [frame, left]));
+    const at = (n: number) => heard.get(n - (n % 128))?.[n % 128] ?? 0;
+    const start = all.find(({ left }) => left.some((value) => value !== 0));
+    const end = all.findLast(({ left }) => left.some((value) => value !== 0));
+    if (!start || !end) return { shift: Number.NaN, exact: 0, rest: 0 };
+    const begin = start.frame + start.left.findIndex((value) => value !== 0);
+    // It starts softly for five milliseconds.
+    const soft = 300;
+    const isFile = (n: number, shift: number) =>
+      Math.abs(at(begin + n) - (file[from + n + shift] ?? 0)) < 1e-6;
+    const shifts = Array.from({ length: 96_001 }, (_, index) => index - 48_000);
+    const shift = shifts.find((shift) => [0, 1, 2, 3, 4, 5].every((n) => isFile(soft + n, shift)));
+    if (shift === undefined) return { shift: Number.NaN, exact: 0, rest: 0 };
+    let exact = soft;
+    while (begin + exact < end.frame + 128 && isFile(exact, shift)) exact++;
+    return { shift, exact, rest: end.frame + 128 - begin - exact };
+  },
+  letOutputGo() {
+    isOutputStuck = false;
+  },
+  /** All files that a video was made for, in that order. */
+  named,
   videosOf: (name: string) => named.filter((one) => one === name).length,
   /**
    * What a clip sounds like, computed without a sound output. Like the real thing it is seen to
@@ -223,18 +362,23 @@ export const api = {
     const sound = new ClipSound(context, Promise.resolve(new SoundFile(url)), clip, {
       framesPerSecond: 30,
       ramps: rampsOf(clip, track),
-      onLoad: () => {},
-      onProblem: () => events.push({ event: "sound", payload: "failed", at: 0 }),
+      onChange: () => {},
     });
+    /** Waits for the sound of so many seconds, as nothing could be heard of it later. */
+    const hasCome = async (from: number, seconds: number) => {
+      for (let at = from; at < from + seconds; at += 0.5) {
+        while (sound.isMissing(at)) await new Promise((done) => setTimeout(done, 1));
+      }
+    };
     sound.prepare(from);
-    await new Promise((done) => setTimeout(done, 300));
+    await hasCome(from, 2);
     // The second `from` is heard after an eighth of a second.
     sound.play(0.125 - from, from);
     for (let at = 0.25; at < seconds; at += 0.25) {
       void context.suspend(at).then(async () => {
         sound.tick();
-        // Fetching takes no time here, while this clock stands.
-        await new Promise((done) => setTimeout(done, 5));
+        // Fetching takes no time here, while this clock stands. It is ten seconds ahead.
+        await hasCome(from + at, 10);
         await context.resume();
       });
     }

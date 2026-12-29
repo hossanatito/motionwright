@@ -1,7 +1,7 @@
 // The sound of all clips near the playhead.
 import type { Clip, MediaId, Project, ProjectState } from "../../../apps/desktop/src/real-app.ts";
 import { type NearClip, rampsOf } from "./schedule.ts";
-import { ClipSound, SoundFile, type SoundOutput } from "./sound.ts";
+import { ClipSound, SoundFile, SoundMemory, type SoundOutput } from "./sound.ts";
 import type { PreviewSource } from "./stage.ts";
 
 /** Only then is the user told that a sound is still being made. */
@@ -12,15 +12,15 @@ interface Near {
   shape: string;
   volume: number;
   sound: ClipSound;
-  /** Since when its file is waited for. */
+  /** Since when the sound at the playhead is waited for. */
   waitingSince: number | undefined;
-  problem: string | undefined;
-  /** Some of its sound has come. */
-  isThere: boolean;
+  /** Why there is no file, in the app's words. */
+  refusal: string | undefined;
 }
 
 export class Sounds {
   readonly output: SoundOutput;
+  readonly memory = new SoundMemory();
   readonly #app: PreviewSource;
   readonly #onChange: () => void;
   readonly #files = new Map<string, Promise<SoundFile>>();
@@ -60,32 +60,17 @@ export class Sounds {
       known?.sound.close();
       const file = this.#file(folder, mediaId, speedPercent);
       const near: Near = {
-        ...{ shape, volume: volumePercent, waitingSince: performance.now(), problem: undefined },
-        isThere: false,
+        ...{ shape, volume: volumePercent, waitingSince: undefined, refusal: undefined },
         sound: new ClipSound(this.output.context, file, clip, {
           ...{ framesPerSecond, ramps },
-          onLoad: () => {
-            near.isThere = true;
-            this.#onChange();
-          },
-          onProblem: () => {
-            near.problem ??= "The sound of this clip cannot be played.";
-            this.#onChange();
-          },
+          onChange: this.#onChange,
         }),
       };
       this.#near.set(clip.id, near);
-      file.then(
-        () => {
-          near.waitingSince = undefined;
-          this.#onChange();
-        },
-        (error) => {
-          near.waitingSince = undefined;
-          if (error instanceof Error && error.message !== "") near.problem = error.message;
-          this.#onChange();
-        },
-      );
+      file.catch((error) => {
+        if (error instanceof Error && error.message !== "") near.refusal = error.message;
+        this.#onChange();
+      });
       if (this.#playing) near.sound.play(this.#playing.zero, fromSecond);
       else near.sound.prepare(fromSecond);
     }
@@ -95,7 +80,9 @@ export class Sounds {
     const name = JSON.stringify([folder, mediaId, speedPercent]);
     const known = this.#files.get(name);
     if (known) return known;
-    const file = this.#app.soundUrl(mediaId, speedPercent).then((url) => new SoundFile(url));
+    const file = this.#app
+      .soundUrl(mediaId, speedPercent)
+      .then((url) => new SoundFile(url, this.memory));
     this.#files.set(name, file);
     // It can be there the next time.
     file.catch(() => this.#files.delete(name));
@@ -104,11 +91,17 @@ export class Sounds {
 
   /** The file has changed, or its sound has only now been made. */
   changed(mediaId: MediaId): void {
-    for (const name of this.#files.keys()) {
-      if ((JSON.parse(name) as string[])[1] === mediaId) this.#files.delete(name);
+    for (const [name, file] of this.#files) {
+      if ((JSON.parse(name) as string[])[1] !== mediaId) continue;
+      this.#files.delete(name);
+      file.then(
+        (file) => file.forget(),
+        () => {},
+      );
     }
-    for (const [id, { shape, problem, sound }] of this.#near) {
-      if (problem === undefined || (JSON.parse(shape) as string[][])[0]?.[1] !== mediaId) continue;
+    for (const [id, { shape, sound, refusal }] of this.#near) {
+      const hasProblem = sound.isBroken || refusal !== undefined;
+      if (!hasProblem || (JSON.parse(shape) as string[][])[0]?.[1] !== mediaId) continue;
       sound.close();
       this.#near.delete(id);
     }
@@ -127,25 +120,32 @@ export class Sounds {
 
   /** Call it a few times a second, with where the playhead is. */
   tick(second: number): void {
-    for (const { sound } of this.#near.values()) {
+    for (const near of this.#near.values()) {
+      const { sound } = near;
       if (this.#playing) sound.tick();
       else sound.prepare(second);
+      if (!sound.isMissing(second)) near.waitingSince = undefined;
+      else near.waitingSince ??= performance.now();
     }
   }
 
   problemOf(clip: Clip): string | undefined {
-    return this.#near.get(clip.id)?.problem;
+    const near = this.#near.get(clip.id);
+    if (near?.refusal !== undefined) return near.refusal;
+    return near?.sound.isBroken ? "The sound of this clip cannot be played." : undefined;
   }
 
   /** Whether it should be heard, and has not come yet. */
   isWaiting(clip: Clip): boolean {
-    return this.#near.get(clip.id)?.isThere === false;
+    return this.#near.get(clip.id)?.sound.hasCome === false;
   }
 
   noteOf(clip: Clip, now: number): string | undefined {
     const since = this.#near.get(clip.id)?.waitingSince;
     const isLong = since !== undefined && now - since > LONG_WAIT_MS;
-    return isLong ? "Getting the sound of this clip ready." : undefined;
+    // Of one that has a problem there is enough to read already.
+    if (!isLong || this.problemOf(clip) !== undefined) return undefined;
+    return "Getting the sound of this clip ready.";
   }
 
   close(): void {

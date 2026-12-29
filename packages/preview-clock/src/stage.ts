@@ -11,6 +11,7 @@ import type {
 import { FileAnswers, GraphicAnswers } from "./answers.ts";
 import { PlayClock } from "./clock.ts";
 import { GraphicLayer, type Layer, MediaLayer, type Moment } from "./layers.ts";
+import { LivePages } from "./pages.ts";
 import { LIVE_GRAPHICS } from "./playback.ts";
 import { keepFullRefresh, RefreshRate } from "./refresh.ts";
 import { clipsNear, covers, endOf, levels, type NearClip } from "./schedule.ts";
@@ -36,7 +37,8 @@ export interface StageEvents {
   playing: boolean;
   /**
    * A clip cannot be shown or heard; the rest still plays. `message` is written for the user. It is
-   * `null` once that is over.
+   * `null` once that is over, also because the clip is no longer in the project. Another project
+   * begins without any.
    */
   problem: { clipId: ClipId; message: string | null };
 }
@@ -63,8 +65,13 @@ export interface Stage {
 
 /** How often the sound is seen to, and all that must go on while the window is not drawn. */
 const TICK_MS = 250;
-/** While it plays, the clips that come next are loaded this far apart. */
+/** While it plays, the clips that come next are loaded this far apart, unless they are due soon. */
 const LOAD_EVERY_MS = 150;
+const SOON_SECONDS = 1;
+/** Without a refresh for this long the window is hidden, though not every system says so. */
+const AWAY_AFTER_MS = 1500;
+/** Words that come back on the stage within this time are no news to a screen reader's user. */
+const NEWS_AFTER_MS = 45_000;
 /** Without a sound output by then, the project plays without sound until there is one. */
 const OUTPUT_LIMIT_MS = 600;
 
@@ -99,6 +106,9 @@ export function makeStage(
   let sounds: Sounds | undefined;
   const layers = new Map<string, Layer>();
   let lastDrawn = 0;
+  let lastRefresh = performance.now();
+  let wasAway = false;
+  let hasRoom = true;
   /** What was last told of clips that have a problem. */
   const messages = new Map<ClipId, string>();
   const listeners = new Map<keyof StageEvents, Set<(payload: never) => void>>();
@@ -110,7 +120,14 @@ export function makeStage(
   words.style.cssText =
     "position:absolute;left:0;right:0;bottom:0;display:grid;gap:4px;padding:8px;" +
     "justify-items:start;pointer-events:none;font:13px/1.4 'IBM Plex Sans',sans-serif";
-  element.append(picture, words);
+  // Not seen, but read out. The words themselves come and go with the playhead.
+  const status = document.createElement("div");
+  status.setAttribute("role", "status");
+  status.style.cssText =
+    "position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap";
+  /** When each line was last on the stage. */
+  const seenAt = new Map<string, number>();
+  element.append(picture, words, status);
 
   const tell = <Name extends keyof StageEvents>(event: Name, payload: StageEvents[Name]) => {
     for (const listener of [...(listeners.get(event) ?? [])]) listener(payload as never);
@@ -118,11 +135,17 @@ export function makeStage(
 
   // ---- What is on the stage ----
 
+  /** Whether nobody can see the stage now. The browser then draws no page that is in it. */
+  const isAway = (now: number) => document.hidden || now - lastRefresh > AWAY_AFTER_MS || !hasRoom;
+
   const redraw = () => {
     if (nextDraw !== 0 || isClosed) return;
     nextDraw = requestAnimationFrame((at) => {
       nextDraw = 0;
       const now = performance.now();
+      // While the project stands still nothing is drawn in between that could have noticed it.
+      wasAway ||= isAway(now);
+      lastRefresh = now;
       if (run) {
         shared.refresh.saw(at);
         advance(now);
@@ -138,6 +161,7 @@ export function makeStage(
     framesPerSecond,
     refresh: new RefreshRate(),
     group: new Set<Steering>(),
+    pages: new LivePages(),
     onChange: redraw,
   };
 
@@ -196,16 +220,20 @@ export function makeStage(
       layer.close();
       layers.delete(name);
     }
-    const moment: Moment = { now, frame };
+    const isHidden = isAway(now);
+    if (wasAway && !isHidden) for (const layer of layers.values()) layer.wake(now);
+    wasAway = isHidden;
+    const moment: Moment = { now, frame, isAway: isHidden };
     // Until the sound is heard, the first frame stands.
     const early = framesPerSecond / shared.refresh.hz / 2;
     if (run && position !== undefined && position >= run.from - early) moment.position = position;
+    makeLayers(seen, now);
     // The first track is at the back, and the later of two clips in front.
     seen.sort((a, b) => a.trackIndex - b.trackIndex || a.clip.start - b.clip.start);
     for (const [index, one] of seen.entries()) {
-      const layer = layerOf(one, now);
-      if (!layer) continue;
       const { clip } = one;
+      const layer = layers.get(nameOf(clip));
+      if (!layer) continue;
       const isCovered = covers(clip, frame);
       const { style } = layer.element;
       style.zIndex = String(index);
@@ -213,6 +241,7 @@ export function makeStage(
       style.opacity = String(isCovered ? levels(clip, frame).opacity : 1);
       layer.update(clip, moment);
     }
+    if (!isHidden) shared.pages.check(now);
     files.keepOnly(new Set(seen.flatMap(({ clip }) => mediaIdOf(clip))));
     graphics.keepOnly(new Set(seen.flatMap(({ clip }) => graphicIdOf(clip))));
     writeWords(near, now);
@@ -224,18 +253,27 @@ export function makeStage(
   };
 
   let lastMade = Number.NEGATIVE_INFINITY;
-  const layerOf = ({ clip }: NearClip, now: number): Layer | undefined => {
-    const name = nameOf(clip);
-    const known = layers.get(name);
-    if (known) return known;
-    // To load several at once would hold up what plays. There is time: they are not seen yet.
-    if (run && !covers(clip, frame) && now - lastMade < LOAD_EVERY_MS) return undefined;
-    lastMade = now;
-    const layer = makeLayer(clip);
-    if (!layer) return undefined;
-    layers.set(name, layer);
-    picture.append(layer.element);
-    return layer;
+  /**
+   * Makes the layers that are not here yet, those that are due next first. While the project plays,
+   * to make several at once would hold it up, and there is time: they are not seen yet.
+   */
+  const makeLayers = (seen: NearClip[], now: number) => {
+    const until = ({ start, length }: Clip) =>
+      start + length <= frame ? Number.POSITIVE_INFINITY : Math.max(0, start - frame);
+    const wanted = seen.map(({ clip }) => clip).filter((clip) => !layers.has(nameOf(clip)));
+    wanted.sort((a, b) => until(a) - until(b));
+    let isOneMade = false;
+    for (const clip of wanted) {
+      if (run && !covers(clip, frame)) {
+        const isSoon = until(clip) < SOON_SECONDS * framesPerSecond;
+        if (isOneMade || !(isSoon || now - lastMade >= LOAD_EVERY_MS)) return;
+      }
+      const layer = makeLayer(clip);
+      if (!layer) continue;
+      [lastMade, isOneMade] = [now, true];
+      layers.set(nameOf(clip), layer);
+      picture.append(layer.element);
+    }
   };
 
   let size = "";
@@ -245,6 +283,7 @@ export function makeStage(
     const next = [width, height, across, down].join();
     if (next === size) return;
     size = next;
+    hasRoom = across > 0 && down > 0;
     const scale = Math.min(across / width, down / height) || 1;
     const [left, top] = [(across - width * scale) / 2, (down - height * scale) / 2];
     picture.style.width = `${width}px`;
@@ -277,6 +316,7 @@ export function makeStage(
         if (line !== undefined && !lines.includes(line)) lines.push(line);
       }
     }
+    readOut(lines, now);
     if (lines.join("\n") === [...words.children].map((line) => line.textContent).join("\n")) return;
     words.replaceChildren(
       ...lines.map((line) => {
@@ -288,6 +328,16 @@ export function makeStage(
       }),
     );
   };
+  const readOut = (lines: string[], now: number) => {
+    const isNews = (line: string) => now - (seenAt.get(line) ?? -Infinity) > NEWS_AFTER_MS;
+    const news = lines.filter(isNews);
+    for (const line of lines) seenAt.set(line, now);
+    if (news.length === 0) return;
+    const said = document.createElement("div");
+    said.textContent = news.join(" ");
+    status.replaceChildren(said);
+  };
+
   /** Whether all that there is of a clip can be seen and heard. */
   const isRight = (clip: Clip, trackIndex: number) => {
     const { source } = clip;
@@ -317,7 +367,9 @@ export function makeStage(
   const findSounds = () => {
     if (sounds || typeof AudioContext === "undefined" || !state) return;
     const hasSound = state.project.media.some(({ hasAudio }) => hasAudio);
-    if (hasSound) sounds = new Sounds(app, new SoundOutput(), redraw);
+    if (!hasSound) return;
+    sounds = new Sounds(app, new SoundOutput(), redraw);
+    if (!run) sounds.output.rest();
   };
   const updateSounds = () => {
     findSounds();
@@ -358,6 +410,11 @@ export function makeStage(
     startClock(now);
     if (!run.clock) {
       draw(now);
+      return;
+    }
+    if (run.clock.hasLept(now)) {
+      // Nobody has seen or heard what would have been played meanwhile.
+      pause();
       return;
     }
     const { source } = run.clock;
@@ -421,7 +478,7 @@ export function makeStage(
       const { num, den } = next.project.frameRate;
       if (state?.folder !== next.folder) messages.clear();
       const clips = new Set(next.project.tracks.flatMap(({ clips }) => clips.map(({ id }) => id)));
-      for (const clipId of messages.keys()) if (!clips.has(clipId)) messages.delete(clipId);
+      const deleted = [...messages.keys()].filter((clipId) => !clips.has(clipId));
       state = next;
       end = endOf(next.project);
       if (framesPerSecond !== num / den) {
@@ -433,6 +490,10 @@ export function makeStage(
       }
       updateSounds();
       redraw();
+      for (const clipId of deleted) {
+        messages.delete(clipId);
+        tell("problem", { clipId, message: null });
+      }
     },
     play,
     pause,
@@ -466,6 +527,7 @@ export function makeStage(
       sounds?.close();
       picture.remove();
       words.remove();
+      status.remove();
     },
   };
 }

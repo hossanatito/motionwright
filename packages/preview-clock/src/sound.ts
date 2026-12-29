@@ -3,6 +3,7 @@
 import type { Clip } from "../../../apps/desktop/src/real-app.ts";
 import type { SoundReading } from "./clock.ts";
 import { type Ramp, rampAt } from "./schedule.ts";
+import { Tries } from "./tries.ts";
 
 export const SAMPLE_RATE = 48_000;
 /** The samples in a piece: ten seconds. */
@@ -39,28 +40,104 @@ export function findSamples(head: Uint8Array): { start: number; bytes: number } 
   throw new Error("This WAV file cannot be read.");
 }
 
+/** A piece takes nearly 4 MB. */
+const MEMORY_BYTES = 100_000_000;
+/** A request that has not been answered by then is given up, or its sound would never come. */
+const ANSWER_MS = 8000;
+
+interface Piece {
+  samples: Promise<Samples | undefined>;
+  bytes: number;
+  /** How many clips need it now. */
+  holders: number;
+  forget(): void;
+}
+
+/** One limit for the pieces of all files. Those that a clip needs now stay, whatever the limit. */
+export class SoundMemory {
+  bytes = 0;
+  readonly #limit: number;
+  /** Those that were not needed for longest come first. */
+  readonly #pieces = new Set<Piece>();
+
+  constructor(limit = MEMORY_BYTES) {
+    this.#limit = limit;
+  }
+
+  keep(piece: Piece): void {
+    if (this.#pieces.delete(piece)) this.bytes -= piece.bytes;
+    this.#pieces.add(piece);
+    this.bytes += piece.bytes;
+    for (const one of this.#pieces) {
+      if (this.bytes <= this.#limit) return;
+      if (one.holders === 0) this.drop(one);
+    }
+  }
+
+  drop(piece: Piece): void {
+    if (this.#pieces.delete(piece)) this.bytes -= piece.bytes;
+    piece.forget();
+  }
+}
+
+/** A piece that stays in the memory until it is released. */
+export interface Held {
+  /** Nothing if the sound ends before it. */
+  samples: Promise<Samples | undefined>;
+  release(): void;
+}
+
 /** A WAV file that is fetched ten seconds at a time, and only as far as it is needed. */
 export class SoundFile {
   readonly #url: string;
-  readonly #pieces = new Map<number, Promise<Samples | undefined>>();
+  readonly #memory: SoundMemory;
+  readonly #pieces = new Map<number, Piece>();
   #samples: Promise<{ start: number; end: number }> | undefined;
-  /** Some addresses give only the whole file. */
+  /** Some addresses give only the whole file. Those of the app never do. */
   #whole: Uint8Array | undefined;
 
-  constructor(url: string) {
+  constructor(url: string, memory = new SoundMemory()) {
     this.#url = url;
+    this.#memory = memory;
   }
 
-  /** Nothing if the sound ends before it. */
-  piece(index: number): Promise<Samples | undefined> {
-    const known = this.#pieces.get(index);
-    const piece = known ?? this.#fetch(index);
-    // The newest go last, and only a few are kept: a piece takes 4 MB.
-    this.#pieces.delete(index);
+  hold(index: number): Held {
+    const piece = this.#pieces.get(index) ?? this.#load(index);
+    piece.holders++;
+    let isHeld = true;
+    return {
+      samples: piece.samples,
+      release: () => {
+        if (!isHeld) return;
+        isHeld = false;
+        piece.holders--;
+        if (this.#pieces.get(index) === piece && piece.bytes > 0) this.#memory.keep(piece);
+      },
+    };
+  }
+
+  async piece(index: number): Promise<Samples | undefined> {
+    const { samples, release } = this.hold(index);
+    return samples.finally(release);
+  }
+
+  /** The file is no longer the same. */
+  forget(): void {
+    for (const piece of this.#pieces.values()) this.#memory.drop(piece);
+  }
+
+  #load(index: number): Piece {
+    const samples = this.#fetch(index);
+    const forget = () => {
+      if (this.#pieces.get(index) === piece) this.#pieces.delete(index);
+    };
+    const piece: Piece = { samples, bytes: 0, holders: 0, forget };
     this.#pieces.set(index, piece);
-    const [oldest] = this.#pieces.keys();
-    if (this.#pieces.size > 4 && oldest !== undefined) this.#pieces.delete(oldest);
-    if (!known) piece.catch(() => this.#pieces.delete(index));
+    samples.then((loaded) => {
+      if (!loaded || this.#pieces.get(index) !== piece) return;
+      piece.bytes = loaded[0].byteLength + loaded[1].byteLength;
+      this.#memory.keep(piece);
+    }, forget);
     return piece;
   }
 
@@ -105,15 +182,24 @@ export class SoundFile {
 
   /** Gives what comes, which can be less than was asked for. */
   async #ask(from: number, to: number): Promise<{ bytes: Uint8Array; total: number }> {
-    const response = await fetch(this.#url, { headers: { Range: `bytes=${from}-${to - 1}` } });
-    if (!response.ok) throw new Error("The sound could not be read.");
-    const bytes = new Uint8Array(await response.arrayBuffer());
+    const giveUp = new AbortController();
+    const late = setTimeout(() => giveUp.abort(), ANSWER_MS);
+    const { response, bytes } = await this.#fetchAll(from, to, giveUp.signal).finally(() =>
+      clearTimeout(late),
+    );
     if (response.status !== 206) {
       this.#whole = bytes;
       return { bytes: bytes.subarray(from, to), total: bytes.length };
     }
     const total = Number(response.headers.get("Content-Range")?.split("/")[1]);
     return { bytes, total: Number.isFinite(total) ? total : Infinity };
+  }
+
+  async #fetchAll(from: number, to: number, signal: AbortSignal) {
+    const headers = { Range: `bytes=${from}-${to - 1}` };
+    const response = await fetch(this.#url, { headers, signal });
+    if (!response.ok) throw new Error("The sound could not be read.");
+    return { response, bytes: new Uint8Array(await response.arrayBuffer()) };
   }
 }
 
@@ -155,6 +241,15 @@ const SOONEST_SECONDS = 0.1;
 /** Playing starts this much after it is asked for, so that its first moment is not cut off. */
 export const LEAD_SECONDS = 0.12;
 
+/** A piece that the clip needs now. */
+interface Needed {
+  /** Nothing before it has come, and also if the sound ends before it. */
+  samples?: Samples;
+  hasCome: boolean;
+  isOver: boolean;
+  release(): void;
+}
+
 /** The sound of one clip that is near the playhead. */
 export class ClipSound {
   readonly #context: BaseAudioContext;
@@ -162,20 +257,25 @@ export class ClipSound {
   readonly #parts: Part[];
   readonly #ramps: Ramp[];
   readonly #framesPerSecond: number;
-  readonly #onLoad: () => void;
-  readonly #onProblem: () => void;
-  readonly #ready = new Map<number, AudioBuffer>();
-  readonly #asked = new Set<number>();
+  readonly #onChange: () => void;
+  readonly #needed = new Map<number, Needed>();
+  /** The pieces that could not be fetched. */
+  readonly #failed = new Map<number, Tries>();
   readonly #volume: GainNode;
-  /** What is playing or going to, by the piece it plays. */
-  #playing = new Map<number, { source: AudioBufferSourceNode; gate: GainNode }>();
+  /**
+   * What is playing or going to, by the piece it plays. One that has ended leaves nothing, because
+   * its samples take room for as long as somebody knows it.
+   */
+  #playing = new Map<number, { source: AudioBufferSourceNode; gate: GainNode } | undefined>();
   #rampNodes: GainNode[] = [];
   /** The sample of the output at which the timeline's first is heard, while it plays. */
   #zero: number | undefined;
   /** The sample of the timeline that playing started from. */
   #from = 0;
-  #isClosed = false;
+  /** Some of its sound has come. */
+  hasCome = false;
 
+  /** `onChange` is called when some of its sound has come, or could not be fetched. */
   constructor(
     context: BaseAudioContext,
     file: Promise<SoundFile>,
@@ -183,20 +283,31 @@ export class ClipSound {
     {
       framesPerSecond,
       ramps,
-      onLoad,
-      onProblem,
-    }: { framesPerSecond: number; ramps: Ramp[]; onLoad: () => void; onProblem: () => void },
+      onChange,
+    }: { framesPerSecond: number; ramps: Ramp[]; onChange: () => void },
   ) {
     this.#context = context;
     this.#file = file;
     this.#parts = partsOf(clip, framesPerSecond);
     this.#ramps = ramps;
     this.#framesPerSecond = framesPerSecond;
-    this.#onLoad = onLoad;
-    this.#onProblem = onProblem;
+    this.#onChange = onChange;
     this.#volume = context.createGain();
     this.#volume.gain.value = clip.volumePercent / 100;
     this.#volume.connect(context.destination);
+  }
+
+  /** Sound that is needed now cannot be fetched, however often it is tried. */
+  get isBroken(): boolean {
+    return [...this.#failed.values()].some(({ isBroken }) => isBroken);
+  }
+
+  /** Whether what is to be heard at this second of the timeline has yet to come. */
+  isMissing(second: number): boolean {
+    const at = second * SAMPLE_RATE;
+    const part = this.#parts.find(({ start, length }) => at >= start && at < start + length);
+    if (!part || this.#playing.has(part.piece)) return false;
+    return this.#needed.get(part.piece)?.hasCome !== true;
   }
 
   setVolume(percent: number): void {
@@ -244,20 +355,20 @@ export class ClipSound {
     const now = this.#context.currentTime * SAMPLE_RATE - this.#zero;
     this.#fetch(now, AHEAD_SECONDS);
     for (const part of this.#parts) {
-      const buffer = this.#ready.get(part.piece);
-      if (buffer && !this.#playing.has(part.piece)) this.#start(part, buffer, now);
-      // It is over, so its memory can go.
-      if (part.start + part.length < now - SAMPLE_RATE) this.#ready.delete(part.piece);
+      const samples = this.#needed.get(part.piece)?.samples;
+      if (samples && !this.#playing.has(part.piece)) this.#start(part, samples, now);
     }
   }
 
-  #start({ piece, offset, start, length }: Part, buffer: AudioBuffer, now: number): void {
+  #start({ piece, offset, start, length }: Part, samples: Samples, now: number): void {
     const zero = this.#zero ?? 0;
     const soonest = Math.max(this.#from, Math.ceil(now + SOONEST_SECONDS * SAMPLE_RATE));
     const late = Math.max(0, soonest - start);
     // The file can also be shorter than the clip.
-    const count = Math.min(length, buffer.length - offset) - late;
+    const count = Math.min(length, samples[0].length - offset) - late;
     if (count <= 0) return;
+    const buffer = this.#context.createBuffer(CHANNELS, samples[0].length, SAMPLE_RATE);
+    for (const [channel, values] of samples.entries()) buffer.copyToChannel(values, channel);
     const source = this.#context.createBufferSource();
     const gate = this.#context.createGain();
     source.buffer = buffer;
@@ -268,40 +379,66 @@ export class ClipSound {
       gate.gain.linearRampToValueAtTime(1, at + SOFT_SECONDS);
     }
     source.start(at, (offset + late) / SAMPLE_RATE, count / SAMPLE_RATE);
-    source.onended = () => gate.disconnect();
-    this.#playing.set(piece, { source, gate });
+    const playing = { source, gate };
+    source.onended = () => {
+      gate.disconnect();
+      if (this.#playing.get(piece) === playing) this.#playing.set(piece, undefined);
+    };
+    this.#playing.set(piece, playing);
   }
 
   #fetch(now: number, aheadSeconds: number): void {
-    for (const { piece, start, length } of this.#parts) {
-      const isWanted = start < now + aheadSeconds * SAMPLE_RATE && start + length > now;
-      if (!isWanted || this.#asked.has(piece) || this.#ready.has(piece)) continue;
-      this.#asked.add(piece);
-      void this.#load(piece);
+    const ahead = now + aheadSeconds * SAMPLE_RATE;
+    const isNeeded = ({ start, length }: Part) => start < ahead && start + length > now;
+    const pieces = new Set(this.#parts.filter(isNeeded).map(({ piece }) => piece));
+    for (const piece of this.#needed.keys()) if (!pieces.has(piece)) this.#release(piece);
+    for (const piece of this.#failed.keys()) if (!pieces.has(piece)) this.#failed.delete(piece);
+    for (const piece of pieces) {
+      if (this.#needed.has(piece)) continue;
+      const failed = this.#failed.get(piece);
+      if (!failed || failed.mustTry(performance.now())) void this.#load(piece);
     }
   }
 
   async #load(piece: number): Promise<void> {
+    const needed: Needed = { hasCome: false, isOver: false, release() {} };
+    this.#needed.set(piece, needed);
     try {
-      const samples = await (await this.#file).piece(piece);
-      if (this.#isClosed) return;
-      this.#onLoad();
-      if (!samples) return;
-      const length = samples[0].length;
-      const buffer = this.#context.createBuffer(CHANNELS, length, SAMPLE_RATE);
-      for (const [channel, values] of samples.entries()) buffer.copyToChannel(values, channel);
-      this.#ready.set(piece, buffer);
-      this.#asked.delete(piece);
+      const file = await this.#file;
+      if (needed.isOver) return;
+      const held = file.hold(piece);
+      needed.release = held.release;
+      const samples = await held.samples;
+      if (needed.isOver) return;
+      needed.samples = samples;
+      needed.hasCome = true;
+      this.hasCome = true;
+      this.#failed.delete(piece);
+      this.#onChange();
       this.tick();
     } catch {
-      // It stays asked for, so it is not tried on and on.
-      if (!this.#isClosed) this.#onProblem();
+      if (needed.isOver) return;
+      this.#release(piece);
+      const failed = this.#failed.get(piece) ?? new Tries();
+      this.#failed.set(piece, failed);
+      failed.failed(performance.now());
+      this.#onChange();
     }
+  }
+
+  #release(piece: number): void {
+    const needed = this.#needed.get(piece);
+    if (!needed) return;
+    this.#needed.delete(piece);
+    needed.isOver = true;
+    needed.release();
   }
 
   stop(): void {
     const now = this.#context.currentTime;
-    for (const { source, gate } of this.#playing.values()) {
+    for (const playing of this.#playing.values()) {
+      if (!playing) continue;
+      const { source, gate } = playing;
       gate.gain.cancelScheduledValues(now);
       gate.gain.setTargetAtTime(0, now, SOFT_SECONDS / 4);
       source.stop(now + SOFT_SECONDS);
@@ -315,8 +452,7 @@ export class ClipSound {
 
   close(): void {
     this.stop();
-    this.#isClosed = true;
-    this.#ready.clear();
+    for (const piece of this.#needed.keys()) this.#release(piece);
     setTimeout(() => this.#volume.disconnect(), 100);
   }
 }

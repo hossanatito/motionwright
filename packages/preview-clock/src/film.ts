@@ -5,11 +5,14 @@ import type { Clip, Fit } from "../../../apps/desktop/src/real-app.ts";
 import type { RefreshRate } from "./refresh.ts";
 import { sourceFrame } from "./schedule.ts";
 import { Rescue, Steering } from "./steering.ts";
+import { Tries } from "./tries.ts";
 
 /** What a browser can play. */
 const [SLOWEST, FASTEST] = [0.0625, 16];
 
 const NEAR_ENOUGH_SECONDS = 0.1;
+/** A new video that never comes to where the clock is counts as one that keeps stopping. */
+const HIDDEN_LIMIT_MS = 8000;
 
 export interface FilmOptions {
   url: string;
@@ -30,6 +33,9 @@ export class Film {
   #video: HTMLVideoElement;
   #steering: Steering;
   readonly #rescue = new Rescue();
+  /** For a file that the browser could not read. It may be there a moment later. */
+  readonly #tries = new Tries();
+  #hasFailed = false;
   /** The clip as it was last shown or played. */
   #clip: Clip | undefined;
   /** While it stands still: the source frame to show, the one asked for, and the one that is there. */
@@ -44,8 +50,17 @@ export class Film {
   #mustJoin = false;
   /** As the steering last wanted it: 1 is the clip's own speed. */
   #rate = 1;
+  /** Where the clock was at the last refresh, in timeline frames. */
+  #clock = { position: 0, at: 0 };
+  /**
+   * The last picture of the video before this one. A new video starts with the first frame of its
+   * file, so nobody sees it until it shows what is due.
+   */
+  #kept: HTMLCanvasElement | undefined;
+  #isHidden = true;
+  /** Since when it should have been seen, while it plays. */
+  #hiddenSince = 0;
   isLost = false;
-  isBroken = false;
   #isClosed = false;
 
   constructor(options: FilmOptions) {
@@ -59,6 +74,12 @@ export class Film {
   set fit(fit: Fit) {
     this.#options.fit = fit;
     this.#video.style.objectFit = fit;
+    if (this.#kept) this.#kept.style.objectFit = fit;
+  }
+
+  /** The browser cannot read the file, however often it is tried. */
+  get isBroken(): boolean {
+    return this.#tries.isBroken;
   }
 
   /** It stands still, and the frame it was last asked for is on the screen. */
@@ -68,7 +89,7 @@ export class Film {
 
   /** It plays, and is where the clock is. */
   get isFlowing(): boolean {
-    return this.#isPlaying && this.#steering.settled;
+    return this.#isPlaying && !this.#isHidden && this.#steering.settled;
   }
 
   /** Stands still at the frame that the clip shows there. */
@@ -113,11 +134,17 @@ export class Film {
     return Math.max(0, Number.isFinite(duration) ? Math.min(second, duration - half) : second);
   }
 
-  /** Follows the clock. Call it on every refresh, with the clock's place in timeline frames. */
-  follow(clip: Clip, position: number, now: number): void {
+  /**
+   * Follows the clock. Call it on every refresh, with the clock's place in timeline frames. While
+   * the window is hidden (`isAway`) the browser tells of no frames, so nothing is concluded.
+   */
+  follow(clip: Clip, position: number, now: number, isAway: boolean): void {
     const { sourceLength, refresh, framesPerSecond, group } = this.#options;
+    const { slowness } = refresh;
     const before = this.#clip;
     this.#clip = clip;
+    this.#clock = { position, at: now };
+    if (this.#tries.mustTry(now)) this.#renew();
     if (before && !isSamePlace(before, clip)) this.#mustJoin = true;
     const [end, sourceEnd] = [clip.start + clip.length, this.#placeOf(sourceLength)];
     // It starts with the refresh that is nearest to its first frame.
@@ -141,37 +168,58 @@ export class Film {
       this.#isPlaying = true;
       this.#mustJoin = true;
       this.#rescue.begin(now);
+      this.#hiddenSince = now;
     }
     if (this.#mustJoin) this.#join(clip, position, now);
     else if (video.ended) this.#rescue.begin(now);
-    else if (!video.seeking) {
+    else if (!isAway && !video.seeking) {
       const claimed = this.#placeOf(video.currentTime * framesPerSecond);
-      const next = this.#steering.decide({ now, position, claimed, rate: this.#rate });
+      const next = this.#steering.decide({ now, position, claimed, rate: this.#rate, slowness });
       if (next === "seek") this.#jump(this.#steering.target(position, Math.min(end, sourceEnd)));
       else if (next !== this.#rate) this.#setRate(next);
     }
-    if (this.#rescue.mustRenew(now)) this.#renew();
     group.add(this.#steering);
-    this.#setLost(this.#rescue.isLost(now));
+    if (isAway) return;
+    const isLate = this.#isHidden && now - this.#hiddenSince > HIDDEN_LIMIT_MS * slowness;
+    this.#mend(now, isLate);
   }
 
   /** Call it now and then while the project stands still, for a frame that does not come. */
   check(now: number): void {
-    const isFine = this.#isPlaying || this.isShown || this.isBroken;
-    if (!isFine && this.#rescue.mustRenew(now)) this.#renew();
-    this.#setLost(!isFine && this.#rescue.isLost(now));
+    if (this.#isPlaying) return;
+    if (this.#tries.mustTry(now)) this.#renew();
+    if (this.isShown) this.#setLost(false);
+    else this.#mend(now, false);
+  }
+
+  /** The window was hidden until now. That time says nothing about the video. */
+  wake(now: number): void {
+    this.#rescue.begin(now);
+    this.#steering.begin(now);
+    this.#hiddenSince = now;
+    this.#setLost(false);
+  }
+
+  /** A new video for one that has starved. One that could not be read has its own time for that. */
+  #mend(now: number, isLate: boolean): void {
+    const { slowness } = this.#options.refresh;
+    if (!this.#hasFailed && this.#rescue.mustRenew(now, slowness)) this.#renew();
+    this.#setLost(!this.#hasFailed && (isLate || this.#rescue.isLost(now, slowness)));
   }
 
   #join(clip: Clip, position: number, now: number): void {
     const video = this.#video;
-    if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || video.seeking) return;
+    // It need not have loaded its first frame, which nobody wants to see.
+    if (video.readyState < HTMLMediaElement.HAVE_METADATA || video.seeking) return;
     this.#mustJoin = false;
     this.#steering = this.#makeSteering();
     this.#steering.begin(now);
     // A frame or two that it is behind are soon made up. A jump would take longer.
     const near = (NEAR_ENOUGH_SECONDS * this.#options.framesPerSecond * clip.speedPercent) / 100;
-    const due = sourceFrame(clip, Math.max(clip.start, Math.floor(position)));
-    if (this.#asked !== undefined && Math.abs(due - this.#asked) <= near) {
+    const played = (Math.max(0, position - clip.start) * clip.speedPercent) / 100;
+    // It stands in the middle of its frame, which in a slow clip can be half a second off.
+    const off = clip.trimStart + played - (this.#asked ?? 0) - 0.5;
+    if (this.#asked !== undefined && Math.abs(off) <= near) {
       this.#setRate(1);
     } else {
       this.#steering.jump(now);
@@ -226,7 +274,7 @@ export class Film {
     video.disablePictureInPicture = true;
     video.disableRemotePlayback = true;
     video.tabIndex = -1;
-    video.style.cssText = `position:absolute;inset:0;width:100%;height:100%;object-fit:${fit}`;
+    video.style.cssText = `position:absolute;inset:0;width:100%;height:100%;object-fit:${fit};visibility:hidden`;
     const isOld = () => this.#isClosed || video !== this.#video;
 
     const goOn = () => {
@@ -235,8 +283,10 @@ export class Film {
       else this.#seekToWanted();
     };
     const fail = () => {
-      if (isOld()) return;
-      this.isBroken = true;
+      if (isOld() || this.#hasFailed) return;
+      this.#hasFailed = true;
+      this.#shown = undefined;
+      this.#tries.failed(performance.now());
       onChange();
     };
     video.addEventListener("loadedmetadata", () => {
@@ -251,10 +301,10 @@ export class Film {
       // The frame is on the screen one or two refreshes later.
       requestAnimationFrame(() =>
         requestAnimationFrame(() => {
-          if (isOld() || this.#isPlaying || video.seeking) return;
+          if (isOld() || this.#isPlaying || this.#hasFailed || video.seeking) return;
           this.#shown = this.#asked;
           this.#isWaiting = false;
-          this.element.querySelector("canvas")?.remove();
+          this.#uncover();
           onChange();
         }),
       );
@@ -264,8 +314,10 @@ export class Film {
       if (isOld()) return;
       const frame = Math.round(mediaTime * framesPerSecond);
       this.#steering.announce(this.#placeOf(frame), expectedDisplayTime);
-      this.#rescue.sawFrame(performance.now());
-      this.element.querySelector("canvas")?.remove();
+      this.#rescue.sawFrame(performance.now(), this.#options.refresh.slowness);
+      if (this.#isHidden && this.#isPlaying && this.#isDue(frame, expectedDisplayTime)) {
+        this.#uncover();
+      }
       video.requestVideoFrameCallback(onFrame);
     };
     // Not every page that tests this has it.
@@ -274,16 +326,46 @@ export class Film {
     return video;
   }
 
+  /** Whether a source frame is the one to see at that time, or the one before or after it. */
+  #isDue(frame: number, at: number): boolean {
+    const clip = this.#clip;
+    if (!clip) return false;
+    const { position, at: then } = this.#clock;
+    const due = position + ((at - then) / 1000) * this.#options.framesPerSecond;
+    const source = sourceFrame(clip, Math.max(clip.start, Math.floor(due)));
+    // A fast clip goes over several of its frames with each one of the timeline.
+    return Math.abs(frame - source) <= Math.max(1, clip.speedPercent / 100);
+  }
+
+  #uncover(): void {
+    this.#tries.worked();
+    if (!this.#isHidden) return;
+    this.#isHidden = false;
+    this.#video.style.visibility = "inherit";
+    this.#kept?.remove();
+    this.#kept = undefined;
+  }
+
   /** Puts a new video in the place of this one. That one's last picture stays until it plays. */
   #renew(): void {
-    const old = this.#video;
-    const still = this.element.querySelector("canvas") ?? pictureOf(old);
+    const [old, now] = [this.#video, performance.now()];
+    if (this.#hasFailed) {
+      // The time until now was not lost by this one.
+      this.#hasFailed = false;
+      this.#hiddenSince = now;
+      this.#rescue.begin(now);
+    }
+    if (!this.#isHidden) {
+      this.#kept = pictureOf(old);
+      this.#isHidden = true;
+      this.#hiddenSince = now;
+    }
     empty(old);
     this.#asked = undefined;
     this.#shown = undefined;
     this.#mustJoin = this.#isPlaying;
     this.#video = this.#makeVideo();
-    this.element.replaceChildren(this.#video, ...(still ? [still] : []));
+    this.element.replaceChildren(this.#video, ...(this.#kept ? [this.#kept] : []));
   }
 
   close(): void {
@@ -314,6 +396,7 @@ function pictureOf(video: HTMLVideoElement): HTMLCanvasElement | undefined {
   canvas.width = video.videoWidth;
   canvas.height = video.videoHeight;
   canvas.style.cssText = video.style.cssText;
+  canvas.style.visibility = "inherit";
   canvas.getContext("2d")?.drawImage(video, 0, 0);
   return canvas;
 }
