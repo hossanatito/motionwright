@@ -1,5 +1,5 @@
 // The project that most tests in a browser play, and what they ask of it.
-import { mkdir, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { browserScript, testContext } from "@motionwright/engine-api/test-tools";
 import { afterAll, afterEach, beforeAll, expect } from "vitest";
@@ -17,6 +17,8 @@ export const title = graphic("title", frames);
 export const song = music("music", 26 * 30);
 
 export const page = "title/index.html";
+/** The page `loops/index.html` stops for good at this frame, and `never/index.html` at the first. */
+export const LOOPS_FROM = 100;
 export const isAt = (preview: Api, frame: number, ...names: string[]) => {
   const shown = preview.shown();
   return names.every((name) => shown[name] === frame);
@@ -89,11 +91,12 @@ export function useScene() {
     ({ folder, remove } = await temporaryFolder());
     const { ffmpegPath } = testContext();
     const followPage = await browserScript("follow-page");
-    await mkdir(join(folder, "title"));
     await Promise.all([
       makeFootage(ffmpegPath, join(folder, "field.mp4"), look, 0),
       makeRender(ffmpegPath, join(folder, "title.webm"), look, 1),
       makePage(join(folder, "title"), look, 1, followPage),
+      makePage(join(folder, "loops"), look, 2, followPage, LOOPS_FROM),
+      makePage(join(folder, "never"), look, 2, followPage, 0),
       makeNoise(join(folder, "music.wav"), 26),
       writeFile(
         join(folder, "photo.svg"),

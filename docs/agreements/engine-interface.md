@@ -156,6 +156,8 @@ The page follows; it never leads. It does not play by itself. The editor's clock
 - Each side ignores messages it cannot read. The page listens only to its parent window, and the editor only to the window of its own preview frame. The editor must check the window and not the origin: every isolated page has the origin `"null"`.
 - The newest frame asked for wins, on both sides, also when it is asked for before the page is ready.
 - **The editor sets a time limit** for `ready` and for `shown`, and says that the preview does not work when it passes. A page can fail without a word: a script that does not load cannot report it. Chrome also stops animation frames in a hidden preview, so the limit counts only while the preview can be seen. It has to be longer than the 90 seconds a page may wait for a slow computer, as the page then says so itself.
+- **A frame that waits to be shown is see-through, and never `visibility: hidden`.** The previews come from another site than the window, and Chrome draws no such frame while it is hidden. It would wait for its first `shown` for ever.
+- **All live previews share one process.** One that never ends drawing stops all of them. The editor then takes every frame away, which ends the process, loads them again one by one, and gives up the one that stops again.
 
 ### The two files that speak them
 

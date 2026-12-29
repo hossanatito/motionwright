@@ -52,6 +52,8 @@ Document.prototype.createElement = function (this: Document, ...args: [string]) 
   const element = createElement.apply(this, args);
   if (element instanceof HTMLVideoElement) {
     videos.add(element);
+    // The tests read its pictures, and it is of another site.
+    element.crossOrigin = "anonymous";
     element.addEventListener("loadstart", () => {
       if (element.src) named.push(nameOfUrl(element.src));
     });
@@ -234,7 +236,8 @@ export const api = {
     const shown: Record<string, number> = {};
     for (const element of document.querySelectorAll("#stage video, #stage iframe")) {
       const { src } = element as HTMLVideoElement;
-      if (!src || getComputedStyle(element).visibility === "hidden") continue;
+      const { visibility, opacity } = getComputedStyle(element);
+      if (!src || visibility === "hidden" || opacity === "0") continue;
       const name = nameOfUrl(src);
       const frame = coming.get(name)?.findLast(({ at }) => at <= now)?.frame;
       shown[name] = frame ?? -1;

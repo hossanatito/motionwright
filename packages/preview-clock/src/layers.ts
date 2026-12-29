@@ -4,11 +4,14 @@ import type { Clip, Graphic, MediaItem } from "../../../apps/desktop/src/real-ap
 import type { FileAnswer, GraphicAnswer } from "./answers.ts";
 import { Film, type FilmOptions } from "./film.ts";
 import { GraphicPage } from "./page.ts";
+import type { LivePages } from "./pages.ts";
 import { covers, shownFrame } from "./schedule.ts";
 import { Tries } from "./tries.ts";
 
 /** What all videos on the stage have in common. */
-export type Shared = Pick<FilmOptions, "framesPerSecond" | "refresh" | "group" | "onChange">;
+export type Shared = Pick<FilmOptions, "framesPerSecond" | "refresh" | "group" | "onChange"> & {
+  pages: LivePages;
+};
 
 /** Where the playhead is: at a frame, or moving, with the clock's exact place. */
 export interface Moment {
@@ -181,7 +184,6 @@ export class GraphicLayer implements Layer {
   #seen: Picture | undefined;
   /** A render that the browser cannot play, and when that turned out. */
   #broken: { url: string; at: number } | undefined;
-  #wasCovered = false;
 
   constructor(
     graphic: () => Graphic,
@@ -211,12 +213,16 @@ export class GraphicLayer implements Layer {
 
   get note(): string | undefined {
     const { key, liveUrl } = this.#answer();
-    const isWaiting = key !== undefined && !liveUrl && this.#pictures.length === 0;
-    return isWaiting && this.problem === undefined ? "Getting this graphic ready." : undefined;
+    const isEmpty = this.#seen === undefined || this.#seen.page?.isFlowing === false;
+    const isComing = this.#pictures.some(({ page }) => page?.isComing);
+    const isWaiting = liveUrl ? isEmpty && isComing : this.#pictures.length === 0;
+    return key !== undefined && isWaiting && this.problem === undefined
+      ? "Getting this graphic ready."
+      : undefined;
   }
 
   update(clip: Clip, moment: Moment): void {
-    const { now, frame, position, isAway } = moment;
+    const { now, frame, position } = moment;
     this.#collect(now);
     const isCovered = covers(clip, frame);
     const isMoving = isCovered && position !== undefined;
@@ -224,13 +230,10 @@ export class GraphicLayer implements Layer {
       const { page, film } = one;
       // A render that cannot take the page's place yet would play for nothing.
       if (film && !(isMoving && this.#mustWait(one))) moveFilm(film, clip, moment);
-      if (!page) continue;
-      page.show(this.#frameForPage(clip, moment), now);
-      if (isCovered && !this.#wasCovered) page.appear(now);
-      if (isCovered && !isAway) page.check(now);
+      page?.show(this.#frameForPage(clip, moment), now);
     }
-    this.#wasCovered = isCovered;
     this.#choose(isMoving);
+    for (const one of this.#pictures) one.page?.see(isCovered, one === this.#seen, now);
   }
 
   /** The frame that a page draws. A still stands for the whole clip while the project plays. */
@@ -264,16 +267,16 @@ export class GraphicLayer implements Layer {
       this.#dropWaiting((one) => one.key !== key);
       const sourceLength = this.#graphic().length;
       const film = new Film({ ...this.#shared, url: render, fit: "contain", sourceLength });
+      film.element.style.visibility = "hidden";
       this.#add({ key, url: render, film }, film.element);
     } else if (render === undefined && liveUrl !== undefined && !has(liveUrl)) {
       this.#dropWaiting(() => true);
-      const page = new GraphicPage(liveUrl, this.#graphic().name, this.#shared.onChange);
+      const page = new GraphicPage(liveUrl, this.#graphic().name, this.#shared);
       this.#add({ key, url: liveUrl, page }, page.element);
     }
   }
 
   #add(picture: Picture, element: HTMLElement): void {
-    element.style.visibility = "hidden";
     this.#pictures.push(picture);
     this.element.append(element);
   }
@@ -289,11 +292,12 @@ export class GraphicLayer implements Layer {
   }
 
   /**
-   * A live page goes on until it stands still or is out of sight. A still that stands in for the
+   * A live page goes on until the project stands still or it is out of sight, or stops. A still that stands in for the
    * render, or an old look, gives way at once.
    */
   #mustWait(one: Picture): boolean {
-    return this.#isLive && one !== this.#seen && one.key === this.#seen?.key;
+    const seen = this.#seen;
+    return this.#isLive && one !== seen && one.key === seen?.key && seen.page?.isFlowing !== false;
   }
 
   /** Shows the best picture that is ready, unless the change would be seen. */
@@ -302,7 +306,7 @@ export class GraphicLayer implements Layer {
     const best = [...this.#pictures].reverse().find((one) => one === seen || isReady(one));
     if (!best || best === seen) return;
     if (isMoving && this.#mustWait(best)) return;
-    (best.film ?? best.page).element.style.visibility = "inherit";
+    if (best.film) best.film.element.style.visibility = "inherit";
     this.#seen = best;
     for (const one of this.#pictures.slice(0, this.#pictures.indexOf(best))) this.#drop(one);
   }
