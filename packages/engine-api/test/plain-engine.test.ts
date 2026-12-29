@@ -21,6 +21,8 @@ const { busy, chrome, ffmpeg, onWrite, rm, slowWrite } = vi.hoisted(() => ({
   chrome: {
     ignores: "" as "" | "start" | "page" | "close" | "stop" | "everything",
     last: undefined as Browser | undefined,
+    /** Whether a Chrome has been asked to start. */
+    asked: false,
   },
   /** An FFmpeg that is `stuck` never says that it has ended. */
   ffmpeg: { stuck: false },
@@ -65,6 +67,7 @@ vi.mock("node:child_process", async (original) => {
 vi.mock("puppeteer-core", async (original) => {
   const real = (await original<typeof import("puppeteer-core")>()).default;
   const launch: typeof real.launch = async (options) => {
+    chrome.asked = true;
     if (chrome.ignores === "start") {
       return new Promise((_, reject) => {
         options?.signal?.addEventListener("abort", () => reject(new Error("Chrome was stopped")));
@@ -244,14 +247,15 @@ test.each(["stop", "everything"] as const)(
         ),
     ]) {
       chrome.last = undefined;
+      chrome.asked = false;
       const cancel = new AbortController();
       const outcome = work(cancel.signal).then(
         () => "it carried on to the end",
         (error) => error,
       );
       try {
-        if (ignores === "stop") await vi.waitUntil(() => chrome.last, 30_000);
-        else await new Promise((done) => setTimeout(done, 500));
+        // Cancelled any sooner, the work would end by itself before it needs Chrome.
+        await vi.waitUntil(() => (ignores === "stop" ? chrome.last : chrome.asked), 30_000);
         busy.on = true;
         cancel.abort();
         const late = new Promise((done) => setTimeout(done, 4000, "it was still waiting"));
