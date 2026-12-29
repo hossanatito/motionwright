@@ -50,7 +50,7 @@ export async function findLicences({ here, inputs, runtime }) {
     // Puppeteer does not say which version of it this is.
     found.push({
       name,
-      version: versionOf("puppeteer-core"),
+      version: `as in puppeteer-core ${versionOf("puppeteer-core")}`,
       license,
       inside: "puppeteer-core",
       text,

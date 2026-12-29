@@ -101,6 +101,14 @@ test("lists every package that is in the built plugin, with its licence", async 
   );
   expect(inside("puppeteer-core").sort()).toEqual([...new Set(vendored)].sort());
   expect(vendored).toContain("rxjs");
+
+  // Neither says which versions those are, except of PostCSS, and theirs is not it.
+  const unstated = list.filter(({ name, inside }) => inside && name !== "postcss");
+  expect(unstated.length).toBeGreaterThan(5);
+  for (const { name, inside, version } of unstated) {
+    const outer = listed.find((entry) => entry.startsWith(`${inside} `));
+    expect(version, name).toBe(`as in ${outer}`);
+  }
 });
 
 test("the built plugin holds no program, and no path that Windows would find too long", async () => {
