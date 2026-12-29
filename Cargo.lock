@@ -1883,6 +1883,7 @@ dependencies = [
  "tauri-specta",
  "tempfile",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
