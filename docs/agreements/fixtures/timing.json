@@ -1002,5 +1002,91 @@
       "transitionIn": null
     },
     "mixedVolume": 1
+  },
+  {
+    "about": "A fade-out under a crossfade: a quarter is left by the fade, half by the crossfade",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 0,
+      "length": 90,
+      "trimStart": 0,
+      "speedPercent": 100,
+      "volumePercent": 80,
+      "fadeIn": 0,
+      "fadeOut": 20,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "timelineFrame": 85,
+    "sourceFrame": 85,
+    "opacity": 0.25,
+    "volume": 0.2,
+    "neighbour": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a02",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 80,
+      "length": 60,
+      "trimStart": 0,
+      "speedPercent": 100,
+      "volumePercent": 100,
+      "fadeIn": 5,
+      "fadeOut": 0,
+      "fit": "cover",
+      "transitionIn": {
+        "matte": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d02",
+        "length": 10
+      }
+    },
+    "mixedVolume": 0.1
+  },
+  {
+    "about": "A fade-in on top of a crossfade: 0.4 of the fade, 0.2 of the crossfade",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a02",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 80,
+      "length": 60,
+      "trimStart": 0,
+      "speedPercent": 100,
+      "volumePercent": 100,
+      "fadeIn": 5,
+      "fadeOut": 0,
+      "fit": "cover",
+      "transitionIn": {
+        "matte": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d02",
+        "length": 10
+      }
+    },
+    "timelineFrame": 82,
+    "sourceFrame": 2,
+    "opacity": 0.4,
+    "volume": 0.4,
+    "neighbour": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 0,
+      "length": 90,
+      "trimStart": 0,
+      "speedPercent": 100,
+      "volumePercent": 80,
+      "fadeIn": 0,
+      "fadeOut": 20,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "mixedVolume": 0.08
   }
 ]
