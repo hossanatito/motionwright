@@ -5,12 +5,31 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import type { EngineContext, GraphicTarget } from "@motionwright/engine-api";
 import { testContext } from "@motionwright/engine-api/conformance";
+import { beforeEach } from "vitest";
 import { hyperframes } from "../src/index.ts";
 
 export const FRAME_RATE = { num: 30, den: 1 };
 /** The graphic that most tests work on. The app never lists it. */
 export const TEST_TEMPLATE = { template: "engine-test", length: 90, frameRate: FRAME_RATE };
 export const neverCancelled = () => ({ signal: new AbortController().signal, progress() {} });
+
+/** What the plugin has logged during the test that runs. A test that fails prints it. */
+const loggedNow: string[] = [];
+beforeEach(({ task, onTestFailed }) => {
+  loggedNow.length = 0;
+  onTestFailed(() => {
+    if (loggedNow.length > 0) console.log(`Logged in "${task.name}":\n${loggedNow.join("\n")}`);
+  });
+});
+
+/** The same context, with whatever it logs also kept for a test that fails. */
+export function withLog(ctx: EngineContext): EngineContext {
+  const keep = (write: (text: string) => void) => (text: string) => {
+    loggedNow.push(`${new Date().toISOString().slice(11, 23)}  ${text}`);
+    write(text);
+  };
+  return { ...ctx, log: keep(ctx.log), logGraphic: keep(ctx.logGraphic) };
+}
 
 /** A temporary folder with a graphic made from the test template, and all a test needs to draw it. */
 export async function newProject() {
@@ -19,12 +38,12 @@ export async function newProject() {
   await mkdir(workDir);
   const logged: string[] = [];
   const graphicLogged: string[] = [];
-  const ctx: EngineContext = {
+  const ctx = withLog({
     ...testContext(),
     workDir,
     log: (text) => void logged.push(text),
     logGraphic: (text) => void graphicLogged.push(text),
-  };
+  });
   const folder = join(root, "graphics", "title");
   await hyperframes.create(ctx, { folder, ...TEST_TEMPLATE });
   const target: GraphicTarget = {
