@@ -12,6 +12,8 @@
     "allow-choose-project",
     "allow-close-project",
     "allow-recent-projects",
+    "allow-quit-without-saving",
+    "allow-quit-blocked-shown",
     "allow-apply-edit",
     "allow-undo",
     "allow-redo",
