@@ -220,7 +220,9 @@ impl PreviewServer {
 }
 
 /// What the window's browser is started with. wry's own arguments are among them, because it leaves
-/// them out as soon as it is given others.
+/// them out as soon as it is given others. `LocalNetworkAccessChecks` stands in wry's list of what
+/// is turned off: with that check, the window at `http://tauri.localhost` may show nothing from
+/// this computer's own address, and so no preview.
 fn browser_args(
     port: Option<u16>,
     dev_host: Option<(&str, u16)>,
@@ -688,11 +690,12 @@ mod tests {
         let lock = include_str!("../../../../Cargo.lock");
         assert!(lock.contains("name = \"wry\"\nversion = \"0.58.2\"\n"));
         let args = browser_args(None, None, false);
+        // The last feature is ours. Of two switches with one name only the last counts, so it has
+        // to stand in wry's own list.
         assert!(args.starts_with(
-            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
-             --autoplay-policy=no-user-gesture-required "
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,\
+             LocalNetworkAccessChecks --autoplay-policy=no-user-gesture-required "
         ));
-        // Of two switches with one name only the last counts.
         let mut names: Vec<_> = args.split(" --").map(|arg| arg.split('=').next()).collect();
         let count = names.len();
         names.sort();

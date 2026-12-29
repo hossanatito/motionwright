@@ -24,9 +24,9 @@ import {
   HOSTILE_PAGE,
   LAST_WAY_OUT,
   listen,
-  networkSwitches,
   openFrames,
   PICTURE,
+  switchesFor,
   WAYS_OUT,
   whatGotThrough,
 } from "./kit.ts";
@@ -78,7 +78,7 @@ function commandLines(): string[] {
 
 /** Stops the test unless the browser was started with every switch. */
 function checkSwitches(): void {
-  const expected = networkSwitches(Number(readFileSync(join(data, "preview-port"), "utf8")));
+  const expected = switchesFor(Number(readFileSync(join(data, "preview-port"), "utf8")));
   const lines = commandLines().map((line) => line.replaceAll('"', ""));
   if (lines.length === 0) throw new Error("The window's browser was not found.");
   const missing = expected.filter((text) => !lines.some((line) => line.includes(text)));

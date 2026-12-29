@@ -19,13 +19,13 @@ export const PICTURE = Buffer.from(
   "base64",
 );
 
-const SWITCHES: { network: string[] } = JSON.parse(
+const SWITCHES: { wry: string[]; network: string[] } = JSON.parse(
   textOf("../../../apps/desktop/src-tauri/browser-args.json"),
 );
 
-/** The switches that cut graphics off from the network, for a preview server at this port. */
-export const networkSwitches = (port: number) =>
-  SWITCHES.network.map((text) => text.replace("{previewPort}", String(port)));
+/** All that the window's browser is started with, for a preview server at this port. */
+export const switchesFor = (port: number) =>
+  [...SWITCHES.wry, ...SWITCHES.network].map((text) => text.replace("{previewPort}", String(port)));
 
 export const WAYS_OUT = [
   ...["fetch", "image", "beacon", "webSocket", "eventSource", "module", "styleSheet", "font"],

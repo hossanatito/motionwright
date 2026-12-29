@@ -4,16 +4,16 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { testContext } from "@motionwright/engine-api/test-tools";
-import puppeteer from "puppeteer-core";
+import puppeteer, { type Browser } from "puppeteer-core";
 import { afterEach, expect, test } from "vitest";
 import {
   attempts,
   HOSTILE_PAGE,
   LAST_WAY_OUT,
   listen,
-  networkSwitches,
   openFrames,
   PICTURE,
+  switchesFor,
   THINGS_TO_READ,
   WAYS_OUT,
   whatGotThrough,
@@ -29,7 +29,7 @@ afterEach(async () => {
   for (const end of ends.splice(0).reverse()) await end();
 });
 
-/** What a server gives, by path. */
+/** What a server gives, by path or address. */
 type Files = Record<string, { type: string; body: string | Buffer }>;
 
 async function serve(files: Files, headers: Record<string, string> = {}): Promise<string> {
@@ -52,33 +52,58 @@ const WINDOW = `<!doctype html><title>The window</title><script>
   window.commands = [];
   window.__TAURI_INTERNALS__ = { invoke: async (name) => commands.push(name) };
 </script>`;
+/** Where Tauri has the app's window and the user's files on Windows. */
+const APP = "http://tauri.localhost";
+const MEDIA = "http://mwmedia.localhost/logo.png";
 const FILES = { "/one/index.html": html(HOSTILE_PAGE), "/two/index.html": html(HOSTILE_PAGE) };
 
+/**
+ * Answers these addresses inside the browser, whichever frame asks, as Tauri does. So Chrome does
+ * not take the window for a page of this computer, which could load others from here freely.
+ */
+async function answerInside(browser: Browser, files: Files) {
+  const session = await browser.target().createCDPSession();
+  session.on("Fetch.requestPaused", ({ requestId, request }) => {
+    const file = files[request.url.replace(/#.*/, "")];
+    const responseHeaders = [
+      { name: "Content-Type", value: file?.type ?? "text/plain" },
+      // Whoever may ask at all may read it, so only the graphic's own policy is in the way.
+      { name: "Access-Control-Allow-Origin", value: "*" },
+    ];
+    const body = Buffer.from(file?.body ?? "").toString("base64");
+    const answer = { requestId, responseCode: file ? 200 : 404, responseHeaders, body };
+    // The frame that asked can be gone.
+    session.send("Fetch.fulfillRequest", answer).catch(() => {});
+  });
+  const patterns = [`${APP}/*`, "http://mwmedia.localhost/*"].map((urlPattern) => ({ urlPattern }));
+  await session.send("Fetch.enable", { patterns });
+}
+
 async function open(isProtected: boolean) {
-  const own = { "/": html(WINDOW), "/logo.png": { type: "image/png", body: PICTURE } };
-  // Without protection the graphics are pages of the window's own address.
-  const app = await serve(isProtected ? own : { ...own, ...FILES });
   const policy = {
     "content-security-policy": POLICY ?? "",
     "access-control-allow-origin": "*",
   };
-  const graphics = isProtected ? await serve(FILES, policy) : app;
-  const switches = networkSwitches(Number(new URL(graphics).port)).map((text) =>
-    // The app's window comes from no server, but this one does.
-    text.startsWith("--proxy-bypass-list=") ? `${text};${new URL(app).host}` : text,
-  );
+  // Without protection the graphics are pages of the window's own address.
+  const graphics = isProtected ? await serve(FILES, policy) : APP;
   const ports = await listen(isProtected ? [...WAYS_OUT, LAST_WAY_OUT] : WAYS_OUT);
   ends.push(() => {
     for (const port of ports) port.close();
   });
   const browser = await puppeteer.launch({
     executablePath: testContext().chromePath,
-    args: isProtected ? switches : ["--no-proxy-server"],
+    args: isProtected
+      ? switchesFor(Number(new URL(graphics).port))
+      : // Chrome itself keeps such a window from what is on this computer.
+        ["--no-proxy-server", "--disable-features=LocalNetworkAccessChecks"],
   });
   ends.push(() => browser.close());
+  const own = { [`${APP}/`]: html(WINDOW), [MEDIA]: { type: "image/png", body: PICTURE } };
+  const pages = Object.entries(FILES).map(([path, file]) => [APP + path, file]);
+  await answerInside(browser, { ...own, ...(isProtected ? {} : Object.fromEntries(pages)) });
   const page = await browser.newPage();
-  await page.goto(`${app}/`);
-  const all = attempts(ports, `${app}/logo.png`);
+  await page.goto(`${APP}/`);
+  const all = attempts(ports, MEDIA);
   const answers = await page.evaluate(openFrames, {
     addresses: [`${graphics}/one/index.html`, `${graphics}/two/index.html`],
     ...{ all, sandbox: isProtected ? "allow-scripts" : undefined, waitMs: 8000 },
@@ -88,7 +113,7 @@ async function open(isProtected: boolean) {
     through: whatGotThrough(ports, answers),
     tried: answers.map(({ attempt }) => attempt),
     commands: await page.evaluate("window.commands"),
-    isStillThere: page.url() === `${app}/`,
+    isStillThere: page.url() === `${APP}/`,
   };
 }
 
