@@ -129,6 +129,7 @@ The page follows; it never leads. It does not play by itself. The editor's clock
 - If several `show` messages arrive while a frame is being drawn, only the newest is drawn next. The others get no answer.
 - A frame past the end shows the last frame, and `shown` names the frame that was drawn. Asking a 90-frame graphic for frame 200 is answered with `shown` 89.
 - If drawing a frame fails, the page sends `problem` in place of `shown`, and later frames still work.
+- A page may send `problem` right after `ready`: a script failed as the page loaded, but frames can be drawn. A render of that graphic fails, so the editor goes on showing the problem until the next `ready`.
 - A frame looks the same whichever frame was shown before it.
 - Each side ignores messages it cannot read. The page listens only to its parent window, and the editor only to the window of its own preview frame. The editor must check the window and not the origin: every isolated page has the origin `"null"`.
 - The newest frame asked for wins, on both sides, also when it is asked for before the page is ready.

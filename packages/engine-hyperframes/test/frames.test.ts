@@ -362,6 +362,74 @@ describe("a graphic that fails while it is drawn", () => {
   });
 });
 
+// `describe` runs a graphic's scripts with the default values only, so it cannot know of these.
+describe("a script that fails only when the headline is empty", () => {
+  const FAILS = `if (!window.__hyperframes.getVariables().headline) nothing.here();`;
+  const WAYS: [string, string][] = [
+    ["while loading", FAILS],
+    ["in a promise", `Promise.resolve().then(() => { ${FAILS} });`],
+    [
+      "on the first drawing of frame 0",
+      `addEventListener("hf-seek", ({ detail }) => { if (detail.time === 0) { ${FAILS} } });`,
+    ],
+  ];
+  const MESSAGE = /^One of the graphic's scripts failed as it started\. .*nothing/;
+  const newOne = async (name: string, script: string) => {
+    const folder = await project.changedGraphic(`empty headline ${name}`, (source) => {
+      const changed = source.replace("const { side,", `${script}\n const { side,`);
+      expect(changed).not.toBe(source);
+      return changed;
+    });
+    return { ...project.target, folder, size: SIZE, values: { headline: "" } };
+  };
+
+  test.each(WAYS)("stops a render and a still, in plain words: %s", async (name, script) => {
+    const { ctx, root } = project;
+    const request = await newOne(name, script);
+    const output = join(root, `${name}.mov`);
+    const range = { from: 0, to: 3, format: "prores4444", output } as const;
+    await expect(
+      hyperframes.render(ctx, { ...request, ...range }, neverCancelled()),
+    ).rejects.toThrow(MESSAGE);
+    for (const frame of [0, 5]) {
+      const output = join(root, `${name}.png`);
+      await expect(
+        hyperframes.still(ctx, { ...request, frame, output }, neverCancelled()),
+        `frame ${frame}`,
+      ).rejects.toThrow(MESSAGE);
+    }
+    expect((await readdir(root)).filter((file) => file.startsWith(name))).toEqual([]);
+
+    const values = { headline: "Hello" };
+    const still = { ...request, values, frame: 5, output: join(root, `${name} works.png`) };
+    await hyperframes.still(ctx, still, neverCancelled());
+    const found = await hyperframes.describe(ctx, {
+      folder: request.folder,
+      frameRate: FRAME_RATE,
+    });
+    expect(found.problems).toEqual([]);
+  });
+
+  test.each(WAYS)("is reported by the preview, which carries on: %s", async (name, script) => {
+    const request = await newOne(`preview ${name}`, script);
+    const prepared = await hyperframes.preparePreview(project.ctx, request);
+    const preview = await openPreview(browser, prepared, SIZE);
+    try {
+      await preview.waitForReady();
+      await preview.waitForProblem();
+      await preview.show(5);
+      await preview.waitForShown(5);
+      expect(await preview.events()).toEqual([
+        { type: "ready", length: 90 },
+        { type: "problem", message: expect.stringMatching(MESSAGE) },
+        { type: "shown", frame: 5 },
+      ]);
+    } finally {
+      await preview.close();
+    }
+  });
+});
+
 test("an address that makes no sense is a gap in the picture, and is in the description", async () => {
   const folder = await newGraphic("nonsense", {
     body: `<svg id="a"><image href="http://[x" width="9" height="9"/><image href="none.png" width="9" height="9"/></svg>

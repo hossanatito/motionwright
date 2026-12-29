@@ -292,7 +292,10 @@
     problems,
     browser,
 
-    /** Waits until any frame can be drawn. Answers with what stopped that, or nothing. */
+    /**
+     * Waits until any frame can be drawn. Answers with what stopped that, or nothing. A script may
+     * have failed all the same: see `startFault`.
+     */
     async ready(limit) {
       const began = browser.now();
       const spent = () => browser.now() - began;
@@ -315,9 +318,15 @@
       } catch (error) {
         return asProblem(error);
       }
-      // What has failed so far is for `describe` to report. The graphic may still work.
-      newFault();
       return undefined;
+    },
+
+    /** The first script to have failed before `show` was first called, if one has. */
+    startFault() {
+      const fault = newFault();
+      if (!fault) return undefined;
+      const message = `One of the graphic's scripts failed as it started. ${fault.message}`;
+      return { ...fault, message };
     },
 
     /** In frames. HyperFrames gives seconds, and 0 if it cannot tell. */

@@ -13,6 +13,7 @@ export interface GraphicPage {
   motionwright: {
     problems: PageProblem[];
     ready(limit: number): Promise<PageProblem | undefined>;
+    startFault(): PageProblem | undefined;
     length(): number;
     show(frame: number): Promise<PageProblem | undefined>;
     newFault(): PageProblem | undefined;
@@ -157,6 +158,16 @@ export async function withGraphic<T>(
   // Puppeteer does not always notice that Chrome has ended: opening a page then takes it 30
   // seconds to give up.
   return Promise.race([work(), gone()]);
+}
+
+/** Fails if a script has gone wrong already, even if the graphic can be drawn without it. */
+export async function checkStart(page: Page): Promise<void> {
+  const fault = await inTime(
+    page.evaluate(() => (globalThis as unknown as GraphicPage).motionwright.startFault()),
+    FRAME_LIMIT,
+    () => "The graphic stopped answering. One of its scripts may never end.",
+  );
+  if (fault) throw new GraphicFault(fault);
 }
 
 /** Fails if a script went wrong too late for the last `drawFrame` to notice. */

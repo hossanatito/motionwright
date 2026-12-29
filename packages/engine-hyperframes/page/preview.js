@@ -2,7 +2,7 @@
 import { followHost, reportProblem } from "./follow-page.js";
 
 const READY_LIMIT = 15_000;
-const { ready, length, show } = window.motionwright;
+const { ready, startFault, length, show } = window.motionwright;
 
 const problem = await ready(READY_LIMIT);
 if (problem) {
@@ -15,4 +15,7 @@ if (problem) {
       if (problem) throw new Error(problem.message);
     },
   });
+  // What the graphic shows may still be of use, so the editor gets both.
+  const fault = startFault();
+  if (fault) reportProblem(fault.message);
 }
