@@ -15,6 +15,8 @@ const JUMP: f64 = 3.0;
 /// Pictures lie in the file in the order in which they are decoded, so a time can be a bit lower
 /// than the one before.
 const BACK: f64 = 1.0;
+/// Where the clock of an MPEG file starts again at 0, in seconds: it counts to 2^33, 90,000 a second.
+const WRAP: f64 = 8_589_934_592.0 / 90_000.0;
 /// Each one makes the filters longer.
 const MOST_JUMPS: usize = 100;
 
@@ -96,13 +98,28 @@ impl Clock {
 
     /// Where to jump with `-ss` before `-i`, in seconds, for what comes this many seconds after
     /// the start. FFmpeg adds the start of the file itself, but knows nothing of the jumps.
+    ///
+    /// The place can lie much earlier than asked for, where a later one would give no picture or a
+    /// wrong one. So read on until the time that is wanted, by what `picture` makes of the times.
     pub fn seek(&self, seconds: f64) -> f64 {
+        // A file that begins just before the clock starts again has times below 0. FFmpeg finds
+        // them in an MPEG-TS file, but not in an MPEG file.
+        if self.start < -JUMP {
+            return 0.0;
+        }
         let mut place = seconds;
         for jump in &self.jumps {
             // A jump lies half way in the time that is left out.
-            if place + self.start >= jump.after - jump.length / 2.0 {
-                place += jump.length;
+            let from = jump.after - jump.length / 2.0;
+            if place + self.start < from {
+                break;
             }
+            // A clock that goes back far looks as if it had started again, so FFmpeg adds to its
+            // times. After a jump to a place behind that it adds nothing, and all is too early.
+            if from < WRAP && from + jump.length >= WRAP {
+                return (from - self.start - BACK).max(0.0);
+            }
+            place += jump.length;
         }
         place
     }
@@ -168,6 +185,31 @@ mod tests {
         let sound = stream(1, 10.0, 75.0);
         let clock = Clock::of(10.0, &[picture, sound].concat()).unwrap();
         assert_eq!(clock, Clock::starting_at(10.0));
+    }
+
+    /// `reading_from_the_middle…` in `tests/timing.rs` shows what FFmpeg makes of the places.
+    #[test]
+    fn no_place_lies_behind_a_jump_past_the_end_of_the_clock() {
+        // 1000 seconds, and then 0, to which FFmpeg adds 26.5 hours. A third one follows.
+        let moments = [
+            stream(0, 1000.0, 30.0),
+            stream(0, WRAP, 30.0),
+            stream(0, WRAP + 500.0, 30.0),
+        ];
+        let clock = Clock::of(1000.0, &moments.concat()).unwrap();
+        assert_eq!(clock.jumps.len(), 2);
+        assert!((clock.seek(28.0) - 28.0).abs() < 0.001);
+        for seconds in [31.0, 45.0, 70.0] {
+            assert!((clock.seek(seconds) - 29.0).abs() < 0.001, "{seconds}");
+        }
+        // A recording that goes on past the end is found, also after a later jump.
+        let moments = [stream(0, WRAP - 100.0, 200.0), stream(0, WRAP + 500.0, 9.0)];
+        let clock = Clock::of(WRAP - 100.0, &moments.concat()).unwrap();
+        assert!((clock.seek(150.0) - 150.0).abs() < 0.001);
+        assert!((clock.seek(205.0) - 605.0).abs() < 0.001);
+        assert_eq!(Clock::starting_at(-50.0).seek(20.0), 0.0);
+        // As the sound of an ordinary film begins.
+        assert_eq!(Clock::starting_at(-0.02).seek(20.0), 20.0);
     }
 
     #[test]
