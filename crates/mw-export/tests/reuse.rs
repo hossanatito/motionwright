@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use common::*;
-use mw_export::Progress;
+use mw_export::{ExportError, Progress};
 use mw_project::*;
 use mw_runtime::Helper;
 use serde_json::{Value, json};
@@ -263,4 +263,36 @@ async fn a_damaged_graphic_is_rendered_again() {
         assert_eq!(Pictures::of(&studio.film.target()).number(6, 1), 6);
         assert_eq!(studio.renders(1).await.len(), 0);
     }
+}
+
+/// Looking into some kinds of files means to read them from start to end.
+#[tokio::test]
+async fn what_is_known_of_a_file_is_kept_for_the_next_export() {
+    let mut film = Film::new();
+    let source = film.numbered(
+        "a.mkv",
+        30,
+        FrameRate { num: 30, den: 1 },
+        "-c:v libx264 -pix_fmt yuv420p",
+    );
+    film.document.project.media[0].length = Some(30);
+    film.track(TrackKind::Footage, vec![clip(source, 0, 30)]);
+    let cache = film.folder().join(".motionwright/cache/media");
+    let notes = || {
+        let all = fs::read_dir(&cache).unwrap().map(|entry| entry.unwrap());
+        let of_probe = |path: &PathBuf| path.to_string_lossy().ends_with("probe2.json");
+        Vec::from_iter(all.map(|entry| entry.path()).filter(of_probe))
+    };
+    let helper = helper(&[]).await;
+    film.export_with(&helper).await.unwrap();
+    let [note] = &notes()[..] else {
+        panic!("{:?}", notes());
+    };
+    // The next export goes by the note, also if that is wrong.
+    let mut known: Value = serde_json::from_slice(&fs::read(note).unwrap()).unwrap();
+    assert_eq!(known["seconds"], 1.0);
+    known["seconds"] = 0.1.into();
+    fs::write(note, known.to_string()).unwrap();
+    let error = film.export_with(&helper).await.unwrap_err();
+    assert!(matches!(error, ExportError::FileCut { .. }), "{error:?}");
 }

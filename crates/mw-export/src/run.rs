@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::thread::available_parallelism;
 use std::time::{Duration, Instant};
 
-use mw_media::{MediaError, original, probe, sound_at_speed};
-use mw_project::{Frames, Graphic, GraphicId, MediaId, MediaItem};
+use mw_media::{MediaError, original, probe_of, sound_at_speed};
+use mw_project::{Frames, Graphic, GraphicId, MediaId, MediaItem, MediaKind};
 use mw_runtime::{Helper, HelperError, Tools, run_tool};
 use serde_json::{Value, json};
 use tokio::task::spawn_blocking;
@@ -469,11 +469,15 @@ impl<P: FnMut(Progress) + Send> Export<'_, P> {
                     name: name_of(item),
                 });
             }
-            let probe = probe(self.tools, &file, &self.cancel).await;
+            let project = &self.places.project;
+            let probe = probe_of(self.tools, project, item, &self.cancel).await;
             let probe = probe.map_err(|error| self.media_trouble(item, error))?;
             let rate = self.plan.frame_rate;
             let has = probe.frames(f64::from(rate.num) / f64::from(rate.den));
-            if whole::has_lost(item.length, has, whole::used(&self.plan, item.id), rate) {
+            let used = whole::used(&self.plan, item.id);
+            // How long a sound is, FFprobe may only guess. `sound` looks at what there is of it.
+            let is_sound = item.kind == MediaKind::Audio;
+            if !is_sound && whole::has_lost(item.length, has, used, rate) {
                 return Err(ExportError::FileCut {
                     name: name_of(item),
                 });
@@ -545,9 +549,12 @@ impl<P: FnMut(Progress) + Send> Export<'_, P> {
             let (source, rate) = (original(project, item), plan.frame_rate);
             let breaks_off = whole::sound_breaks_off(
                 self.tools,
-                &source,
-                &file,
-                starts[&piece.media],
+                whole::Heard {
+                    file: &source,
+                    at_speed: &file,
+                    file_start: starts[&piece.media],
+                    counted: item.length.filter(|_| item.kind == MediaKind::Audio),
+                },
                 &piece.clip,
                 rate,
                 &self.cancel,

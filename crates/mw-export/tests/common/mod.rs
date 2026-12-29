@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mw_export::{ExportError, Places, Progress, export, plan};
@@ -424,7 +425,48 @@ pub fn heard(file: &Path) -> Vec<i16> {
         .collect()
 }
 
+/// The project as an import sees it.
+#[derive(Clone)]
+struct Shelf {
+    folder: PathBuf,
+    document: Arc<Document>,
+    added: Arc<Mutex<Vec<MediaItem>>>,
+}
+
+impl mw_media::Library for Shelf {
+    fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    fn document(&self) -> Arc<Document> {
+        self.document.clone()
+    }
+
+    fn closed(&self) -> CancellationToken {
+        CancellationToken::new()
+    }
+
+    fn add(&self, _: &str, item: MediaItem) -> Result<(), String> {
+        self.added.lock().unwrap().push(item);
+        Ok(())
+    }
+}
+
 impl Film {
+    /// Brings a file into the project as the app does it, with the length that it finds.
+    pub async fn import(&mut self, file: &Path) -> ClipSource {
+        let shelf = Shelf {
+            folder: self.folder(),
+            document: Arc::new(self.document.clone()),
+            added: Arc::default(),
+        };
+        let done = mw_media::import(&shelf, &tools(), file, |_| {}).await;
+        let media_id = done.unwrap();
+        let item = shelf.added.lock().unwrap().remove(0);
+        self.document.project.media.push(item);
+        ClipSource::Media { media_id }
+    }
+
     /// The left side of an item's sound at a speed, as the preview plays it too.
     pub async fn sound_at(&mut self, source: ClipSource, speed_percent: u32) -> Vec<i16> {
         let folder = self.folder();

@@ -513,6 +513,55 @@ async fn a_file_that_goes_away_during_the_export_is_named() {
     assert_clean(&mut film, &[]);
 }
 
+/// Some sounds do not tell how long they are, and FFprobe guesses. The import has counted.
+#[tokio::test]
+async fn a_whole_sound_of_a_guessed_length_is_used_to_its_end() {
+    let helper = helper(&[]).await;
+    let folder = tempfile::tempdir().unwrap();
+    let plain = folder.path().join("plain.wav");
+    // A second of noise and three of silence, by turns, so that a guess is far too short.
+    let noise = (0..40 * 48_000_u32).map(|n| match n / 48_000 % 4 {
+        0 => (n.wrapping_mul(2_654_435_761) >> 17) as i16 / 2,
+        _ => 0,
+    });
+    write_wav(&plain, &noise.collect::<Vec<_>>());
+    for (name, output) in [
+        ("song.aac", "-c:a aac -b:a 128k"),
+        ("song.mp3", "-c:a libmp3lame -q:a 4 -write_xing 0"),
+    ] {
+        let file = folder.path().join(name);
+        ffmpeg(&[&plain], output, &file);
+        let mut film = Film::new();
+        let song = film.import(&file).await;
+        let all = film.document.project.media[0].length.unwrap();
+        assert!(all >= 1200, "{name}: {all}");
+        let told = asked(&file, "a", "format=duration")["duration"].clone();
+        let told: f64 = told.parse().unwrap();
+        assert!(told < 35.0, "the guess for {name} is good: {told}");
+        // The whole of it, its end alone, and its end at another speed.
+        for (trim_start, length, speed_percent) in
+            [(0, all, 100), (all - 5, 5, 100), (all - 300, 30, 1000)]
+        {
+            let part = Clip {
+                trim_start,
+                speed_percent,
+                ..clip(song, 0, length)
+            };
+            film.document.project.tracks.clear();
+            film.track(TrackKind::Sound, vec![part]);
+            film.export_with(&helper).await.unwrap();
+        }
+        // A part of it is still noticed.
+        let kept = film.folder().join(&film.document.project.media[0].file);
+        let bytes = fs::read(&kept).unwrap();
+        fs::write(&kept, &bytes[..bytes.len() * 2 / 5]).unwrap();
+        film.document.project.tracks.clear();
+        film.track(TrackKind::Sound, vec![clip(song, 0, all)]);
+        let error = film.export_with(&helper).await.unwrap_err();
+        assert!(matches!(error, ExportError::FileCut { .. }), "{error:?}");
+    }
+}
+
 /// The sound of a file takes room, which is looked for before it is made.
 #[tokio::test]
 async fn too_little_room_for_a_sound_is_told_with_numbers() {

@@ -52,35 +52,48 @@ pub fn has_lost(had: Option<Frames>, has: Option<Frames>, used: u64, rate: Frame
     used.min(had.into()) > has
 }
 
-/// Whether the sound at a clip's speed ends before the clip does, although the file tells that it
-/// has more. A sound that is just shorter than the picture is whole. `file_start` is when the file
-/// begins, in seconds by its own clock.
+/// A sound, and what is known of it.
+pub struct Heard<'a> {
+    pub file: &'a Path,
+    /// The same at the speed of the clip, as a WAV.
+    pub at_speed: &'a Path,
+    /// When the file begins, in seconds by its own clock.
+    pub file_start: f64,
+    /// How long the import has found it to be, by counting. Only for a file that is just a sound.
+    pub counted: Option<Frames>,
+}
+
+/// Whether the sound at a clip's speed ends before the clip does, although there was more when it
+/// was brought into the project, or the file tells that it has more. A sound that is just shorter
+/// than the picture is whole.
 pub async fn sound_breaks_off(
     tools: &Tools,
-    file: &Path,
-    at_speed: &Path,
-    file_start: f64,
+    heard: Heard<'_>,
     clip: &Clip,
     rate: FrameRate,
     cancel: &CancellationToken,
 ) -> Result<bool, MediaError> {
-    let at_speed = at_speed.to_owned();
+    let at_speed = heard.at_speed.to_owned();
     let samples = spawn_blocking(move || samples_in(&at_speed)).await;
     let samples = samples.ok().and_then(Result::ok);
     let samples = samples.ok_or(MediaError::Unknown)?;
     let speed = f64::from(clip.speed_percent) / 100.0;
     let has = samples as f64 / f64::from(SAMPLE_RATE) * speed;
     let frames = f64::from(clip.trim_start) + f64::from(clip.length) * speed;
-    let used = frames * f64::from(rate.den) / f64::from(rate.num);
+    let seconds = |frames: f64| frames * f64::from(rate.den) / f64::from(rate.num);
+    let used = seconds(frames);
     if used <= has + SLACK {
         return Ok(false);
     }
-    let told = told_length(tools, file, file_start, cancel).await?;
+    let told = match heard.counted {
+        Some(counted) => Some(seconds(counted.into())),
+        None => told_length(tools, heard.file, heard.file_start, cancel).await?,
+    };
     Ok(told.is_some_and(|told| used.min(told) > has + SLACK))
 }
 
-/// When the sound of a file ends, in seconds from the start of the file, if the file really tells that. For many kinds
-/// FFprobe only guesses.
+/// When the sound of a file ends, in seconds from the start of the file, if the file
+/// really tells that. For many kinds FFprobe only guesses.
 async fn told_length(
     tools: &Tools,
     file: &Path,
