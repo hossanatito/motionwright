@@ -30,6 +30,7 @@ import {
   type Reports,
   type RunResult,
   type Setting,
+  type ThreadWaited,
   emptyRun,
   makeReport,
   picturesTaken,
@@ -95,6 +96,7 @@ export function runTest(host: Host, stage: HTMLElement, progress: Progress): Pro
   return new Promise((resolve) => {
     const giveUp = setTimeout(() => {
       if (!state.judged) state.trouble.brokeOff ??= "It took far too long.";
+      else if (state.jumpTest) state.jumpTest.problem ??= "It took far too long.";
       resolve(report());
     }, WHOLE_TEST_LIMIT_MS);
     void fillReport(host, stage, progress, state).then(() => {
@@ -161,7 +163,8 @@ async function fillReport(host: Host, stage: HTMLElement, progress: Progress, st
     state.swapped = await playRun(test, "swapped", (share, doing) => progress(0.47 + 0.47 * share, doing));
     state.judged = true;
     stopWatching();
-    state.jumpTest = await jumpAbout(test, (share) => progress(0.94 + 0.06 * share, "Extra check: jumping about in the footage"));
+    state.jumpTest = { jumps: [], footage: null, files: null, windowThread: null, problem: null };
+    await jumpAbout(state.jumpTest, test, (share) => progress(0.94 + 0.06 * share, "Extra check: jumping about in the footage"));
   } catch (error) {
     if (!state.judged) trouble.brokeOff = words(error);
   }
@@ -179,6 +182,16 @@ async function load(host: Host, name: string): Promise<ArrayBuffer> {
 
 /** How the files were answered since this was last asked, or null when that cannot be known. That is no reason to stop a test. */
 const fileAnswers = (host: Host) => host.fileAnswers().catch((): FileAnswer[] | null => null);
+
+/** Starts to watch the thread of the program's window as playing begins. Returns how to stop and get the longest wait, or null when that cannot be known. */
+async function watchWindowThread(host: Host): Promise<() => Promise<ThreadWaited | null>> {
+  const watching = await host.watchWindowThread().then(() => true, () => false);
+  const startedAt = Date.now();
+  return async () => {
+    const wait = watching ? await host.windowThreadWait().catch(() => null) : null;
+    return wait && { longestMs: wait.longestMs, ms: wait.at - startedAt, count: wait.count };
+  };
+}
 
 /** On a computer without a sound output, such as those that build the app, this is all of the click check that can run. */
 async function clickCheckProblem(clip: ArrayBuffer): Promise<string | null> {
@@ -341,10 +354,10 @@ async function playRun(test: Test, kind: RunKind, progress: Progress): Promise<R
 }
 
 /** The extra part after the test. Whatever goes wrong in it is only noted, and apart from the test's own trouble. */
-async function jumpAbout(test: Test, progress: (share: number) => void): Promise<JumpTest> {
+async function jumpAbout(result: JumpTest, test: Test, progress: (share: number) => void): Promise<void> {
   const { host, stage, manifest } = test;
-  const result: JumpTest = { jumps: [], footage: null, files: null, problem: null };
   const trouble: Trouble = { ...NO_TROUBLE };
+  let threadWait: Awaited<ReturnType<typeof watchWindowThread>> | null = null;
   const stopWatching = watchWindow(trouble);
   try {
     progress(0);
@@ -352,6 +365,7 @@ async function jumpAbout(test: Test, progress: (share: number) => void): Promise
     stage.replaceChildren(...layers.map((layer) => layer.element));
     await Promise.all(layers.map((layer) => layer.prepare()));
     await fileAnswers(host); // Those until now belong to the loading.
+    threadWait = await watchWindowThread(host);
     await tryJumps(result, layers.find(isVideo)!, layers, manifest.frames, progress);
   } catch (error) {
     result.problem = words(error);
@@ -359,9 +373,9 @@ async function jumpAbout(test: Test, progress: (share: number) => void): Promise
   stopWatching();
   stage.replaceChildren();
   result.files = await fileAnswers(host);
+  result.windowThread = (await threadWait?.()) ?? null;
   // Without this the jumps would look slow when nobody was drawing the window.
   if (trouble.hidden || trouble.minimised || trouble.stoppedDrawing) result.problem = "The window was covered or made small, so these times say nothing.";
-  return result;
 }
 
 const isVideo = (layer: Layer): layer is VideoLayer => layer instanceof VideoLayer;
@@ -386,6 +400,7 @@ async function play(test: Test, layers: Layer[], frames: number, progress: (shar
   await Promise.all(layers.map((layer) => layer.show(0)));
   const videos = layers.filter(isVideo);
   await fileAnswers(test.host); // Those until now belong to the loading.
+  const threadWait = await watchWindowThread(test.host);
   for (const video of videos) video.beginLog();
   Steering.together(videos.map(({ steering }) => steering));
   await Promise.all(videos.map((video) => video.element.play()));
@@ -426,7 +441,7 @@ async function play(test: Test, layers: Layer[], frames: number, progress: (shar
       const [footage, hyperframes, remotion] = reportsOf(layers);
       const sample = { at, clock: frame, shown: { footage, hyperframes, remotion } };
       now.reports.push([footage, hyperframes, remotion]);
-      if (measurement === null && leadIn.isOver(sample, videos.every(({ steering }) => steering.settled))) {
+      if (measurement === null && leadIn.isOver(sample, videos.filter(({ steering }) => !steering.settled).map(({ name }) => name))) {
         measurement = new Measurement(frame, frames);
         for (const { steering } of videos) steering.startCounting();
       }
@@ -446,7 +461,7 @@ async function play(test: Test, layers: Layer[], frames: number, progress: (shar
   const soundDriftMs = sound ? Math.round(clock.driftMs * 10) / 10 : null;
   const problems = layers
     .filter(({ name }) => leadIn.late.includes(name))
-    .map(({ title }) => `${title} was not moving with the clock two seconds after it started.`);
+    .map(({ title }) => `${title} was not moving with the clock four seconds after it started.`);
   let soundClicks: SoundClicks | null = null;
   if (sound) {
     const { problems: wrong, ...clicks } = checkClicks(sound.clicks.map((at) => clock.clipSecondAt(at)), from, frames / FRAME_RATE);
@@ -455,9 +470,12 @@ async function play(test: Test, layers: Layer[], frames: number, progress: (shar
   }
   const logs = Object.fromEntries(videos.map((video) => [video.name, video.endLog()]));
   const files = await fileAnswers(test.host);
+  const windowThread = await threadWait();
   const steering = Object.fromEntries(videos.map((video) => [video.name, video.steering.result()]));
   const measured = (measurement ?? new Measurement(firstFrame, frames)).result();
-  return { measured: { ...measured, soundDriftMs, soundClicks, steering, stillCorrecting: leadIn.stillCorrecting, videos: logs, files }, problems, lostSound: clock.lostSound };
+  const { stillCorrecting, waitedFor } = leadIn;
+  const start = { stillCorrecting, leadInMs: Math.round(leadIn.ms), waitedFor };
+  return { measured: { ...measured, soundDriftMs, soundClicks, steering, ...start, videos: logs, files, windowThread }, problems, lostSound: clock.lostSound };
 }
 
 /** Plays again with a picture about twice a second. Kept apart from the measured run, which pictures could slow. */

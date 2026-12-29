@@ -69,6 +69,15 @@ export interface PlayingCheck {
 /** The frames that the layers reported at one moment, in the order of `LAYERS`. Short, because there are many. */
 export type Reports = [footage: number, hyperframes: number, remotion: number];
 
+/** The longest that the thread of the program's window made a small task wait. */
+export interface ThreadWaited {
+  longestMs: number;
+  /** When that wait began, in ms since playing began, as in the logs of the videos. */
+  ms: number;
+  /** How many tasks it was given, ten a second at most. */
+  count: number;
+}
+
 export interface RunResult extends Measured {
   /** Null when the run had no sound to follow. */
   soundDriftMs: number | null;
@@ -78,9 +87,13 @@ export interface RunResult extends Measured {
   steering: Partial<PerLayer<SteeringNumbers>>;
   /** Measuring had to begin while a video was still being corrected. */
   stillCorrecting: boolean;
+  /** How long after the clock's start measuring began, and which layers it waited for last. */
+  leadInMs: number;
+  waitedFor: LayerName[];
   /** What each video went through in the measured minute, and how its files were answered meanwhile. */
   videos: Partial<PerLayer<VideoAccount>>;
   files: FileAnswer[] | null;
+  windowThread: ThreadWaited | null;
   pictureChecks: PictureCheck[];
   playingChecks: PlayingCheck[];
   /** What broke, in words. Any entry fails the run. */
@@ -123,8 +136,11 @@ export const emptyRun = (problems: string[] = []): RunResult => ({
   soundClicks: null,
   steering: {},
   stillCorrecting: false,
+  leadInMs: 0,
+  waitedFor: [],
   videos: {},
   files: null,
+  windowThread: null,
   pictureChecks: [],
   playingChecks: [],
   problems,
@@ -246,7 +262,8 @@ export function makeReport(machine: Machine, setting: Setting, trouble: Trouble,
     valid: reasons.length === 0,
     invalidReasons: reasons,
     runs: { live: cleaned(live), swapped: cleaned(swapped) },
-    jumpTest: jumpTest && { ...jumpTest, problem: jumpTest.problem && withoutPaths(jumpTest.problem) },
+    // A copy: when the test took too long, the jumps can still be going on.
+    jumpTest: jumpTest && { ...jumpTest, jumps: [...jumpTest.jumps], problem: jumpTest.problem && withoutPaths(jumpTest.problem) },
     verdict: judge(reasons, live, swapped),
   };
 }
@@ -267,13 +284,21 @@ function describeStretches({ count, longestMs, afterLateRefresh, allTogether, fi
   );
 }
 
+const SLOW_START_MS = 1000;
+const seconds = (ms: number) => Math.round(ms / 100) / 10;
+
 function describeMeasured(run: RunResult): string[] {
   const gaps = LAYERS.map((layer) => `${LAYER_WORDS[layer]} ${frames(run.worstGapFrames[layer])}`).join(", ");
   const lines = [
     `furthest from the clock at any moment: ${gaps}. Furthest between two layers: ${frames(run.worstBetweenLayers)}.`,
     `${run.framesShown} of ${run.framesExpected} frames were shown, and the window was drawn ${run.drawnHz} times a second. Measuring began at frame ${run.measuredFrom}.`,
   ];
-  if (run.stillCorrecting) lines.push("a video was still being brought to its place when measuring began, two seconds after the start.");
+  if (run.stillCorrecting) lines.push(`a video was still being brought to its place when measuring began, ${seconds(run.leadInMs)} seconds after the start.`);
+  // The wait hides a slow start from the measurement, so it has to be said.
+  else if (run.leadInMs > SLOW_START_MS && run.waitedFor.length > 0) {
+    const names = list(run.waitedFor.map((layer) => (layer === "footage" ? "the footage" : LAYER_WORDS[layer])));
+    lines.push(`${names} needed ${seconds(run.leadInMs)} seconds to get in step at the start.`);
+  }
   if (run.samplesOverOneFrame > 0) {
     lines.push(`more than one frame off in ${run.samplesOverOneFrame} of ${run.samples} screen refreshes, ${describeStretches(run.offStretches)}`);
   }

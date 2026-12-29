@@ -4,6 +4,7 @@
 import { FRAME_RATE, frameAt } from "./clock.ts";
 import type { FileAnswer } from "./host.ts";
 import type { Layer, VideoLayer } from "./layers.ts";
+import type { ThreadWaited } from "./report.ts";
 import { type VideoAccount, flowingFrom } from "./video-log.ts";
 
 /** How far to jump each time, in seconds. Short ones as the test makes them, and far ones to places that may not be loaded. */
@@ -32,6 +33,7 @@ export interface JumpTest {
   /** What the footage went through meanwhile. */
   footage: VideoAccount | null;
   files: FileAnswer[] | null;
+  windowThread: ThreadWaited | null;
   /** Why it could not be done, or not to the end. */
   problem: string | null;
 }
@@ -45,11 +47,11 @@ const refresh = () =>
     });
   });
 
-/** Fills in `result`, so that jumps made before something goes wrong are kept. `layers` are prepared and on the stage, and `frames` is the length of the clip. */
+const tooLong = (ms: number, words: string) => new Promise<never>((_, reject) => setTimeout(() => reject(new Error(words)), ms));
+
+/** Fills in `result`, so that jumps made before something goes wrong are kept. `layers` are prepared, so at frame 0, and on the stage, and `frames` is the length of the clip. */
 export async function tryJumps(result: JumpTest, footage: VideoLayer, layers: Layer[], frames: number, progress: (share: number) => void): Promise<void> {
   const video = footage.element;
-  await Promise.all(layers.map((layer) => layer.show(0)));
-
   const pages = layers.filter((layer) => layer !== footage);
   let shown: { at: number; place: number }[] = [];
   const onFrame = (_now: number, { expectedDisplayTime, mediaTime }: VideoFrameCallbackMetadata) => {
@@ -64,13 +66,14 @@ export async function tryJumps(result: JumpTest, footage: VideoLayer, layers: La
     const giveUpAt = performance.now() + limitMs;
     while (!done() && performance.now() < giveUpAt) {
       await refresh();
+      footage.noteIfStill();
       const due = frameAt((performance.now() - startedAt) / 1000, FRAME_RATE, frames);
       for (const page of pages) page.follow(due / FRAME_RATE, due);
     }
   };
 
   try {
-    await video.play();
+    await Promise.race([video.play(), tooLong(JUMP_LIMIT_MS, "The footage did not start to play within 10 seconds.")]);
     await until(() => footage.shown >= FIRST_JUMP_AT_FRAME, JUMP_LIMIT_MS);
     for (const [index, by] of JUMPS.entries()) {
       if (performance.now() - startedAt > LAST_JUMP_MS) {

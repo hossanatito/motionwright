@@ -148,12 +148,18 @@ export class VideoLayer implements Layer {
       shown: this.shown,
       ready: readyState,
       buffered: part === undefined ? null : [buffered.start(part), buffered.end(part)],
+      ...this.#counts(),
     });
+  }
+
+  /** Call it on every refresh while the video should be playing. */
+  noteIfStill(): void {
+    if (this.#log.standsStill(performance.now(), this.shown)) this.note("stands still");
   }
 
   #counts() {
     const { totalVideoFrames, droppedVideoFrames } = this.element.getVideoPlaybackQuality();
-    return { shown: totalVideoFrames, dropped: droppedVideoFrames };
+    return { decoded: totalVideoFrames, dropped: droppedVideoFrames };
   }
 
   get shown(): number {
@@ -203,6 +209,7 @@ export class VideoLayer implements Layer {
     const video = this.element;
     const now = performance.now();
     this.#clock = { position, at: now };
+    this.noteIfStill();
     if (video.seeking || video.ended) return;
     const next = this.steering.decide({ now, position, currentTime: video.currentTime, rate: video.playbackRate });
     if (next === "seek") {

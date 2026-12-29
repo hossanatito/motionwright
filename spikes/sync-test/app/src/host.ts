@@ -15,6 +15,15 @@ export interface FileAnswer {
   slowestWindowMs: number;
 }
 
+/** How long the thread of the program's window made a small task wait, at worst. It was asked ten times a second. */
+export interface ThreadWait {
+  longestMs: number;
+  /** When that task was handed in, in ms since 1970, as `Date.now()` counts. */
+  at: number;
+  /** How many were handed in. */
+  count: number;
+}
+
 export interface Host {
   /** Run without a click, save the report and quit. */
   auto: boolean;
@@ -27,6 +36,10 @@ export interface Host {
   capture(): Promise<ArrayBuffer>;
   /** The answers since the last time this was asked. */
   fileAnswers(): Promise<FileAnswer[]>;
+  /** Starts to watch the window's thread anew. */
+  watchWindowThread(): Promise<void>;
+  /** Stops, and gives the longest wait. Null when it was not being watched. */
+  windowThreadWait(): Promise<ThreadWait | null>;
   /** Returns where the report was written. */
   saveReport(json: string): Promise<string>;
   finish(code: number): Promise<void>;
@@ -53,6 +66,8 @@ const app: Host = {
   machineInfo: () => invoke("machine_info"),
   capture: () => invoke("capture"),
   fileAnswers: () => invoke("file_answers"),
+  watchWindowThread: () => invoke("watch_window_thread"),
+  windowThreadWait: () => invoke("window_thread_wait"),
   saveReport: (json) => invoke("save_report", { json }),
   finish: (code) => invoke("finish", { code }),
 };

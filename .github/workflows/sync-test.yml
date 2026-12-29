@@ -183,6 +183,7 @@ jobs:
           $written = Get-Content $report -Raw | ConvertFrom-Json
           foreach ($part in $written.runs.live, $written.runs.swapped, $written.jumpTest) {
             if ($null -eq $part.files) { throw 'The report does not say how the files were answered.' }
+            if (-not $part.windowThread.count) { throw 'The report does not say whether the window''s thread was held up.' }
           }
 
       - name: Show the result

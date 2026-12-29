@@ -1,6 +1,6 @@
 // Runs the built page in Chrome, with this script in the place of the Tauri program.
 //
-//   node app/e2e/run.mjs --material <folder with 4-second material>
+//   node app/e2e/run.mjs --material <folder with 8-second material>
 //       checks the test itself: that it measures, and that it can fail
 //   node app/e2e/run.mjs --material app/public/material --once <report.json>
 //       runs it once and writes the report
@@ -127,6 +127,11 @@ async function runOnce({ material = MATERIAL, soundOutput = true, click = false,
           machineInfo: async () => ({ cpu: "test", memoryGb: 1, os: "test", webview: navigator.userAgent, soundOutput, soundMuted: true, onBattery: null }),
           capture: async () => Uint8Array.from(atob(await window.syncTestCapture()), (letter) => letter.charCodeAt(0)).buffer,
           fileAnswers: () => window.syncTestFileAnswers(),
+          watchWindowThread: async () => void (window.syncTestWatchedFrom = Date.now()),
+          windowThreadWait: async () => {
+            await window.syncTestFileAnswers();
+            return { longestMs: 1, at: window.syncTestWatchedFrom + 500, count: 1 };
+          },
           saveReport: (json) => window.syncTestSave(json),
           finish: (code) => window.syncTestFinish(code),
         };
@@ -212,7 +217,7 @@ function assertMeasured(run, frames, problem = undefined) {
   assert.equal(run.problems[0], problem);
   assert.ok(run.samples > frames / 2, `only ${run.samples} samples`);
   assert.equal(run.measuredFrom + run.framesExpected, frames);
-  assert.ok(run.framesExpected > frames - 90 && run.framesExpected <= frames, `framesExpected is ${run.framesExpected}`);
+  assert.ok(run.framesExpected > frames - 150 && run.framesExpected <= frames, `framesExpected is ${run.framesExpected}`);
   assert.ok(run.playingChecks.length >= 2, `only ${run.playingChecks.length} pictures while playing`);
   for (const { clock, reported } of run.playingChecks) {
     assert.ok(reported.length > 0, "a picture without the layers' reports");
@@ -243,7 +248,9 @@ const checks = {
     }
     assert.deepEqual(Object.values(report.runs).map(({ steering }) => Object.keys(steering)), [["footage"], LAYERS]);
     assert.deepEqual(Object.values(report.runs).map(({ videos }) => Object.keys(videos)), [["footage"], LAYERS]);
-    for (const { videos } of Object.values(report.runs)) {
+    for (const { videos, windowThread, leadInMs } of Object.values(report.runs)) {
+      assert.ok(Math.abs(windowThread.ms - 500) < 100, JSON.stringify(windowThread));
+      assert.ok(leadInMs < 1000, `measuring began after ${leadInMs} ms`);
       for (const { events, framesDecoded } of Object.values(videos)) {
         assert.ok(events.some(({ what }) => what === "playing"), JSON.stringify(events));
         assert.ok(framesDecoded >= manifest.frames * 0.9, `${framesDecoded} frames decoded`);
@@ -288,7 +295,7 @@ const checks = {
     console.log(JSON.stringify(summary(report), null, 2));
     assert.equal(report.verdict, "fail");
     for (const run of Object.values(report.runs)) {
-      assertMeasured(run, manifest.frames, "footage was not moving with the clock two seconds after it started.");
+      assertMeasured(run, manifest.frames, "footage was not moving with the clock four seconds after it started.");
       assert.equal(run.pass, false);
       assert.ok(run.worstGapFrames.footage >= 2);
       assert.ok(run.samplesOverOneFrame > run.samples / 2, "the delay was there on every refresh, but was not counted");
@@ -362,6 +369,8 @@ const checks = {
     assert.ok(worstGapFrames.footage >= 2 && worstGapFrames.footage <= 8, `${worstGapFrames.footage} frames off`);
     assert.ok(offStretches.longestMs < 1000, JSON.stringify(offStretches));
     assert.equal(report.valid, true);
+    const still = report.jumpTest.footage.events.filter(({ what }) => what === "stands still");
+    assert.ok(still.length > 0 && still.every(({ decoded, dropped }) => decoded > 0 && dropped >= 0), JSON.stringify(report.jumpTest.footage));
     assert.ok(report.jumpTest.jumps.length > 0 && report.jumpTest.jumps.every(({ seekedMs, flowingMs }) => seekedMs >= 1500 && flowingMs >= 1500), JSON.stringify(report.jumpTest));
   },
 
@@ -377,7 +386,7 @@ const checks = {
   },
 
   "a live page that does not get moving fails its run by name": async () => {
-    const { report } = await runOnce({ pages: await graphicWith("hyperframes", 2600) });
+    const { report } = await runOnce({ pages: await graphicWith("hyperframes", 4600) });
     console.log(JSON.stringify(summary(report), null, 2));
     const { live, swapped } = report.runs;
     assert.match(live.problems.join(), /HyperFrames was not moving with the clock/);
@@ -393,9 +402,10 @@ const checks = {
     // Everything from second 2 on comes 100 ms late.
     const at = 44 + 1.5 * second;
     const late = Buffer.concat([clip.subarray(0, at), Buffer.alloc(second / 10), clip.subarray(at, clip.length - second / 10)]);
+    const clicks = manifest.seconds - 1;
     for (const [sound, words] of [
-      [silent, /3 of its 3 clicks were missing, first at second 1/],
-      [late, /2 of its 3 clicks were missing, first at second 2[^]*2 clicks came at the wrong time, by up to 100 ms/],
+      [silent, new RegExp(`${clicks} of its ${clicks} clicks were missing, first at second 1`)],
+      [late, new RegExp(`${clicks - 1} of its ${clicks} clicks were missing, first at second 2[^]*${clicks - 1} clicks came at the wrong time, by up to 100 ms`)],
     ]) {
       const { report } = await runOnce({ files: { "sound.wav": sound } });
       console.log(JSON.stringify(summary(report), null, 2));
@@ -458,9 +468,48 @@ const checks = {
     for (const run of Object.values(report.runs)) {
       assert.ok(run.samples > 0);
       assert.equal(run.files, null);
+      assert.equal(run.windowThread, null);
     }
     assert.ok(report.jumpTest.jumps.length > 0, JSON.stringify(report.jumpTest));
     assert.match(report.jumpTest.problem, /window was covered/);
+  },
+
+  "footage that never starts in the extra check does not hold it up": async () => {
+    const { report } = await runOnce({
+      inPage: () => {
+        // Each run plays the footage once to prepare it, once for measuring and once for pictures. The extra check prepares it too.
+        const { play } = HTMLMediaElement.prototype;
+        let plays = 0;
+        HTMLMediaElement.prototype.play = function () {
+          return this.src.endsWith("footage.mp4") && ++plays > 7 ? new Promise(() => {}) : play.call(this);
+        };
+      },
+    });
+    console.log(JSON.stringify(summary(report), null, 2));
+    assert.equal(report.valid, true);
+    assert.match(report.jumpTest.problem, /did not start to play/);
+    assert.ok(report.jumpTest.footage);
+  },
+
+  "jumps already made are kept when the time for the whole test is up": async () => {
+    const { report } = await runOnce({
+      inPage: () => {
+        const later = window.setTimeout;
+        window.setTimeout = (act, ms, ...rest) => {
+          if (ms === 8 * 60_000) window.syncTestTimeIsUp = act;
+          return later(act, ms, ...rest);
+        };
+      },
+      during: async (page) => {
+        await page.getByText("Extra check").waitFor({ timeout: 120_000 });
+        await page.waitForFunction(() => document.querySelector("#progress").value > 0.96, null, { timeout: 60_000 });
+        await page.evaluate(() => window.syncTestTimeIsUp());
+      },
+    });
+    console.log(JSON.stringify(summary(report), null, 2));
+    assert.equal(report.valid, true);
+    assert.ok(report.jumpTest.jumps.length > 0 && report.jumpTest.jumps.length < 8, JSON.stringify(report.jumpTest));
+    assert.match(report.jumpTest.problem, /far too long/);
   },
 
   "a window that is no longer drawn ends the test and counts for nothing": async () => {

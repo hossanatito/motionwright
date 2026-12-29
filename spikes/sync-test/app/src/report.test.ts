@@ -28,8 +28,11 @@ const good = (): Omit<RunResult, "pass"> => ({
   soundClicks: { expected: 59, heard: 59, worstOffMs: 0.1 },
   steering,
   stillCorrecting: false,
+  leadInMs: 0,
+  waitedFor: [],
   videos: {},
   files: [],
+  windowThread: null,
   problems: [],
 });
 const run = (kind: "live" | "swapped", changes: Partial<RunResult> = {}): RunResult => {
@@ -296,10 +299,21 @@ describe("describeResult", () => {
     expect(words({}, run("live"), run("swapped"))).not.toMatch(/still being brought/);
   });
 
+  it("says when measuring began late, for what, and does not fail the run for it", () => {
+    const text = words({}, run("live", { leadInMs: 2340, waitedFor: ["footage"] }), run("swapped", { leadInMs: 1200, waitedFor: ["hyperframes", "remotion"] }));
+    expect(text).toMatch(/^Passed\n/);
+    expect(text).toMatch(/Live graphics: the footage needed 2\.3 seconds to get in step at the start\./i);
+    expect(text).toMatch(/Rendered graphics: HyperFrames and Remotion needed 1\.2 seconds to get in step at the start\./);
+    expect(words({}, run("live", { leadInMs: 1000, waitedFor: ["footage"] }), run("swapped"))).not.toMatch(/get in step/);
+    // Then it never got in step, and that is said already.
+    const tooLate = words({}, run("live", { leadInMs: 4000, waitedFor: ["footage"], stillCorrecting: true }), run("swapped"));
+    expect(tooLate).toMatch(/still being brought to its place when measuring began, 4 seconds after the start/);
+  });
+
   it("tells of the extra jumps, and never lets them change the verdict", () => {
     const jump = (ms: number | null) => ({ from: 1, to: 2, loaded: true, seekedMs: ms, firstFrameMs: ms, flowingMs: ms });
     const withJumps = (jumps: ReturnType<typeof jump>[], problem: string | null = null) =>
-      makeReport(machine, setting, fine, run("live"), run("swapped"), { jumps, footage: null, files: [], problem });
+      makeReport(machine, setting, fine, run("live"), run("swapped"), { jumps, footage: null, files: [], windowThread: null, problem });
     const text = (report: ReturnType<typeof withJumps>) => describeResult(report).measurements.join("\n");
     expect(text(withJumps([jump(40), jump(7300)]))).toMatch(/does not count towards the result: 2 jumps.*at worst it took 7300 ms until the first picture/);
     expect(text(withJumps([jump(40), jump(null)]))).toMatch(/more than 10 seconds until the first picture/);

@@ -9,6 +9,7 @@
 
 mod capture;
 mod files;
+mod pulse;
 mod state;
 
 use std::path::{Path, PathBuf};
@@ -16,6 +17,7 @@ use std::time::{Duration, Instant};
 use std::{env, fs, process, thread};
 
 use files::{Answered, Answers};
+use pulse::{Pulse, Wait};
 use serde::Serialize;
 use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
 use tauri::{
@@ -127,6 +129,18 @@ fn file_answers(answers: State<Answers>) -> Vec<Answered> {
     answers.take()
 }
 
+/// Watches from now on whether the window's thread is held up.
+#[tauri::command(async)]
+fn watch_window_thread(app: AppHandle) {
+    Pulse::start(&app);
+}
+
+/// Stops that, and gives the longest wait.
+#[tauri::command(async)]
+fn window_thread_wait(pulse: State<Pulse>) -> Option<Wait> {
+    pulse.stop()
+}
+
 #[tauri::command]
 fn finish(app: AppHandle, code: i32) {
     app.exit(code);
@@ -199,11 +213,14 @@ fn main() {
     builder
         .manage(AutoReport(auto))
         .manage(Answers::default())
+        .manage(Pulse::default())
         .invoke_handler(tauri::generate_handler![
             machine_info,
             capture,
             save_report,
             file_answers,
+            watch_window_thread,
+            window_thread_wait,
             finish
         ])
         .on_window_event(|window, event| {
