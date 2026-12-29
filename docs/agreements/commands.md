@@ -38,8 +38,9 @@ Every command is `async` and can fail with a sentence for the user.
 | `choose_media()`, `import_media(files)` | Nothing. `ImportChanged` tells the rest |
 | `media_view(media_id)` | `MediaView` |
 | `sound_url(media_id, speed_percent)` | The address of a WAV file |
-| `prepare_graphic(graphic_id)` | `{ key, live_url }` |
+| `prepare_graphic(graphic_id)` | `{ key, live_url, rendered_url }` |
 | `start_export(request)`, `cancel_export()` | Nothing. `ExportChanged` tells the rest |
+| `show_export()` | Nothing. It shows the last finished export in its folder |
 | `setup_status()` | `SetupState` |
 | `start_setup()` | Nothing. `SetupChanged` tells the rest |
 
@@ -47,20 +48,29 @@ Every command is `async` and can fail with a sentence for the user.
 | --- | --- |
 | `ProjectChanged` | The new `ProjectState` |
 | `SaveChanged` | Saved, saving, or failed with a reason |
-| `ImportChanged` | A file, and how its import is going: copying, preparing, done or failed |
+| `ImportChanged` | An `import_id`, its file, and how it is going: copying, preparing, done, failed or cancelled |
+| `MediaViewChanged` | An item whose `media_view` is worth asking for again |
 | `GraphicRendered`, `GraphicFailed` | A graphic, the `key` it was rendered for, and the video's address or the reason |
 | `ExportChanged` | Rendering, combining, done, failed or cancelled |
 | `SetupChanged` | Needed, downloading, checking, ready or failed |
+
+Most commands answer quickly, so the window may tell the user that something is wrong after 15 seconds without an answer. These may take longer, and get no such limit:
+
+- `choose_project`, `choose_media` and `start_export`, because they wait for the user to pick something.
+- `sound_url`, because the sound may have to be made first.
 
 What the types alone do not say:
 
 - **`ProjectState` is all the window needs to draw a project.** `ProjectChanged` brings it after every change and every opening, also when a command has just answered with the same state.
 - **The higher `revision` is the newer state.** It never goes down while the app runs, also not when another project is opened. The window ignores a state with a lower one than it shows.
-- **An imported file is an edit.** It is added with `addMedia`, as an undo step of its own, just before `ImportChanged` says it is done. Imports go on side by side or in turn; `file` tells them apart.
+- **An imported file is an edit.** It is added with `addMedia`, as an undo step of its own, just before `ImportChanged` says it is done. Imports go on side by side or in turn; `import_id` tells them apart. Closing the project, or opening another, cancels its imports. The last event of each is then that it was cancelled, also for one that had not begun.
+- **`media_view` answers at once** and starts to make whatever is missing, also when the cache was deleted. While `preparing` is true, an empty field may still be filled; when it is false, empty means that the item has none. `MediaViewChanged` says to ask again. It is sent too when nothing more will come, so `preparing` always ends. If it comes while the window still waits for an answer, the window asks once more.
 - **`copy_graphic` is not an undo step.** To change one of two clips that show the same graphic, the window asks for a copy, then sends `setClipGraphic` and the change in one request, so that one undo takes back both.
 - **A strip** is one image of many small pictures, in rows from left to right. Each is `width` by `height`, so the number in a row is the image's width divided by `width`. Picture `n` shows source frame `n × every_frames`. Rows keep a long video's strip within the size browsers can show.
 - **Waves** (`peaks_url`) are bytes, one for each hundredth of a second at 100% speed: how loud its loudest moment is, from 0 for silence to 255.
-- **A `key` names what a graphic looks like.** A `GraphicRendered` whose key is not the newest one is out of date and is ignored.
+- **A `key` names what a graphic looks like.** No two graphics have the same one, so a copy has its own. An event whose key is not the newest one is out of date and is ignored.
+- **`prepare_graphic` also has the graphic rendered.** If that key is rendered already, `rendered_url` is filled and no event follows. Otherwise `GraphicRendered` or `GraphicFailed` is sent once for the key, and never before `prepare_graphic` has answered. After a failure, asking again tries again.
+- **The graphic asked for last is rendered first.** The window asks for one as the playhead comes near it, so Rust is not told where the playhead is. When a graphic is asked for with a new key, the render of its old key is given up. A render that is given up, for that or because the project was closed, sends nothing.
 - **A `share`** goes from 0 to 1.
 
 ## The app as the screens see it
@@ -69,9 +79,11 @@ The screens call no generated binding directly. They are given an `App`, from `a
 
 - A command that fails rejects with an `Error` whose `message` is the sentence for the user.
 - An `on…` method answers once it is listening, with a function that stops it.
+- What Tauri itself says, for example about a number with a fraction where Rust takes whole ones, is no sentence for a user. It goes to the log, and the message is "That change could not be made."
+- `onFilesDropped(listener)` is the one event that is not Rust's: Tauri tells the full paths of files dropped on the window. Because Tauri takes such drops, the browser's own drag and drop does not work inside the window on Windows. Drag clips with pointer events.
 - The types come from `real-app.ts` too, under plain names: `Clip`, `Project`, `EditRequest`.
 
-`realApp` is the one over the real commands. `createFakeApp()` in `fake-app.ts` makes one of the same type that keeps everything in memory, over the launch video in `crates/mw-project/tests/fixtures`. With it the screens run in an ordinary browser and in tests. It follows a command added in Rust only when it is written there too; the compiler says so. It also has `send(event, payload)`, to act out what does not happen by itself, such as a save that fails. It never renders a graphic unless told to with `send`.
+`realApp` is the one over the real commands. `createFakeApp()` in `fake-app.ts` makes one of the same type that keeps everything in memory, over the launch video in `crates/mw-project/tests/fixtures`. With it the screens run in an ordinary browser and in tests. It follows a command added in Rust only when it is written there too; the compiler says so. It also has `send(event, payload)`, to act out what does not happen by itself, such as a save that fails or files dropped on the window. It refuses the same edits as Rust: both have to pass [the same cases](project-format.md#edits). It renders graphics by itself, each to the same small video; `renderPace` sets how long that takes.
 
 ## Making a graphic
 

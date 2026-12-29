@@ -26,6 +26,7 @@ fn main() {
         "prepare_graphic",
         "start_export",
         "cancel_export",
+        "show_export",
         "setup_status",
         "start_setup",
     ]);

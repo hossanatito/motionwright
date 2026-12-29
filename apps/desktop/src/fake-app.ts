@@ -5,7 +5,7 @@ import graphicTitle from "../../../crates/mw-project/tests/fixtures/launch-video
 import graphicWipe from "../../../crates/mw-project/tests/fixtures/launch-video/graphics/wipe-c3d4/graphic.json";
 import launchVideo from "../../../crates/mw-project/tests/fixtures/launch-video/motionwright.json";
 import { applyEdits, type Document, findProblems } from "./fake-edits.ts";
-import { drawGraphic, makeSound, viewOf } from "./fake-files.ts";
+import { drawGraphic, makeSound, renderedUrl, viewOf } from "./fake-files.ts";
 import type {
   App,
   AppStatus,
@@ -33,7 +33,7 @@ export type AppEvents = {
 };
 
 export type FakeApp = App & {
-  /** Sends an event as Rust would, such as a save that failed or a graphic that was rendered. */
+  /** Sends an event as Rust would, such as a save that failed, or files dropped on the window. */
   send<Name extends keyof AppEvents>(event: Name, payload: AppEvents[Name]): void;
 };
 
@@ -50,13 +50,16 @@ const SIZES = {
   square: { id: "1x1", width: 1080, height: 1080 },
 };
 
-/** Stands in for Rust. Nothing but `send` tells of a rendered graphic, so graphics stay live. */
+/** Stands in for Rust. */
 export function createFakeApp({
   pace = 150,
+  renderPace = 1500,
   firstLaunch = false,
 }: {
   /** The milliseconds between two steps of an import, a save, an export or the set-up. */
   pace?: number;
+  /** The milliseconds it takes to render a graphic. */
+  renderPace?: number;
   /** Whether Chrome and FFmpeg still have to be downloaded. */
   firstLaunch?: boolean;
 } = {}): FakeApp {
@@ -71,7 +74,8 @@ export function createFakeApp({
       listeners.set(event, all.add(listener));
       return () => void all.delete(listener);
     };
-  const step = () => new Promise((done) => setTimeout(done, pace));
+  const pause = (time: number) => new Promise((done) => setTimeout(done, time));
+  const step = () => pause(pace);
 
   /** The projects on the disk, by folder. The one opened last comes first. */
   let disk = new Map<string, Document & { openedAt: number }>([
@@ -129,6 +133,7 @@ export function createFakeApp({
     disk.delete(folder);
     disk = new Map([[folder, { project, graphics, openedAt: Date.now() }], ...disk]);
     open = { folder, now: { project, graphics }, done: [], undone: [] };
+    waiting.length = 0;
     return changed();
   };
   const findItem = (mediaId: string) => {
@@ -142,9 +147,45 @@ export function createFakeApp({
     return graphic;
   };
 
-  async function importFile(file: string): Promise<void> {
-    const project = open;
-    const tell = (state: ImportState) => send("importChanged", { file, ...state });
+  /** The views that are made already, or are being made, by the id of the item. */
+  const views = new Map<string, "making" | "made">();
+  const makeView = async (mediaId: string) => {
+    views.set(mediaId, "making");
+    await step();
+    views.set(mediaId, "made");
+    if (open?.now.project.media.some(({ id }) => id === mediaId)) {
+      send("mediaViewChanged", { mediaId });
+    }
+  };
+
+  /** The graphics to render, the next one last, and the keys of those that are done. */
+  const waiting: { graphicId: string; key: string }[] = [];
+  const rendered = new Set<string>();
+  let rendering = false;
+  const renderAll = async () => {
+    if (rendering) return;
+    rendering = true;
+    for (let next = waiting.at(-1); next; next = waiting.at(-1)) {
+      await pause(renderPace);
+      const at = waiting.indexOf(next);
+      // It has changed since, or the project was closed.
+      if (at < 0) continue;
+      waiting.splice(at, 1);
+      rendered.add(next.key);
+      send("graphicRendered", { ...next, url: renderedUrl });
+    }
+    rendering = false;
+  };
+
+  async function importFile(
+    file: string,
+    project: typeof open,
+    tell: (state: ImportState) => void,
+  ): Promise<void> {
+    if (open !== project) {
+      tell({ state: "cancelled" });
+      return;
+    }
     const item = describeFile(file);
     if (!item) {
       tell({ state: "failed", reason: "MotionWright cannot read this kind of file." });
@@ -156,19 +197,28 @@ export function createFakeApp({
         await step();
       }
     }
-    // The project may have been closed in the meantime.
-    if (!project || open !== project) return;
+    if (!project || open !== project) {
+      tell({ state: "cancelled" });
+      return;
+    }
     const { now } = project;
     const name = file.split(/[\\/]/).at(-1) ?? file;
     item.file = freeName(`media/${name}`, (path) =>
       now.project.media.some((other) => other.file.toLowerCase() === path.toLowerCase()),
     );
     const edits = [{ type: "addMedia" as const, item }];
+    views.set(item.id, "made");
     take(`Import ${name}`, applyEdits(now, { label: "", edits }));
     tell({ state: "done", mediaId: item.id });
   }
   const importFiles = async (files: string[]) => {
-    for (const file of files) await importFile(file);
+    const project = open;
+    for (const file of files) {
+      const importId = crypto.randomUUID();
+      await importFile(file, project, (state) =>
+        send("importChanged", { importId, file, ...state }),
+      );
+    }
   };
 
   const sounds = new Map<string, string>();
@@ -180,6 +230,7 @@ export function createFakeApp({
     send("setupChanged", state);
   };
   let exporting: { cancelled: boolean } | undefined;
+  let exported = false;
 
   return {
     send,
@@ -191,6 +242,8 @@ export function createFakeApp({
     onGraphicFailed: on("graphicFailed"),
     onExportChanged: on("exportChanged"),
     onSetupChanged: on("setupChanged"),
+    onMediaViewChanged: on("mediaViewChanged"),
+    onFilesDropped: on("filesDropped"),
 
     async appStatus() {
       return STATUS;
@@ -212,6 +265,7 @@ export function createFakeApp({
     },
     async closeProject() {
       open = undefined;
+      waiting.length = 0;
     },
     async recentProjects() {
       return [...disk].map(([folder, { project, openedAt }]) => ({
@@ -280,7 +334,11 @@ export function createFakeApp({
       void importFiles(files);
     },
     async mediaView(mediaId) {
-      return viewOf(findItem(mediaId), opened().now.project.frameRate);
+      const item = findItem(mediaId);
+      const view = viewOf(item, opened().now.project.frameRate);
+      if (item.kind === "image" || views.get(mediaId) === "made") return view;
+      if (!views.has(mediaId)) void makeView(mediaId);
+      return { ...view, preparing: true, strip: null, peaksUrl: null };
     },
     async soundUrl(mediaId, speedPercent) {
       const item = findItem(mediaId);
@@ -295,8 +353,14 @@ export function createFakeApp({
     async prepareGraphic(graphicId) {
       const graphic = findGraphic(graphicId);
       const { engine, length, settings, values } = graphic;
-      const key = JSON.stringify([engine, length, settings, values]);
-      return { key, liveUrl: drawGraphic(graphic) };
+      const key = JSON.stringify([graphicId, engine, length, settings, values]);
+      const preview = { key, liveUrl: drawGraphic(graphic) };
+      const before = waiting.findIndex((other) => other.graphicId === graphicId);
+      const [asked] = before < 0 ? [] : waiting.splice(before, 1);
+      if (rendered.has(key)) return { ...preview, renderedUrl };
+      waiting.push(asked?.key === key ? asked : { graphicId, key });
+      void renderAll();
+      return { ...preview, renderedUrl: null };
     },
 
     async startExport({ scale }) {
@@ -315,6 +379,7 @@ export function createFakeApp({
           }
         }
         exporting = undefined;
+        exported ||= !job.cancelled;
         tell(
           job.cancelled ? { state: "cancelled" } : { state: "done", file: `${folder}\\video.mp4` },
         );
@@ -322,6 +387,9 @@ export function createFakeApp({
     },
     async cancelExport() {
       if (exporting) exporting.cancelled = true;
+    },
+    async showExport() {
+      if (!exported) throw new Error("There is no finished export to show.");
     },
 
     async setupStatus() {

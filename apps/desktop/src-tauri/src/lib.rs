@@ -66,6 +66,7 @@ fn api() -> tauri_specta::Builder<Wry> {
             commands::preview::prepare_graphic,
             commands::export::start_export,
             commands::export::cancel_export,
+            commands::export::show_export,
             commands::setup::setup_status,
             commands::setup::start_setup,
         ])
@@ -74,6 +75,7 @@ fn api() -> tauri_specta::Builder<Wry> {
             commands::project::ProjectChanged,
             commands::project::SaveChanged,
             commands::media::ImportChanged,
+            commands::media::MediaViewChanged,
             commands::preview::GraphicRendered,
             commands::preview::GraphicFailed,
             commands::export::ExportChanged,

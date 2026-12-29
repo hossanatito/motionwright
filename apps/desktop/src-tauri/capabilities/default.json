@@ -25,6 +25,7 @@
     "allow-prepare-graphic",
     "allow-start-export",
     "allow-cancel-export",
+    "allow-show-export",
     "allow-setup-status",
     "allow-start-setup"
   ]

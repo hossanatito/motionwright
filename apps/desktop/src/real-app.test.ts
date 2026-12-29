@@ -1,5 +1,5 @@
 import { emit } from "@tauri-apps/api/event";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { afterEach, expect, expectTypeOf, test, vi } from "vitest";
 import { commands, events } from "./generated/bindings.ts";
 import { type App, type ProjectState, realApp, type Shape } from "./real-app.ts";
@@ -10,7 +10,7 @@ test("has a method for each command and each event, and nothing else", () => {
   const listeners = Object.keys(events).map(
     (name) => `on${name.charAt(0).toUpperCase()}${name.slice(1)}`,
   );
-  const names = [...Object.keys(commands), ...listeners];
+  const names = [...Object.keys(commands), ...listeners, "onFilesDropped"];
   expect(names).toContain("createProject");
   expect(names).toContain("onProjectChanged");
   expect(Object.keys(realApp).sort()).toEqual(names.sort());
@@ -74,5 +74,20 @@ test("tells a listener what an event says, until it stops listening", async () =
 
   stop();
   await emit("save-changed", { state: "saved" });
+  expect(listener).toHaveBeenCalledOnce();
+});
+
+test("tells which files are dropped on the window, and not which only pass over it", async () => {
+  mockWindows("main");
+  mockIPC(() => {}, { shouldMockEvents: true });
+  const listener = vi.fn();
+  const stop = await realApp.onFilesDropped(listener);
+  const drag = { paths: ["C:\\a film.mp4", "C:\\logo.png"], position: { x: 1, y: 2 } };
+  await emit("tauri://drag-enter", drag);
+  await emit("tauri://drag-drop", drag);
+  expect(listener.mock.calls).toEqual([[drag.paths]]);
+
+  stop();
+  await emit("tauri://drag-drop", drag);
   expect(listener).toHaveBeenCalledOnce();
 });

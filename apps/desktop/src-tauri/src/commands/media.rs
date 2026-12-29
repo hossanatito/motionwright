@@ -32,22 +32,28 @@ pub enum ImportState {
     Done { media_id: MediaId },
     /// `reason` is written for the user.
     Failed { reason: String },
+    /// The project was closed first. Nothing of the file is left in it.
+    Cancelled,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type, Event)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportChanged {
-    /// The full path of the file being imported. It tells the imports apart.
+    /// Tells the imports apart, also when one file is imported twice.
+    pub import_id: String,
+    /// The full path of the file being imported.
     pub file: String,
     #[serde(flatten)]
     pub state: ImportState,
 }
 
-/// Where the window finds what it shows and plays of a media item. What the item does not have,
-/// or what is not ready yet, is left empty.
+/// Where the window finds what it shows and plays of a media item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaView {
+    /// Something is still being made. A field that is empty may then be filled later, and
+    /// `MediaViewChanged` tells when to ask again. Otherwise the item has nothing for it.
+    pub preparing: bool,
     /// A video to play in the preview: the file itself, or its editing copy.
     pub video_url: Option<String>,
     /// The picture of an image.
@@ -57,6 +63,13 @@ pub struct MediaView {
     /// How loud a sound or a video is, for its clips on the timeline. The file holds one byte
     /// for each hundredth of a second: the loudest moment in it, from 0 to 255.
     pub peaks_url: Option<String>,
+}
+
+/// There is more to show of a media item than `media_view` said, or nothing more is coming.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type, Event)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaViewChanged {
+    pub media_id: MediaId,
 }
 
 /// One image that holds many small pictures of a video, from left to right and then from top to
@@ -90,6 +103,8 @@ pub async fn import_media(files: Vec<String>) -> Result<(), String> {
     not_built()
 }
 
+/// Answers at once with what there is, and starts to make what is missing, such as after the cache
+/// was deleted.
 #[tauri::command]
 pub async fn media_view(media_id: MediaId) -> Result<MediaView, String> {
     not_built()

@@ -43,6 +43,10 @@ export const commands = {
 	 * once; the rest is told by `ImportChanged`.
 	 */
 	importMedia: (files: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("import_media", { files }, options),
+	/**
+	 * Answers at once with what there is, and starts to make what is missing, such as after the cache
+	 * was deleted.
+	 */
 	mediaView: (mediaId: MediaId, options?: InvokeOptions) => __TAURI_INVOKE<MediaView_Serialize>("media_view", { mediaId }, options),
 	/**
 	 * The address of an item's whole sound at a speed, with its pitch kept: a WAV file, 48 kHz
@@ -50,10 +54,11 @@ export const commands = {
 	 */
 	soundUrl: (mediaId: MediaId, speedPercent: number, options?: InvokeOptions) => __TAURI_INVOKE<string>("sound_url", { mediaId, speedPercent }, options),
 	/**
-	 * Makes a graphic's live preview, and starts to render it. `GraphicRendered` or `GraphicFailed`
-	 * tells how that ends.
+	 * Makes a graphic's live preview, and has it rendered unless that is done already. The graphic
+	 * asked for last is rendered first. If the graphic had another key before, its render is given up
+	 * and nothing is sent for it.
 	 */
-	prepareGraphic: (graphicId: GraphicId, options?: InvokeOptions) => __TAURI_INVOKE<GraphicPreview>("prepare_graphic", { graphicId }, options),
+	prepareGraphic: (graphicId: GraphicId, options?: InvokeOptions) => __TAURI_INVOKE<GraphicPreview_Serialize>("prepare_graphic", { graphicId }, options),
 	/**
 	 * Asks the user where to save, then starts. It answers once that is settled; the rest is told
 	 * by `ExportChanged`. If the user picks no place, that is `Cancelled`.
@@ -61,6 +66,8 @@ export const commands = {
 	startExport: (request: ExportRequest, options?: InvokeOptions) => __TAURI_INVOKE<null>("start_export", { request }, options),
 	/** Asks the export to stop. `Cancelled` tells when it has. */
 	cancelExport: (options?: InvokeOptions) => __TAURI_INVOKE<null>("cancel_export", undefined, options),
+	/** Shows the last finished export in its folder. */
+	showExport: (options?: InvokeOptions) => __TAURI_INVOKE<null>("show_export", undefined, options),
 	setupStatus: (options?: InvokeOptions) => __TAURI_INVOKE<SetupState>("setup_status", undefined, options),
 	/**
 	 * Starts to fetch what is missing, unless that is under way already. It answers at once; the
@@ -76,6 +83,7 @@ export const events = {
 	graphicRendered: makeEvent<GraphicRendered, GraphicRendered>("graphic-rendered"),
 	helperStatusChanged: makeEvent<HelperStatusChanged, HelperStatusChanged>("helper-status-changed"),
 	importChanged: makeEvent<ImportChanged, ImportChanged>("import-changed"),
+	mediaViewChanged: makeEvent<MediaViewChanged, MediaViewChanged>("media-view-changed"),
 	projectChanged: makeEvent<ProjectChanged_Serialize, ProjectChanged_Deserialize>("project-changed"),
 	saveChanged: makeEvent<SaveChanged, SaveChanged>("save-changed"),
 	setupChanged: makeEvent<SetupChanged, SetupChanged>("setup-changed"),
@@ -268,10 +276,12 @@ export type GraphicFailed = {
 
 export type GraphicId = string;
 
-export type GraphicPreview = {
+export type GraphicPreview = GraphicPreview_Serialize | GraphicPreview_Deserialize;
+
+export type GraphicPreview_Deserialize = {
 	/**
 	 *  Names what the graphic looks like now. It changes with every change to the graphic, and
-	 *  is the same again when a change is undone.
+	 *  is the same again when a change is undone. No two graphics have the same key.
 	 */
 	key: string,
 	/**
@@ -279,9 +289,35 @@ export type GraphicPreview = {
 	 *  `docs/agreements/engine-interface.md`.
 	 */
 	liveUrl: string,
+	/**
+	 *  The video that `GraphicRendered` would bring, if this key has been rendered already. No
+	 *  event follows then.
+	 */
+	renderedUrl?: string | null,
 };
 
-/**  A graphic has been rendered. */
+export type GraphicPreview_Serialize = {
+	/**
+	 *  Names what the graphic looks like now. It changes with every change to the graphic, and
+	 *  is the same again when a change is undone. No two graphics have the same key.
+	 */
+	key: string,
+	/**
+	 *  The page to show in a sandboxed frame. It speaks the messages of
+	 *  `docs/agreements/engine-interface.md`.
+	 */
+	liveUrl: string,
+	/**
+	 *  The video that `GraphicRendered` would bring, if this key has been rendered already. No
+	 *  event follows then.
+	 */
+	renderedUrl: string | null,
+};
+
+/**
+ *  A graphic has been rendered. This or `GraphicFailed` is sent once for a key, after
+ *  `prepare_graphic` has answered with it.
+ */
 export type GraphicRendered = {
 	graphicId: GraphicId,
 	/**
@@ -342,7 +378,9 @@ export type HelperStatus = { state: "starting" } | { state: "ready"; helperVersi
 export type HelperStatusChanged = HelperStatus;
 
 export type ImportChanged = {
-	/**  The full path of the file being imported. It tells the imports apart. */
+	/**  Tells the imports apart, also when one file is imported twice. */
+	importId: string,
+	/**  The full path of the file being imported. */
 	file: string,
 } & ImportState;
 
@@ -355,7 +393,9 @@ export type ImportState =
 /**  The item is in the project, and `media_view` has what the window needs. */
 { state: "done"; mediaId: MediaId } | 
 /**  `reason` is written for the user. */
-{ state: "failed"; reason: string };
+{ state: "failed"; reason: string } | 
+/**  The project was closed first. Nothing of the file is left in it. */
+{ state: "cancelled" };
 
 export type MediaId = string;
 
@@ -388,17 +428,21 @@ export type MediaItem_Serialize = {
 
 export type MediaKind = "video" | "audio" | "image";
 
-/**
- *  Where the window finds what it shows and plays of a media item. What the item does not have,
- *  or what is not ready yet, is left empty.
- */
+/**  Where the window finds what it shows and plays of a media item. */
 export type MediaView = MediaView_Serialize | MediaView_Deserialize;
 
-/**
- *  Where the window finds what it shows and plays of a media item. What the item does not have,
- *  or what is not ready yet, is left empty.
- */
+/**  There is more to show of a media item than `media_view` said, or nothing more is coming. */
+export type MediaViewChanged = {
+	mediaId: MediaId,
+};
+
+/**  Where the window finds what it shows and plays of a media item. */
 export type MediaView_Deserialize = {
+	/**
+	 *  Something is still being made. A field that is empty may then be filled later, and
+	 *  `MediaViewChanged` tells when to ask again. Otherwise the item has nothing for it.
+	 */
+	preparing: boolean,
 	/**  A video to play in the preview: the file itself, or its editing copy. */
 	videoUrl?: string | null,
 	/**  The picture of an image. */
@@ -412,11 +456,13 @@ export type MediaView_Deserialize = {
 	peaksUrl?: string | null,
 };
 
-/**
- *  Where the window finds what it shows and plays of a media item. What the item does not have,
- *  or what is not ready yet, is left empty.
- */
+/**  Where the window finds what it shows and plays of a media item. */
 export type MediaView_Serialize = {
+	/**
+	 *  Something is still being made. A field that is empty may then be filled later, and
+	 *  `MediaViewChanged` tells when to ask again. Otherwise the item has nothing for it.
+	 */
+	preparing: boolean,
 	/**  A video to play in the preview: the file itself, or its editing copy. */
 	videoUrl: string | null,
 	/**  The picture of an image. */

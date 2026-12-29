@@ -2,6 +2,7 @@
 // `fake-app.ts` makes another one of the same type, so no screen knows which of the two it has.
 // Screens and packages take the types from here too, and not from the generated bindings.
 import type { InvokeOptions } from "@tauri-apps/api/core";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { commands, events } from "./generated/bindings.ts";
 
 // The bindings hold two forms of some types: `_Serialize`, as Rust writes them, with every field
@@ -21,7 +22,7 @@ export type {
   Graphic_Serialize as Graphic,
   GraphicFailed,
   GraphicId,
-  GraphicPreview,
+  GraphicPreview_Serialize as GraphicPreview,
   GraphicRendered,
   GraphicTemplate,
   HelperStatus,
@@ -31,6 +32,7 @@ export type {
   MediaItem_Serialize as MediaItem,
   MediaKind,
   MediaView_Serialize as MediaView,
+  MediaViewChanged,
   OutputSize,
   Problem,
   Project_Serialize as Project,
@@ -69,25 +71,39 @@ export type App = { [Name in keyof Commands]: Method<Commands[Name]> } & {
   [Name in keyof Events as `on${Capitalize<Name>}`]: (
     listener: (payload: Payload<Events[Name]>) => void,
   ) => Promise<() => void>;
+} & {
+  /** Tells the full paths of files that are dropped on the window, for `importMedia`. */
+  onFilesDropped(listener: (files: string[]) => void): Promise<() => void>;
 };
 
 /** What the user reads when a call failed in a way that only a mistake in the app explains. */
 export const NOT_MADE = "That change could not be made.";
 
 /** The app behind the window. */
-export const realApp = Object.fromEntries([
-  ...Object.entries(commands).map(([name, command]) => [name, method(name, command)]),
-  ...Object.entries(events).map(([name, event]) => [
-    `on${name.charAt(0).toUpperCase()}${name.slice(1)}`,
-    async (listener: (payload: unknown) => void) => {
-      try {
-        return await event.listen(({ payload }) => listener(payload));
-      } catch (error) {
-        throw hidden(error);
-      }
-    },
+export const realApp = {
+  ...Object.fromEntries([
+    ...Object.entries(commands).map(([name, command]) => [name, method(name, command)]),
+    ...Object.entries(events).map(([name, event]) => [
+      `on${name.charAt(0).toUpperCase()}${name.slice(1)}`,
+      (listener: (payload: unknown) => void) =>
+        listening(() => event.listen(({ payload }) => listener(payload))),
+    ]),
   ]),
-]) as App;
+  onFilesDropped: (listener) =>
+    listening(() =>
+      getCurrentWebview().onDragDropEvent(({ payload }) => {
+        if (payload.type === "drop") listener(payload.paths);
+      }),
+    ),
+} as App;
+
+async function listening(start: () => Promise<() => void>) {
+  try {
+    return await start();
+  } catch (error) {
+    throw hidden(error);
+  }
+}
 
 function method(name: string, command: Commands[keyof Commands]) {
   const rustName = name.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
