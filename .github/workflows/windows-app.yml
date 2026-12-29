@@ -109,6 +109,27 @@ jobs:
           node apps/desktop/scripts/smoke.mjs $env:INSTALLED_APP
           --devtools-port 9222 --screenshots windows-checks/installed
 
+      # As in ci.yml: Chocolatey puts a launcher on PATH, and stopping that would leave FFmpeg running.
+      - name: Install FFmpeg for the next check
+        id: ffmpeg
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 10
+        run: |
+          choco install ffmpeg -y --no-progress
+          foreach ($name in 'ffmpeg', 'ffprobe') {
+            $real = Get-ChildItem "$env:ChocolateyInstall\lib" -Recurse -Filter "$name.exe" | Select-Object -First 1
+            if (-not $real) { throw "$name.exe not found" }
+            "MW_$($name.ToUpper())_PATH=$($real.FullName)" >> $env:GITHUB_ENV
+          }
+
+      # It judges by pictures of the window, not by what the app says of itself.
+      - name: See a live graphic in the app's window
+        if: ${{ !cancelled() && steps.ffmpeg.outcome == 'success' }}
+        timeout-minutes: 10
+        run: |
+          $env:MW_CHROME_PATH = "$env:ProgramFiles\Google\Chrome\Application\chrome.exe"
+          node packages/preview-clock/safety/live.ts target/release/MotionWright.exe --devtools-port 9222 --screenshots windows-checks/live
+
       # The app looks at each new graphic with Chrome. The runner has one. This has to be the last
       # that starts the app, as it reads the browser's log.
       - name: Let a graphic that means harm loose in the app's window
