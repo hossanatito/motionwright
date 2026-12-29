@@ -230,3 +230,20 @@ test("a page full of tags and comments that never end is read quickly", async ()
   expect(performance.now() - began).toBeLessThan(5000);
   expect(existsSync(prepared.root)).toBe(true);
 });
+
+test("a style sheet that cannot be loaded is reported, and the graphic is described", async () => {
+  const sheets = ["https://fonts.example/css2?family=Inter", "none.css"];
+  const head = sheets.map((sheet) => `<link rel="stylesheet" href="${sheet}">`).join("");
+  const target = await newGraphic("style sheets", { head });
+  const { rendered, described } = await useAll(target);
+  expect(rendered.status).toBe("fulfilled");
+  const message = "This file could not be loaded.";
+  expect(described.length).toBe(30);
+  expect(described.problems).toEqual(
+    expect.arrayContaining([
+      { severity: "warning", message: `${message} (${sheets[0]})` },
+      { severity: "warning", message, file: "src/none.css" },
+    ]),
+  );
+  expect(described.problems).toHaveLength(2);
+});

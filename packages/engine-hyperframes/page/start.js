@@ -399,8 +399,10 @@
     try {
       return sheet.cssRules;
     } catch {
-      const text = await fetch(sheet.href).then((answer) => answer.text());
-      return (await new CSSStyleSheet().replace(text)).cssRules;
+      // One that could not be loaded is among `problems` already.
+      const answer = await fetch(sheet.href).catch(() => undefined);
+      if (!answer?.ok) return [];
+      return (await new CSSStyleSheet().replace(await answer.text())).cssRules;
     }
   };
 })();
