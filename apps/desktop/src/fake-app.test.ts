@@ -3,6 +3,7 @@
 import { beforeEach, expect, test, vi } from "vitest";
 import { createFakeApp, type FakeApp } from "./fake-app.ts";
 import { type App, type ProjectState, realApp } from "./real-app.ts";
+import { eventually } from "./test-patience.ts";
 
 const LAUNCH = "C:\\Users\\You\\Documents\\MotionWright\\My launch video";
 
@@ -71,7 +72,7 @@ test("a project that cannot be saved stays open, unless it is closed as it is", 
   // Edits go on, and so does the failure.
   const edits = [{ type: "renameProject" as const, name: "Spring" }];
   await app.applyEdit({ label: "Rename", edits });
-  await vi.waitFor(() =>
+  await eventually(() =>
     expect(saves().slice(1)).toEqual([{ state: "saving" }, { state: "failed", reason }]),
   );
 
@@ -174,7 +175,7 @@ test("edits, undoes and redoes, with a higher revision each time", async () => {
   const revisions = states.map((state) => state.revision);
   expect(revisions).toEqual(revisions.toSorted((a, b) => a - b));
   expect(new Set(revisions).size).toBe(4);
-  await vi.waitFor(() => expect(saves().at(-1)).toEqual({ state: "saved" }));
+  await eventually(() => expect(saves().at(-1)).toEqual({ state: "saved" }));
   expect(saves()[0]).toEqual({ state: "saving" });
 
   // With nothing left to redo, nothing changes.
@@ -268,7 +269,7 @@ test("imports files and tells how each one goes", async () => {
   const files = ["C:\\Videos\\talk.MP4", "/home/you/song.wav", "logo.png", "talk.mp4", "notes.txt"];
   await app.importMedia(files);
   const ends = () => imports().filter(({ state }) => state === "done" || state === "failed");
-  await vi.waitFor(() => expect(ends()).toHaveLength(5));
+  await eventually(() => expect(ends()).toHaveLength(5));
 
   expect(
     imports()
@@ -296,7 +297,7 @@ test("tells the imports of one file apart", async () => {
   await app.importMedia(["song.wav", "song.wav"]);
   await app.importMedia(["song.wav"]);
   const ends = () => imports().filter(({ state }) => state === "done");
-  await vi.waitFor(() => expect(ends()).toHaveLength(3));
+  await eventually(() => expect(ends()).toHaveLength(3));
   expect(new Set(ends().map(({ importId }) => importId)).size).toBe(3);
   expect(new Set(imports().map(({ importId }) => importId)).size).toBe(3);
 });
@@ -308,14 +309,14 @@ test("closing the project cancels its imports, and each one says so last", async
   expect(imports().map(({ state }) => state)).toEqual(["copying"]);
   await app.closeProject(false);
   const cancelled = () => imports().filter(({ state }) => state === "cancelled");
-  await vi.waitFor(() => expect(cancelled()).toHaveLength(2));
+  await eventually(() => expect(cancelled()).toHaveLength(2));
   expect(cancelled().map(({ file }) => file)).toEqual(["song.wav", "logo.png"]);
 
   // Opening another project closes the first one too.
   await app.createProject("Summer", "wide");
   await app.importMedia(["song.wav"]);
   const { project } = await app.openProject(LAUNCH);
-  await vi.waitFor(() => expect(cancelled()).toHaveLength(3));
+  await eventually(() => expect(cancelled()).toHaveLength(3));
   await new Promise((done) => setTimeout(done, 20));
   expect(imports().filter(({ state }) => state === "done")).toEqual([]);
   expect(imports().at(-1)?.state).toBe("cancelled");
@@ -337,13 +338,13 @@ test("a view that is still being made says so, and tells when to ask again", asy
   expect(early.videoUrl).toMatch(/clip\.mp4/);
   // There is nothing to make for a picture.
   expect((await app.mediaView(logo)).preparing).toBe(false);
-  await vi.waitFor(() => expect(changes()).toEqual([{ mediaId: video }]));
+  await eventually(() => expect(changes()).toEqual([{ mediaId: video }]));
   expect(await app.mediaView(video)).toMatchObject({ preparing: false, strip: {} });
 
   // An import has its view ready when it is done.
   const imports = await heard("onImportChanged");
   await app.importMedia(["talk.mp4"]);
-  await vi.waitFor(() => expect(imports().at(-1)?.state).toBe("done"));
+  await eventually(() => expect(imports().at(-1)?.state).toBe("done"));
   expect((await app.mediaView(imports().at(-1)?.mediaId ?? "")).preparing).toBe(false);
   expect(changes()).toHaveLength(1);
 });
@@ -353,7 +354,7 @@ test("gives each kind of file what it can show", async () => {
   const [video, music, logo] = project.media.map(({ id }) => id) as [string, string, string];
   const changes = await heard("onMediaViewChanged");
   await Promise.all([app.mediaView(video), app.mediaView(music)]);
-  await vi.waitFor(() => expect(changes()).toHaveLength(2));
+  await eventually(() => expect(changes()).toHaveLength(2));
   expect(await app.mediaView(video)).toEqual({
     preparing: false,
     videoUrl: expect.stringMatching(/clip\.mp4/),
@@ -420,7 +421,7 @@ test("renders a graphic once, after it has answered", async () => {
   const { key, renderedUrl } = await app.prepareGraphic(graphicId);
   expect([renderedUrl, renders()]).toEqual([null, []]);
   await app.prepareGraphic(graphicId);
-  await vi.waitFor(() => expect(renders()).toHaveLength(1));
+  await eventually(() => expect(renders()).toHaveLength(1));
   const url = expect.stringMatching(/\.webm/);
   expect(renders()).toEqual([{ graphicId, key, url }]);
 
@@ -472,7 +473,7 @@ test("exports, one at a time, and can be cancelled", async () => {
   await expect(app.showExport()).rejects.toThrow("no finished export");
   await app.startExport({ scale: 2 });
   await expect(app.startExport({ scale: 1 })).rejects.toThrow("already");
-  await vi.waitFor(() => expect(states().at(-1)?.state).toBe("done"));
+  await eventually(() => expect(states().at(-1)?.state).toBe("done"));
   expect(new Set(states().map(({ state }) => state))).toEqual(
     new Set(["rendering", "combining", "done"]),
   );
@@ -480,7 +481,7 @@ test("exports, one at a time, and can be cancelled", async () => {
 
   await app.startExport({ scale: 1 });
   await app.cancelExport();
-  await vi.waitFor(() => expect(states().at(-1)).toEqual({ state: "cancelled" }));
+  await eventually(() => expect(states().at(-1)).toEqual({ state: "cancelled" }));
   await expect(app.startExport({ scale: 3 })).rejects.toThrow("size");
 });
 
@@ -490,7 +491,7 @@ test("is set up, unless a first launch is asked for", async () => {
   const states = await heard("onSetupChanged");
   expect(await app.setupStatus()).toMatchObject({ state: "needed" });
   await app.startSetup();
-  await vi.waitFor(() => expect(states().at(-1)).toEqual({ state: "ready" }));
+  await eventually(() => expect(states().at(-1)).toEqual({ state: "ready" }));
   expect(new Set(states().map(({ state }) => state))).toEqual(
     new Set(["downloading", "checking", "ready"]),
   );

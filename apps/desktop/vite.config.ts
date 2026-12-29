@@ -13,5 +13,8 @@ export default defineConfig({
     environment: "jsdom",
     include: ["src/**/*.test.{ts,tsx}"],
     setupFiles: ["src/test-setup.ts"],
+    // No test takes a second on a computer with little to do. This is for one that is many times
+    // slower, as `src/test-patience.ts` is.
+    testTimeout: 60_000,
   },
 });
