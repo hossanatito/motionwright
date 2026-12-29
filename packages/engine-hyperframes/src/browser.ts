@@ -9,6 +9,7 @@ import { fileInside } from "./files.ts";
 import { type Job, throwIfCancelled } from "./job.ts";
 import { Loading } from "./loading.ts";
 import { ENTRY } from "./page.ts";
+import { Painter, PainterStopped } from "./painter.ts";
 import { Patience } from "./patience.ts";
 import {
   ADDRESS,
@@ -39,6 +40,7 @@ export interface OpenGraphic {
   root: string;
   faults: ScriptFaults;
   patience: Patience;
+  painter: Painter;
 }
 
 /** The same rules the app gives a preview: everything from the graphic's own folder, no more. */
@@ -95,12 +97,17 @@ const SAME_EACH_TIME = [
 /**
  * Opens a folder made by `buildPage` in a Chrome of its own, waits until the graphic can be drawn,
  * and ends that Chrome with the job. Rejects with a `GraphicFault` if the graphic never gets ready.
+ * `isDrawn` is for a graphic that `drawFrame` is to draw.
  */
 export async function withGraphic<T>(
   ctx: EngineContext,
   job: Job,
   root: string,
-  { size, scale = 1 }: Pick<GraphicTarget, "size" | "scale">,
+  {
+    size,
+    scale = 1,
+    isDrawn = false,
+  }: Pick<GraphicTarget, "size" | "scale"> & { isDrawn?: boolean },
   use: (graphic: OpenGraphic) => Promise<T>,
 ): Promise<T> {
   throwIfCancelled(job.signal);
@@ -154,9 +161,12 @@ export async function withGraphic<T>(
     });
     return { page, faults };
   };
+  let painter: Painter | undefined;
   const work = async () => {
     const opened = patience.wait(openEmptyPage(), { during: "opening an empty page" });
     const { page, faults } = await opened;
+    painter = new Painter(page);
+    if (isDrawn) await patience.wait(painter.watch(), { during: "drawing an empty page" });
     patience.watch(page, faults);
     // A fault that is known may well be why the page is stuck, and says more than that it is.
     const late = () =>
@@ -174,12 +184,18 @@ export async function withGraphic<T>(
       patience.wait(faults.all(), { during: "telling which script failed", late });
     const [fault] = problem?.kind === "script" ? await asking() : [];
     if (problem) throw await faultOfPage(fault?.problem ?? problem, root);
-    return use({ page, root, faults, patience });
+    return use({ page, root, faults, patience, painter });
   };
-  const log = (error: unknown) => {
+  const log = async (error: unknown) => {
+    // Whatever else went wrong, the end of what draws may be why.
+    const isKnown = error instanceof PainterStopped || job.signal.aborted;
+    const stopped = !isKnown && (await painter?.mayHaveStopped());
+    const why = stopped ? new PainterStopped("when something else failed") : error;
+    if (why instanceof PainterStopped)
+      ctx.log(`Chrome's drawing part had ended, noticed ${why.noticed}`);
     // The user is not told what the page or its scripts said.
     if (error instanceof GraphicFault) ctx.logGraphic(inFull(error.problem));
-    throw error;
+    throw why;
   };
   const gone = async () => {
     await ended;
@@ -231,7 +247,7 @@ const tooLong = (frame: number) =>
  * page. So the session of `ScriptFaults` stays attached until Chrome ends.
  */
 export async function drawFrame(
-  { page, root, faults, patience }: OpenGraphic,
+  { page, root, faults, patience, painter }: OpenGraphic,
   frame: number,
   { fast }: { fast: boolean },
 ): Promise<Uint8Array> {
@@ -247,7 +263,13 @@ export async function drawFrame(
   if (problem) throw await faultOfPage(problem, root, faults.during);
   await stopFor(await patience.wait(faults.thrown(), { during, late }), root);
   const picture = page.screenshot({ omitBackground: true, optimizeForSpeed: fast });
-  return patience.wait(picture, { during: "taking a picture of a frame", late, isChromes: true });
+  const waiting = { during: "taking a picture of a frame", late, isChromes: true };
+  const taken = await patience.wait(picture, waiting);
+  const looking = painter.hasStopped();
+  if (await patience.wait(looking, { during: "asking whether Chrome's drawing part has ended" })) {
+    throw new PainterStopped(`at frame ${frame}`);
+  }
+  return taken;
 }
 
 /** Answers a request with a file from `root`, and refuses all others. */
