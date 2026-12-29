@@ -91,8 +91,7 @@ export async function findFontLicences(folder) {
     const name = face.match(/font-family: "([^"]+)"/)[1];
     const entry = found.get(name);
     if (!entry) throw new Error(`fonts.css does not say which package ${name} is from`);
-    // The first is the family's own. Others may be borrowed from another family.
-    if (entry.text) continue;
+    // The last is the family's own. Those before it may be borrowed from another family.
     const [own] = face.match(/url\("([^"]+)"\)/)[1].split("/");
     entry.text = (await readFile(join(folder, own, "LICENSE.txt"), "utf8")).trim();
     entry.license = fontLicence(entry.text);

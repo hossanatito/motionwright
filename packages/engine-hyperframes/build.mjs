@@ -30,7 +30,6 @@ const { metafile } = await build({
   logLevel: "warning",
 });
 await cp(join(here, "templates"), join(out, "templates"), { recursive: true });
-await cp(join(here, "fonts"), join(out, "fonts"), { recursive: true });
 await mkdir(join(out, "assets"));
 for (const [name, read] of Object.entries(ASSETS)) {
   await writeFile(join(out, "assets", name), await read());
@@ -45,6 +44,7 @@ const licences = await findLicences({
   runtime: await ASSETS["hyperframes.js"](),
 });
 await writeFile(join(out, "licences.json"), `${JSON.stringify(licences, null, 2)}\n`);
+// The app ships the fonts beside the plugin, and gives their folder as `fontsDir`.
 const fontLicences = await findFontLicences(join(here, "fonts"));
 await writeFile(join(out, "font-licences.json"), `${JSON.stringify(fontLicences, null, 2)}\n`);
 

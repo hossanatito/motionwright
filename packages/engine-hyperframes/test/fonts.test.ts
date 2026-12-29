@@ -55,9 +55,24 @@ test("ships eight families, and only font files that are used", async () => {
 test("every family can write Arabic", () => {
   const arabic = faces().filter((face) => /unicode-range:[^;]*U\+621-63A/.test(face));
   expect([...new Set(arabic.map(familyOf))].sort()).toEqual(families());
-  // Seven borrow the letters, and must not take their spaces too, which would be of another width.
-  const borrowed = arabic.filter((face) => familyOf(face) !== "Cairo");
-  expect(borrowed.filter((face) => /U\+(20|A0),/.test(face)).map(familyOf)).toEqual([]);
+  // Seven borrow the letters. Later files win, so a family's own come after the borrowed ones, or
+  // its words would get spaces of another width.
+  for (const family of families()) {
+    const own = faces().filter((face) => familyOf(face) === family);
+    expect(
+      own.findIndex((face) => arabic.includes(face)),
+      family,
+    ).toBe(0);
+    expect(arabic, family).not.toContain(own.at(-1));
+    // A browser puts together only files whose weights are written the same.
+    const weightsOf = (some: string[]) =>
+      new Set(some.map((face) => face.match(/font-weight: ([\d ]+)/)?.[1]));
+    const borrowed = own.filter((face) => arabic.includes(face));
+    expect(weightsOf(borrowed), family).toEqual(weightsOf(own));
+    // Bold words stay bold when they are Arabic, in a family of one weight as well.
+    const boldest = Math.max(...[...weightsOf(borrowed)].map((w) => Number(w?.split(" ").at(-1))));
+    expect(boldest, family).toBeGreaterThanOrEqual(700);
+  }
 });
 
 test("each family comes with an open licence, which the built plugin lists", async () => {
@@ -82,6 +97,6 @@ test("each family comes with an open licence, which the built plugin lists", asy
   }
 });
 
-test("the built plugin holds the fonts", async () => {
-  expect(await filesIn(join(plugin, "fonts"))).toEqual(files);
+test("the built plugin leaves the fonts to the app, which ships them once", async () => {
+  expect((await filesIn(plugin)).filter((path) => /woff2|fonts\.css/.test(path))).toEqual([]);
 });
