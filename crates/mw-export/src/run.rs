@@ -478,8 +478,9 @@ impl<P: FnMut(Progress) + Send> Export<'_, P> {
             let file = self.work.folder.join(format!("{index}.mp4"));
 
             let mut arguments = beginning();
-            // Times are as in the files, wherever reading begins.
-            arguments.extend(args(["-copyts", "-start_at_zero"]));
+            // Times are as in the files, wherever reading begins and whatever is read. Without
+            // this, FFmpeg moves a stream that begins later than its file.
+            arguments.extend(args(["-copyts"]));
             let cores = available_parallelism().map_or(1, |cores| cores.get());
             let threads = (cores / drawing.inputs.len().max(1))
                 .clamp(1, 8)

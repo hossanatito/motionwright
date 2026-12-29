@@ -63,6 +63,9 @@ pub struct Video {
     pub stream: u32,
     pub is_interlaced: bool,
     pub colour: Colour,
+    /// The time at which the file itself begins, in millionths of a second. The real one will come
+    /// with the rule for reading streams.
+    pub file_start: i64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -123,7 +126,9 @@ pub async fn probe(
         _ => None,
     };
     let mut arguments = args(&["-loglevel", "error", "-of", "json", "-show_entries"]);
-    arguments.push("stream=index,codec_type,width,height,field_order,color_space".into());
+    arguments.push(
+        "format=start_time:stream=index,codec_type,width,height,field_order,color_space".into(),
+    );
     arguments.extend(input_arguments(file, picture));
     let mut json = String::new();
     run_tool(&tools.ffprobe, &arguments, cancel.clone(), |line| {
@@ -135,6 +140,8 @@ pub async fn probe(
     let stream = streams.find(|stream| stream["codec_type"] == "video");
     let number = |name: &str| Some(stream?[name].as_u64()? as u32);
     let text = |name: &str| stream.and_then(|stream| stream[name].as_str());
+    let start = answer["format"]["start_time"].as_str();
+    let start: f64 = start.and_then(|start| start.parse().ok()).unwrap_or(0.0);
     let video = number("index").filter(|_| picture.is_none());
     Ok(Probe {
         picture,
@@ -143,6 +150,7 @@ pub async fn probe(
         video: video.map(|stream| Video {
             stream,
             is_interlaced: matches!(text("field_order"), Some("tt" | "bb" | "tb" | "bt")),
+            file_start: (start * 1_000_000.0).round() as i64,
             colour: Colour {
                 matrix: text("color_space").unwrap_or_default().into(),
             },

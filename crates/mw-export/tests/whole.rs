@@ -564,6 +564,61 @@ async fn a_broken_rate_does_not_drift() {
     assert!(times.map(str::to_owned).eq(expected));
 }
 
+/// Cameras write such files, in which nothing begins at 0 and not everything at once.
+#[tokio::test]
+async fn a_stream_whose_picture_begins_later_keeps_its_time() {
+    let mut film = Film::new();
+    film.numbered("picture.mp4", 120, RATE, &format!("{X264} -bf 2"));
+    let folder = film.folder().join("media");
+    let sound = folder.join("sound.wav");
+    write_wav(&sound, &clicks(&[24_000, 96_000], 240_000));
+    let file = film.file("late picture.ts", MediaKind::Video, |to| {
+        // The picture begins half a second after the sound.
+        let inputs = [sound.as_path(), &folder.join("picture.mp4")];
+        ffmpeg(
+            &inputs,
+            "-filter_complex [1:v]setpts=PTS+0.5/TB[v] -map [v] -map 0:a -fps_mode passthrough \
+             -c:v libx264 -preset ultrafast -crf 10 -g 40 -bf 2 -c:a mp2 -b:a 320k",
+            to,
+        );
+    });
+    film.document.project.media.last_mut().unwrap().has_audio = true;
+    film.track(
+        TrackKind::Footage,
+        vec![
+            clip(file, 0, 60),
+            Clip {
+                trim_start: 90,
+                ..clip(file, 60, 30)
+            },
+        ],
+    );
+    let helper = helper(&[]).await;
+    let made = film.export_with(&helper).await.unwrap();
+    let pictures = Pictures::of(&made);
+    // When each picture is to be seen, by what the file says, from the beginning of the file.
+    let path = folder.join("late picture.ts");
+    let numbers = |stream: &str, entries: &str| -> Vec<f64> {
+        let lines = lines_of(&path, stream, entries);
+        let values = lines.iter().filter_map(|line| line.split_once('='));
+        values.map(|(_, value)| value.parse().unwrap()).collect()
+    };
+    let start = numbers("a", "format=start_time")[0];
+    let times = numbers("v:0", "frame=pts_time");
+    assert!((0.4..0.6).contains(&(times[0] - start)), "{}", times[0]);
+    for frame in 0..90 {
+        let source = if frame < 60 { frame } else { frame + 30 };
+        let now = f64::from(source) / 30.0 + 0.001;
+        // Before the first picture, that one is shown.
+        let begun = times.iter().filter(|time| *time - start <= now).count();
+        let shown = pictures.number(frame as usize, VIDEO_BAND);
+        assert_eq!(shown, begun.saturating_sub(1), "{frame}");
+    }
+    let found = found(&heard(&made));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].abs_diff(24_000) < 1600, "{found:?}");
+}
+
 /// So many files are not read at once, so the picture is drawn in stretches that are joined.
 #[tokio::test]
 async fn many_clips_are_joined_without_a_seam() {

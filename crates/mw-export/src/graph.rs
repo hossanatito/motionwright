@@ -260,6 +260,26 @@ impl Fitted {
     }
 }
 
+/// A stream whose picture moves, and how to find a moment in it.
+struct Reading<'a> {
+    file: &'a Path,
+    stream: &'a str,
+    run_up: u64,
+    /// In millionths of a second.
+    file_start: i64,
+}
+
+impl Reading<'_> {
+    fn graphic(file: &Path) -> Reading<'_> {
+        Reading {
+            file,
+            stream: "v:0",
+            run_up: RUN_UP,
+            file_start: 0,
+        }
+    }
+}
+
 struct Artist {
     frame_rate: FrameRate,
     canvas: Size,
@@ -374,7 +394,7 @@ impl Artist {
         let length = pace.length;
         match material {
             Material::Graphic { file } => {
-                let steps = self.moving(file, "v:0", RUN_UP, "", pace);
+                let steps = self.moving(&Reading::graphic(file), "", pace);
                 let look = format!("{BT709},format=yuva444p");
                 (format!("{steps},{look},{}", still(length)), whole, true)
             }
@@ -391,7 +411,13 @@ impl Artist {
                     false => "",
                 };
                 let stream = video.stream.to_string();
-                let steps = self.moving(file, &stream, *run_up, first, pace);
+                let reading = Reading {
+                    file,
+                    stream: &stream,
+                    run_up: *run_up,
+                    file_start: video.file_start,
+                };
+                let steps = self.moving(&reading, first, pace);
                 let look = format!(
                     "scale={width}:{height},{},{},scale=flags=neighbor,format=yuv444p",
                     fitted.cut(),
@@ -431,14 +457,13 @@ impl Artist {
     }
 
     /// Reads the frames that a clip shows of a file whose picture moves, each at its time.
-    fn moving(
-        &mut self,
-        file: &Path,
-        stream: &str,
-        run_up: u64,
-        first: &str,
-        pace: &Pace,
-    ) -> String {
+    fn moving(&mut self, reading: &Reading, first: &str, pace: &Pace) -> String {
+        let Reading {
+            file,
+            stream,
+            run_up,
+            file_start,
+        } = *reading;
         let start = micros_at(pace.source_from, self.frame_rate);
         let mut arguments = Vec::new();
         if start > run_up {
@@ -451,10 +476,11 @@ impl Artist {
 
         let rate = self.rate();
         // As for the copy that the preview plays: a frame shows the last picture at or before its
-        // time, and a millisecond later is still in time.
+        // time, and a millisecond later is still in time. Times count from the file's own start.
         let mut steps = format!(
-            "[{input}:{stream}]{first}settb=1/1000000,setpts=PTS-1000,\
+            "[{input}:{stream}]{first}settb=1/1000000,setpts=PTS-({}),\
              fps=fps={rate}:round=up:start_time={}",
+            file_start + 1000,
             seconds(start)
         );
         let Pace {
@@ -493,7 +519,7 @@ impl Artist {
             // A matte is always a graphic.
             unreachable!("a matte that is not a graphic");
         };
-        let moving = self.moving(file, "v:0", RUN_UP, "", pace);
+        let moving = self.moving(&Reading::graphic(file), "", pace);
         let under = self.black(pace.length);
         let still_matte = still(pace.length);
         self.line(format!(
