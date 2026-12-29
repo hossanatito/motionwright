@@ -12,7 +12,7 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
-import { ClipView, detailOf, faceOf, type Note } from "./clip-view.tsx";
+import { ClipView, detailOf, faceOf, inFrames, type Note } from "./clip-view.tsx";
 import {
   closeGap,
   endOf,
@@ -178,6 +178,8 @@ export function Timeline(props: TimelineProps) {
   const seen = useRef({ left: 0, width: 1200 });
   const [width, setWidth] = useState(1200);
   const [range, setRange] = useState({ from: -STEP, to: 1200 + STEP });
+  /** The width and the range that were set last, drawn or not. */
+  const asked = useRef({ ...range, width });
   const [zoom, setZoom] = useState<number>();
   /** How wide the content has to be so that the zoom could be scrolled to its place. */
   const [room, setRoom] = useState(0);
@@ -262,10 +264,13 @@ export function Timeline(props: TimelineProps) {
     };
     seen.current = next;
     paintPlain.current?.();
-    setWidth((before) => (before === next.width ? before : next.width));
     const from = Math.floor(next.left / STEP) * STEP - STEP;
     const to = Math.ceil((next.left + next.width) / STEP) * STEP + STEP;
-    setRange((before) => (before.from === from && before.to === to ? before : { from, to }));
+    // Compared here, because React would draw once more only to find that nothing is new.
+    const before = asked.current;
+    if (before.width !== next.width) setWidth(next.width);
+    if (before.from !== from || before.to !== to) setRange({ from, to });
+    asked.current = { from, to, width: next.width };
   }, []);
   useLayoutEffect(() => {
     look();
@@ -859,7 +864,7 @@ export function Timeline(props: TimelineProps) {
                 key={name}
                 role="gridcell"
                 className={`tl-gap${track.kind === "footage" && size >= 32 ? "" : " is-quiet"}`}
-                style={{ left: gap.start * placed.pixelsPerFrame, width: size }}
+                style={{ left: inFrames(gap.start), width: inFrames(gap.end - gap.start) }}
               >
                 <button
                   type="button"
@@ -968,9 +973,9 @@ export function Timeline(props: TimelineProps) {
       <div className="tl-content" style={{ width: HEAD + contentWidth }}>
         <div className="tl-top" style={{ height: RULER }} aria-hidden="true">
           <div className="tl-head" />
-          <div className="tl-ruler">
+          <div className="tl-ruler" style={frameOf(pixelsPerFrame)}>
             {marks.map(({ frame, label }) => (
-              <span key={frame} style={{ left: frame * pixelsPerFrame }}>
+              <span key={frame} style={{ left: inFrames(frame) }}>
                 {label}
               </span>
             ))}
@@ -986,7 +991,7 @@ export function Timeline(props: TimelineProps) {
           role="grid"
           aria-label="Timeline"
           aria-multiselectable="true"
-          style={{ "--frame": `${placed.pixelsPerFrame}px` } as CSSProperties}
+          style={frameOf(placed.pixelsPerFrame)}
         >
           {madeRows}
         </div>
@@ -1003,6 +1008,9 @@ export function Timeline(props: TimelineProps) {
     </div>
   );
 }
+
+/** How wide a frame is, for all inside that has its place in frames. */
+const frameOf = (pixels: number) => ({ "--frame": `${pixels}px` }) as CSSProperties;
 
 const isOff = (track: Track) => track.hidden || (track.kind === "sound" && track.muted);
 

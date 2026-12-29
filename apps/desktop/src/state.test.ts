@@ -938,6 +938,82 @@ test("leaving sends what is typed first", async () => {
   expect(graphicOf(clips(1)[0]?.id ?? "")?.values.headline).toBe("Hey");
 });
 
+const WAYS_OUT = [
+  { way: "leaving the project", command: "closeProject", go: () => void editor.leave() },
+  {
+    way: "closing the app",
+    command: "readyToClose",
+    go: () => app.send("closing", { attempt: 1 }),
+  },
+] as const;
+
+test.each(WAYS_OUT)("$way sends a nudge that is made while it waits", async ({ command, go }) => {
+  await editor.openProject(LAUNCH);
+  const [clip] = clips(1);
+  if (!clip) throw new Error("There is no clip.");
+  delayFirst("applyEdit", 700);
+  const starts: number[] = [];
+  const real = app[command] as (...args: unknown[]) => Promise<void>;
+  const close = vi.fn(async (...args: unknown[]) => {
+    starts.push((await app.openProject(LAUNCH)).project.tracks[1]?.clips[0]?.start ?? -1);
+    return real(...args);
+  });
+  Object.assign(app, { [command]: close });
+  // The timeline keeps a nudge to itself until it is asked for it.
+  let nudge: (() => void) | undefined;
+  editor.onSettle(() => {
+    const send = nudge;
+    nudge = undefined;
+    send?.();
+  });
+  void rename("New");
+  go();
+  await wait(690);
+  nudge = () => void editor.edit(({ project }) => moveClips(project, [clip.id], 1));
+  await wait(1000);
+  expect(close).toHaveBeenCalledOnce();
+  expect(starts).toEqual([clip.start + 1]);
+});
+
+test.each(WAYS_OUT)("$way sends words that are typed while it waits", async ({ command, go }) => {
+  await editor.openProject(LAUNCH);
+  const clipId = clips(1)[0]?.id ?? "";
+  delayFirst("applyEdit", 700);
+  const words: unknown[] = [];
+  const real = app[command] as (...args: unknown[]) => Promise<void>;
+  const close = vi.fn(async (...args: unknown[]) => {
+    words.push((await app.openProject(LAUNCH)).graphics[0]?.values.headline);
+    return real(...args);
+  });
+  Object.assign(app, { [command]: close });
+  void rename("New");
+  go();
+  await wait(690);
+  editor.setValue(clipId, "headline", "At the last moment");
+  await wait(1000);
+  expect(close).toHaveBeenCalledOnce();
+  expect(words).toEqual(["At the last moment"]);
+});
+
+test("the 3 seconds count for all that is waited for, not for each change anew", async () => {
+  await editor.openProject(LAUNCH);
+  const { next } = holdBack("applyEdit");
+  let nudges = 0;
+  editor.onSettle(() => {
+    nudges += 1;
+    if (nudges === 2) void rename("Newer");
+  });
+  void rename("New");
+  nudges = 0;
+  void editor.leave();
+  await wait(2000);
+  await next();
+  await wait(900);
+  expect(editor.state.question).toBeUndefined();
+  await wait(200);
+  expect(editor.state.question?.reason).toMatch(/still working on this/);
+});
+
 test("leaving asks after 3 seconds if a change gets no answer", async () => {
   await editor.openProject(LAUNCH);
   const { next } = holdBack("applyEdit");

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App.tsx";
 import { createFakeApp, type FakeApp } from "./fake-app.ts";
 import type { HelperStatus } from "./real-app.ts";
+import { eventually } from "./test-patience.ts";
 
 const starting: HelperStatus = { state: "starting" };
 const failed: HelperStatus = {
@@ -114,7 +115,7 @@ test("stops listening when the window goes away", async () => {
   const { unmount } = show({ onHelperStatusChanged: async () => stop });
   await screen.findByRole("button", { name: "Make project" });
   unmount();
-  await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
+  await eventually(() => expect(stop).toHaveBeenCalledOnce());
 });
 
 test("tells that a command has not answered in 15 seconds, until it does", async () => {
@@ -247,7 +248,7 @@ test("closes the app once trying again has worked", async () => {
   send("quitBlocked", { reason: "The disk is full.", stillSaving: false });
   send("saveChanged", { state: "saved" });
   await click("Try again");
-  await vi.waitFor(() => expect(quitWithoutSaving).toHaveBeenCalledOnce());
+  await eventually(() => expect(quitWithoutSaving).toHaveBeenCalledOnce());
 });
 
 // ---- Files ----
@@ -343,7 +344,7 @@ test.each([
     fireEvent.keyDown(clip, { key: "ArrowRight", code: "ArrowRight", shiftKey: true });
   }
   fireEvent.keyDown(clip, { key, code: key });
-  await vi.waitFor(() => expect(sentBy(applyEdit)).toEqual(["setGraphicValue", "moveClip", edit]));
+  await eventually(() => expect(sentBy(applyEdit)).toEqual(["setGraphicValue", "moveClip", edit]));
 });
 
 // ---- Leaving and exporting while an answer is missing ----
@@ -477,14 +478,14 @@ test("the focus goes to the nearest clip or gap when undo takes its clip away", 
     fireEvent.keyDown(first, { key: "ArrowRight", code: "ArrowRight", shiftKey: true });
   }
   fireEvent.keyDown(first, { key: "s", code: "KeyS" });
-  const parts = await vi.waitFor(() => {
+  const parts = await eventually(() => {
     const parts = screen.getAllByRole("gridcell", { name: /^Meet MotionWright/ });
     expect(parts).toHaveLength(2);
     return parts;
   });
   parts.at(-1)?.focus();
   fireEvent.keyDown(document.activeElement as Element, { key: "z", code: "KeyZ", ctrlKey: true });
-  await vi.waitFor(() =>
+  await eventually(() =>
     expect(screen.getAllByRole("gridcell", { name: /^Meet MotionWright/ })).toHaveLength(1),
   );
   expect(document.activeElement?.closest("[data-clip], [data-gap]")).not.toBeNull();
@@ -497,11 +498,11 @@ test("the focus stays in the list when a file is removed from it", async () => {
   const remove = (name: string) => `Remove ${name} from the project`;
   await screen.findByRole("button", { name: remove("two.mp4") });
   await click(remove("one.mp4"));
-  await vi.waitFor(() =>
+  await eventually(() =>
     expect(document.activeElement?.getAttribute("aria-label")).toBe(remove("two.mp4")),
   );
   await click(remove("two.mp4"));
-  await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("Import files"));
+  await eventually(() => expect(document.activeElement?.textContent).toBe("Import files"));
 });
 
 test("the focus goes back to where it was when a message is closed", async () => {
