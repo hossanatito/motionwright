@@ -64,9 +64,10 @@ An engine gives up on a graphic whose script never ends, or the work would never
 | The computer's time | the program that draws starts, the page or a file that it asked for has not come, or a picture is being taken | 90 seconds for all of the loading, and again for each frame |
 
 - When the graphic's time is up, the graphic has a fault, and the message says so. `describe` lists it as a problem.
-- When the computer's time is up, the call rejects, `describe` too. The message says that the computer was too busy, that the graphic itself is all right, and that it is worth trying again. It is never among a graphic's problems, as the app would show those as faults of the graphic.
+- When the computer's time is up, the call rejects, `describe` too. The message says that the computer was too busy, that the graphic itself is probably all right, and that it is worth trying again. It is never among a graphic's problems, as the app would show those as faults of the graphic.
 - A graphic must not win time by asking for one file after another. A file that comes at once is not waited for.
-- A page takes no files while one of its scripts runs, so a missing file does not always mean a slow computer. If the page does not answer and its program uses the processor, a script is running. If it uses none, it waits for the computer.
+- A page takes no files while one of its scripts runs, so a missing file does not always mean a slow computer. If the page does not answer and its program uses the processor, a script is running. If it uses none, or if the browser itself does not answer either, it waits for the computer.
+- All the frames of one render share 5 minutes for what the computer takes over 15 seconds in a frame. A long render of large pictures is slow in every frame, and good, so what is under 15 seconds does not count.
 - A cancel is answered as quickly as ever, whatever is being waited for.
 - The limits that other libraries bring count too. Puppeteer gives up on starting Chrome, on a new page and on opening an address after 30 seconds each, unless it is told otherwise.
 

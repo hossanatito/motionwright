@@ -4,7 +4,7 @@ import { followHost, reportProblem } from "./follow-page.js";
 /** The same as in patience.ts, in milliseconds. */
 const LIMITS = { graphic: 15_000, computer: 90_000 };
 const TOO_BUSY =
-  "The computer was too busy to load the graphic in time. The graphic itself is all right. Try again when fewer programs are running.";
+  "The computer was too busy to load the graphic in time. The graphic itself is probably all right. Try again when fewer programs are running.";
 /** How long a promise that was rejected may still be caught, as in faults.ts. */
 const CATCH_LIMIT = 250;
 const { ready, faults, rejected, rejection, length, show, giveUp, waitsForFiles, browser } =

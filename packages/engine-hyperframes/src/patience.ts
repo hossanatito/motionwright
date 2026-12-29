@@ -8,9 +8,11 @@ import { GraphicFault, type PageProblem, PlainError } from "./problems.ts";
 /**
  * How long to wait, in milliseconds. A graphic has its time for each thing it does. The computer
  * has its own for all of the loading, and again for each frame, as its disk can be busy with other
- * work for most of a minute. page/preview.js has the same. Tests make them shorter.
+ * work for most of a minute. `render` is for all the frames of one job that take it longer than a
+ * graphic may take, as a long render of large pictures is slow in each frame and still good.
+ * page/preview.js has the first two. Tests make them shorter.
  */
-export const LIMITS = { graphic: 15_000, computer: 90_000 };
+export const LIMITS = { graphic: 15_000, computer: 90_000, render: 300_000 };
 
 const TICK = 100;
 /** More than this between two ticks means that this program slept, and then nobody was slow. */
@@ -19,6 +21,8 @@ const LONGEST_TICK = 1000;
 const SILENCE = 1000;
 /** How often to ask what the pages have used of the processor. */
 const MEASURE_EVERY = 1000;
+/** Chrome tells it at once, unless it stands still itself. */
+const MEASURE_LIMIT = 2000;
 /** The part of one processor that a running script uses at least, on a computer with much to do. */
 const RUNNING = 0.03;
 /** How long a page that was told to give up may take to say what it waited for. */
@@ -50,11 +54,14 @@ export class Patience {
   #doing: "load" | "draw" = "load";
   /** How much of its time the computer has used, in milliseconds. */
   #computer = 0;
+  /** The same for all the frames so far, of each only what was too much. */
+  #render = 0;
   /** When the question was asked that the page has not answered yet. */
   #askedAt?: number;
   #isRunning = false;
   #measured?: { at: number; used: number };
-  #isMeasuring = false;
+  /** When Chrome was asked for that, if it has not answered yet. */
+  #measuringSince?: number;
   #chrome?: CDPSession;
 
   constructor(ctx: EngineContext, signal: AbortSignal, loading: Loading) {
@@ -87,9 +94,12 @@ export class Patience {
         const now = performance.now();
         const passed = Math.min(now - last, LONGEST_TICK);
         last = now;
-        if (this.#isComputers(waiting, now - began > SILENCE)) this.#computer += passed;
-        else graphic += passed;
-        if (this.#computer > LIMITS.computer) done("computer");
+        if (this.#isComputers(waiting, now - began > SILENCE)) {
+          this.#computer += passed;
+          const isTooSlow = this.#computer > LIMITS.graphic;
+          if (this.#doing === "draw" && isTooSlow) this.#render += passed;
+        } else graphic += passed;
+        if (this.#computer > LIMITS.computer || this.#render > LIMITS.render) done("computer");
         else if (graphic > LIMITS.graphic) done("graphic");
       }, TICK);
     });
@@ -121,7 +131,7 @@ export class Patience {
     // One of its scripts has failed all the same, and that is of more use to know.
     if (fault) return new GraphicFault(fault.problem);
     return new PlainError(
-      `The computer was too busy to ${this.#doing} the graphic in time. The graphic itself is all right. Try again when fewer programs are running.`,
+      `The computer was too busy to ${this.#doing} the graphic in time. The graphic itself is probably all right. Try again when fewer programs are running.`,
     );
   }
 
@@ -151,8 +161,14 @@ export class Patience {
   /** Whose time this moment is. `isLong` says that it is worth asking the page. */
   #isComputers({ isChromes, late }: Waiting, isLong: boolean): boolean {
     if (!late || !this.#loading.isOpen || !this.#faults) return true;
-    if (isLong && this.#isStuck(this.#faults)) return !this.#isRunning;
+    if (isLong && this.#isStuck(this.#faults)) return !this.#isScriptRunning;
     return isChromes || this.#loading.isWaiting;
+  }
+
+  /** What was measured last, unless Chrome has stopped answering too, as nothing is known then. */
+  get #isScriptRunning(): boolean {
+    const since = this.#measuringSince;
+    return this.#isRunning && !(since && performance.now() - since > MEASURE_LIMIT);
   }
 
   /** Whether the page has stopped answering. Asks it all the while. */
@@ -176,8 +192,8 @@ export class Patience {
   /** Finds out whether a script runs in a page that does not answer, by what the pages use. */
   async #measure(page: Page): Promise<void> {
     const last = this.#measured;
-    if (this.#isMeasuring || (last && performance.now() - last.at < MEASURE_EVERY)) return;
-    this.#isMeasuring = true;
+    if (this.#measuringSince || (last && performance.now() - last.at < MEASURE_EVERY)) return;
+    this.#measuringSince = performance.now();
     try {
       // Never detached, for the reason at `drawFrame`.
       this.#chrome ??= await page.browser().target().createCDPSession();
@@ -186,13 +202,13 @@ export class Patience {
       const used = pages.reduce((sum, { cpuTime }) => sum + cpuTime, 0) * 1000;
       const at = performance.now();
       this.#measured = { at, used };
-      // A system that cannot tell says 0.
-      if (used === 0) this.#isRunning = true;
+      // A system that cannot tell says 0, or nothing.
+      if (!(used > 0)) this.#isRunning = true;
       else if (last) this.#isRunning = (used - last.used) / (at - last.at) > RUNNING;
     } catch {
       this.#isRunning = true;
     } finally {
-      this.#isMeasuring = false;
+      this.#measuringSince = undefined;
     }
   }
 }
