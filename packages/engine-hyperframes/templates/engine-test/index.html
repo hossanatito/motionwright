@@ -1,0 +1,91 @@
+<!doctype html>
+<!-- The graphic that the engine tests work on. It is not offered to people. -->
+<html
+  lang="en"
+  data-composition-variables='[
+    { "id": "headline", "label": "Headline", "type": "string", "default": "Hello", "maxLength": 80 },
+    { "id": "logo", "label": "Logo", "type": "image", "default": "" },
+    { "id": "font", "label": "Font", "type": "font", "default": "sans-serif" },
+    { "id": "text-colour", "label": "Text colour", "type": "color", "default": "#FFFFFF" },
+    { "id": "panel-colour", "label": "Panel colour", "type": "color", "default": "#20408080" },
+    { "id": "rounding", "label": "Rounding", "type": "number", "default": 12, "min": 0, "max": 40, "step": 1 },
+    { "id": "travel", "label": "Travel", "type": "number", "default": 40, "min": 0, "max": 100, "group": "timing" },
+    { "id": "underline", "label": "Underline", "type": "boolean", "default": true },
+    {
+      "id": "side",
+      "label": "Side",
+      "type": "enum",
+      "default": "left",
+      "options": [
+        { "value": "left", "label": "Left" },
+        { "value": "right", "label": "Right" }
+      ]
+    }
+  ]'
+>
+  <head>
+    <meta charset="utf-8" />
+    <title>Engine test</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        overflow: hidden;
+      }
+      #stage {
+        position: relative;
+        width: 100vw;
+        height: 100vh;
+        overflow: hidden;
+        font: 10vmin var(--font);
+      }
+      #card {
+        position: absolute;
+        top: 30vh;
+        left: 5vw;
+        box-sizing: border-box;
+        width: 50vw;
+        height: 35vh;
+        border-radius: calc(var(--rounding) * 1px);
+        border-bottom: 10px solid #e8643c;
+        background: var(--panel-colour);
+        color: var(--text-colour);
+        overflow: hidden;
+        white-space: nowrap;
+        animation: travel __SECONDS__s linear both;
+      }
+      @keyframes travel {
+        to {
+          transform: translateX(calc(var(--travel) * 1vw));
+        }
+      }
+      #card.right {
+        left: 25vw;
+      }
+      #card.plain {
+        border-bottom-color: transparent;
+      }
+      #logo {
+        display: block;
+        height: 12vh;
+      }
+      #logo:not([src]) {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="stage" data-composition-id="graphic" data-start="0" data-duration="__SECONDS__" data-width="1920" data-height="1080">
+      <div id="card">
+        <div data-var-text="headline"></div>
+        <img id="logo" data-var-src="logo" alt="" />
+      </div>
+    </div>
+    <script>
+      const { side, underline } = window.__hyperframes.getVariables();
+      const card = document.querySelector("#card");
+      card.classList.toggle("right", side === "right");
+      card.classList.toggle("plain", !underline);
+    </script>
+  </body>
+</html>

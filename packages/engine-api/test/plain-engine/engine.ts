@@ -218,11 +218,14 @@ async function runJob<T>(
   const timeLeft = (limit: number) => stoppedAt + limit - performance.now();
 
   let workEnded = false;
+  /** Whether all that was told to stop has done so, as far as is known. */
+  let stopped = true;
   /** Ends the wait for work that carries on after it has been stopped. */
   const stuck = new Promise<never>((_, reject) => {
     stop.signal.addEventListener("abort", async () => {
       await wait(LIMITS.programs);
       if (!workEnded) {
+        stopped = false;
         // Said here because a Chrome that is still starting is not among `programs` yet.
         ctx.log("The work had not stopped in time, so a program or a file may be left behind");
       }
@@ -235,6 +238,7 @@ async function runJob<T>(
       Promise.all(programs).then(() => true),
       wait(timeLeft(LIMITS.programs)).then(() => false),
     ]);
+    stopped &&= inTime;
     const took = Math.round(performance.now() - stoppedAt);
     ctx.log(`Programs ${inTime ? "ended" : "had not ended"} ${took} ms after being stopped`);
     await remove(ctx, folder, timeLeft(LIMITS.folder));
@@ -251,9 +255,9 @@ async function runJob<T>(
     if (signal) throwIfCancelled(signal);
     return result;
   } catch (error) {
-    if (output) await remove(ctx, output, timeLeft(LIMITS.output));
+    if (output && !(await remove(ctx, output, timeLeft(LIMITS.output)))) stopped = false;
     // Being stopped makes Chrome and FFmpeg fail, but that is not why the work ended.
-    if (signal) throwIfCancelled(signal);
+    if (signal?.aborted) throw new RenderCancelled({ stopped });
     throw error;
   } finally {
     signal?.removeEventListener("abort", stopAll);
@@ -264,7 +268,7 @@ async function runJob<T>(
  * Deletes a file or folder. Windows can hold on to a file for a moment after the program using it
  * has ended. One that stays busy is left, so as not to hide how the work ended or hold it up.
  */
-async function remove(ctx: EngineContext, path: string, milliseconds: number): Promise<void> {
+async function remove(ctx: EngineContext, path: string, milliseconds: number): Promise<boolean> {
   const deadline = performance.now() + milliseconds;
   let problem: unknown = "it took too long";
   const tryUntilDeleted = async () => {
@@ -281,6 +285,7 @@ async function remove(ctx: EngineContext, path: string, milliseconds: number): P
   };
   const deleted = await Promise.race([tryUntilDeleted(), wait(milliseconds).then(() => false)]);
   if (!deleted) ctx.log(`Could not delete ${path}: ${problem}`);
+  return deleted;
 }
 
 function throwIfCancelled(signal: AbortSignal): void {
@@ -328,7 +333,7 @@ async function withPage<T>(
   const work = async () => {
     const page = await browser.newPage();
     await page.setViewport({ ...size, deviceScaleFactor: scale });
-    page.on("pageerror", (error) => ctx.log(`${basename(file)}: ${error}`));
+    page.on("pageerror", (error) => ctx.logGraphic(`${basename(file)}: ${error}`));
     await page.goto(pathToFileURL(file).href);
     return use(page);
   };

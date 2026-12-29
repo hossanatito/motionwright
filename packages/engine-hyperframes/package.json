@@ -8,10 +8,18 @@
     ".": "./src/index.ts"
   },
   "scripts": {
+    "build": "node --disable-warning=ExperimentalWarning build.mjs",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run --maxWorkers=2"
   },
   "devDependencies": {
-    "@types/node": "^22.20.8"
+    "@fontsource/pacifico": "^6.0.1",
+    "@types/node": "^22.20.8",
+    "esbuild": "^0.28.2"
+  },
+  "dependencies": {
+    "@hyperframes/core": "0.10.80",
+    "@motionwright/engine-api": "workspace:*",
+    "puppeteer-core": "26.3.0"
   }
 }

@@ -27,6 +27,12 @@ const hello: Handler = async (): Promise<HelloResult> => ({
  */
 const CANCEL_LIMIT_MS = 6000;
 
+/** Whether this is an engine's `RenderCancelled` that says that something may still be running. */
+function isStillRunning(error: unknown): boolean {
+  const { name, stopped } = Object(error);
+  return name === "RenderCancelled" && stopped === false;
+}
+
 /** Answers requests read from `input`. `helper/hello` is always answered. */
 export function createServer(options: {
   input: Readable;
@@ -53,10 +59,14 @@ export function createServer(options: {
     // A cancelled request is answered when its handler has settled, because until then it may
     // still be cleaning up. One that does not settle is not waited for past the limit.
     let limit: NodeJS.Timeout | undefined;
-    const gaveUp = new Promise<never>((_resolve, reject) => {
+    let gaveUp = false;
+    const outOfTime = new Promise<never>((_resolve, reject) => {
       // The signal fires this once, however often the job is cancelled.
       signal.addEventListener("abort", () => {
-        limit = setTimeout(() => reject(signal.reason), CANCEL_LIMIT_MS);
+        limit = setTimeout(() => {
+          gaveUp = true;
+          reject(signal.reason);
+        }, CANCEL_LIMIT_MS);
       });
     });
     let answered = false;
@@ -74,12 +84,14 @@ export function createServer(options: {
 
     try {
       const handled = (async () => handler(params, job))();
-      const result = await Promise.race([handled, gaveUp]);
+      const result = await Promise.race([handled, outOfTime]);
       signal.throwIfAborted();
       // JSON has no `undefined`, and a reply must carry a result.
       send({ jsonrpc: "2.0", id, result: result ?? null });
     } catch (error) {
-      if (signal.aborted) sendError(id, ErrorCode.cancelled, "cancelled");
+      if (gaveUp || (signal.aborted && isStillRunning(error)))
+        sendError(id, ErrorCode.notStopped, "gave up waiting");
+      else if (signal.aborted) sendError(id, ErrorCode.cancelled, "cancelled");
       else sendError(id, ErrorCode.failed, error instanceof Error ? error.message : String(error));
     } finally {
       clearTimeout(limit);

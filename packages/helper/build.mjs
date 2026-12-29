@@ -9,5 +9,7 @@ await build({
   platform: "node",
   format: "esm",
   target: "node22",
+  // Engines are packages of their own, loaded when they are first needed.
+  external: ["@motionwright/engine-*"],
   logLevel: "warning",
 });

@@ -16,8 +16,17 @@ Only a line on standard error that starts with `[helper] ` is kept in the app's 
 ```
 
 - `job/progress` goes from the helper to the app. It has no answer.
-- `job/cancel` goes from the app to the helper. It has no answer of its own: the request is answered with the error `-32001` once its work has stopped, or with `-32002` if it has not 6 seconds later. After `-32002` the work may still be running and using its files.
+- `job/cancel` goes from the app to the helper. It has no answer of its own: the request is answered with the error `-32001` once its work has stopped, or with `-32002` if it has not. That comes as soon as the engine says that it could not stop everything (`stopped` in its `RenderCancelled` is false), and after 6 seconds in any case. After `-32002` the work may still be running and using its files.
 - Requests may overlap, and are answered in any order.
+
+## The log
+
+Standard error is for logs. The app keeps only lines that begin with `[helper] ` in its log file; of any other line it notes the length alone.
+
+- An engine's own words (`ctx.log`) are written as `[helper] <engine>: <text>`.
+- What a graphic or a tool said (`ctx.logGraphic`) is written as `graphic: <text>`.
+
+Text of several lines has the beginning on every line. So a graphic that writes `[helper] ` itself gives `graphic: [helper] …`, and no text from a user's project reaches the file.
 
 ## The methods
 
@@ -25,7 +34,7 @@ Only a line on standard error that starts with `[helper] ` is kept in the app's 
 | --- | --- | --- |
 | `helper/hello` | `{ protocol }` | `{ protocol, helperVersion, nodeVersion }`. Asked first, once |
 | `helper/ping` | None | `null`, at once. It shows that the helper is not stuck |
-| `engine/list` | None | A list of `EngineManifest`, one for each engine |
+| `engine/list` | None | A list of `EngineManifest`, one for each engine that can be loaded. Why one cannot is in the log |
 | `engine/create` | `{ engine, ctx, request: CreateRequest }` | `null` |
 | `engine/describe` | `{ engine, ctx, request: DescribeRequest }` | `GraphicDescription` |
 | `engine/preparePreview` | `{ engine, ctx, request: GraphicTarget }` | `PreparedPreview` |
@@ -33,7 +42,7 @@ Only a line on standard error that starts with `[helper] ` is kept in the app's 
 | `engine/still` | `{ engine, ctx, request: StillRequest }` | `null` |
 
 - `engine` is the `id` in the engine's manifest. An engine that is not there is refused by name.
-- `ctx` is `EngineContext` without `log`: `chromePath`, `ffmpegPath`, `ffprobePath`, `fontsDir` and `workDir`, all full paths. The helper adds a `log` that writes to standard error.
+- `ctx` is `EngineContext` without `log` and `logGraphic`: `chromePath`, `ffmpegPath`, `ffprobePath`, `fontsDir` and `workDir`, all full paths. The helper adds the two, which write to standard error as below.
 - Every `request` is passed on to the engine as it is.
 - An engine that fails is answered with the error `-32603` and its message. A graphic whose source is broken is not a failure: `engine/describe` answers with the problems.
 
@@ -66,4 +75,4 @@ while let Some(progress) = job.progress().recv().await {
 let answer = job.finished().await;
 ```
 
-After `cancel`, `finished` answers `HelperError::Cancelled` once the work has stopped, or `HelperError::NotStopped` if it has not 6 seconds later. If the work was done before the cancel arrived, the result comes as usual.
+After `cancel`, `finished` answers `HelperError::Cancelled` once the work has stopped, or `HelperError::NotStopped` if it has not, after 6 seconds at the latest. If the work was done before the cancel arrived, the result comes as usual.

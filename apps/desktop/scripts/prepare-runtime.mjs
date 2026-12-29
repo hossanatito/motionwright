@@ -1,5 +1,5 @@
-// Fills src-tauri/resources/runtime with what the app runs beside itself: the Node helper and
-// Node. Tauri runs this before it builds or starts the app.
+// Fills src-tauri/resources/runtime with what the app runs beside itself: the Node helper, its
+// engine plugins and Node. Tauri runs this before it builds or starts the app.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmod, copyFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
@@ -23,6 +23,7 @@ const WINDOWS_DOWNLOADS = [
 const path = (relative) => fileURLToPath(new URL(relative, import.meta.url));
 const runtime = path("../src-tauri/resources/runtime/");
 const helperPackage = path("../../../packages/helper/");
+const hyperframesPackage = path("../../../packages/engine-hyperframes/");
 
 // Tauri names the system it is building for. Run by hand, this prepares for the current one.
 const target = process.env.TAURI_ENV_PLATFORM ?? process.platform;
@@ -32,6 +33,16 @@ const forWindows = target === "windows" || target === "win32";
 await mkdir(runtime, { recursive: true });
 execFileSync(process.execPath, ["build.mjs"], { cwd: helperPackage, stdio: "inherit" });
 await copyFile(`${helperPackage}dist/helper.mjs`, `${runtime}helper.mjs`);
+// Where Node looks for a package that helper.mjs imports.
+const hyperframes = `${runtime}node_modules/@motionwright/engine-hyperframes`;
+execFileSync(
+  process.execPath,
+  ["--disable-warning=ExperimentalWarning", "build.mjs", hyperframes],
+  {
+    cwd: hyperframesPackage,
+    stdio: "inherit",
+  },
+);
 if (forWindows) await Promise.all(WINDOWS_DOWNLOADS.map(download));
 else await copyRunningNode(`${runtime}node`);
 
