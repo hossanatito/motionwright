@@ -1,12 +1,12 @@
 //! Making and copying graphics. Changing their settings is an edit.
 
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use mw_project::{
-    Clip, ClipId, ClipSource, Edit, EditError, EditRequest, EngineRef, FORMAT_VERSION, Fit,
+    Clip, ClipId, ClipSource, Disk, Edit, EditError, EditRequest, EngineRef, FORMAT_VERSION, Fit,
     FrameRate, Frames, Graphic, GraphicId, Setting, TrackId, is_same_file,
 };
 use mw_runtime::{Helper, HelperError};
@@ -24,6 +24,8 @@ use crate::programs::Programs;
 /// How long a new graphic takes to go away at the end of its clip. It never leaves by itself.
 const FADE_OUT: Frames = 12;
 const GRAPHIC_FILE: &str = "graphic.json";
+/// How much of a file is copied between two looks at whether the project is still open.
+const PIECE: usize = 1 << 20;
 
 /// Something to start a graphic from.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
@@ -43,6 +45,11 @@ pub struct GraphicTemplate {
 
 /// What tests make graphics from. It is not for users.
 const TEST_TEMPLATE: &str = "engine-test";
+
+/// The disk as it is. Tests use another, which fails when they want it to.
+struct RealDisk;
+
+impl Disk for RealDisk {}
 
 /// A template, and the version of the engine it is from.
 struct Start {
@@ -115,6 +122,7 @@ async fn templates(programs: &Programs) -> Result<Vec<Start>, String> {
 }
 
 async fn add(
+    disk: &Arc<dyn Disk>,
     programs: &Programs,
     engines: &Engines,
     project: &ProjectHandle,
@@ -125,11 +133,12 @@ async fn add(
     let from = templates(programs).await?.into_iter();
     let from = { from }.find(|from| from.template.id == template);
     let from = from.ok_or("There is no such graphic to start from.")?;
-    make(programs, engines, project, from, track_id, start).await
+    make(disk, programs, engines, project, from, track_id, start).await
 }
 
 /// Makes a graphic and its clip. If that fails, or the project closes, nothing of it stays.
 async fn make(
+    disk: &Arc<dyn Disk>,
     programs: &Programs,
     engines: &Engines,
     project: &ProjectHandle,
@@ -169,6 +178,7 @@ async fn make(
         context,
     };
     let described = fill(&work, &new, &template.id, length, frame_rate).await;
+    let (disk, closed) = (disk.clone(), project.closed());
     // If this fails, `new` is dropped here, which deletes its folder.
     in_background(move || {
         let (length, settings) = described?;
@@ -185,8 +195,9 @@ async fn make(
             values: Default::default(),
             edited_by_hand: Default::default(),
         };
-        write_graphic(new.folder(), &graphic)
-            .map_err(|error| disk_trouble("The graphic could not be made.", &error))?;
+        let trouble = |error| trouble(&closed, "The graphic could not be made.", error);
+        flush_files(&*disk, new.folder(), &closed).map_err(trouble)?;
+        write_graphic(&*disk, new.folder(), &graphic).map_err(trouble)?;
         new.add(Some(&request(&graphic.name, length)))
     })
     .await
@@ -312,7 +323,7 @@ fn clip_with(graphic_id: GraphicId, start: Frames, length: Frames) -> Clip {
 }
 
 /// Makes a copy that no clip uses yet. If that fails, or the project closes, nothing of it stays.
-fn copy(project: &ProjectHandle, id: GraphicId) -> Result<GraphicId, String> {
+fn copy(disk: &dyn Disk, project: &ProjectHandle, id: GraphicId) -> Result<GraphicId, String> {
     let closed = project.closed();
     if closed.is_cancelled() {
         return Err(EditError::Closed.to_string());
@@ -320,7 +331,7 @@ fn copy(project: &ProjectHandle, id: GraphicId) -> Result<GraphicId, String> {
     let document = project.document();
     let original = document.graphics.get(&id).zip(project.graphic_folder(id));
     let (graphic, folder) = original.ok_or("This graphic is not in the project any more.")?;
-    let trouble = |error| disk_trouble("The graphic could not be copied.", &error);
+    let trouble = |error| trouble(&closed, "The graphic could not be copied.", error);
 
     // The folders that lead there are looked at too: a link could lead out of the project.
     for folder in folder.parent().into_iter().chain([folder.as_path()]) {
@@ -335,31 +346,34 @@ fn copy(project: &ProjectHandle, id: GraphicId) -> Result<GraphicId, String> {
             Err(error) => return Err(trouble(error)),
         }
     }
-    let files = files_in(&folder).map_err(trouble)?;
+    let (files, links) = files_in(&folder).map_err(trouble)?;
+    if links > 0 {
+        log::warn!("{links} links in a graphic's folder were not copied");
+    }
 
     let new = project.new_graphic(&graphic.name)?;
     for file in files {
-        if closed.is_cancelled() {
-            return Err(EditError::Closed.to_string());
-        }
-        let to = new.folder().join(&file);
-        let parent = to.parent().unwrap_or(new.folder());
-        fs::create_dir_all(parent)
-            .and_then(|()| fs::copy(folder.join(&file), &to))
-            .map_err(trouble)?;
+        copy_file(
+            disk,
+            &folder.join(&file),
+            &new.folder().join(&file),
+            &closed,
+        )
+        .map_err(trouble)?;
     }
     // The file on the disk can be older than the graphic, so it is not the one to copy.
     let copied = Graphic {
         id: GraphicId(Uuid::new_v4()),
         ..graphic.clone()
     };
-    write_graphic(new.folder(), &copied).map_err(trouble)?;
+    write_graphic(disk, new.folder(), &copied).map_err(trouble)?;
     new.add(None)?;
     Ok(copied.id)
 }
 
-/// The files in a graphic's folder, from there, without its `graphic.json` and without links.
-fn files_in(folder: &Path) -> io::Result<Vec<PathBuf>> {
+/// The files in a graphic's folder, from there, without its `graphic.json` and without links, and
+/// how many links there are.
+fn files_in(folder: &Path) -> io::Result<(Vec<PathBuf>, usize)> {
     // A save writes to the other two first.
     let is_its_own = |name: &str| {
         ["", ".new", ".newer"]
@@ -384,24 +398,112 @@ fn files_in(folder: &Path) -> io::Result<Vec<PathBuf>> {
             }
         }
     }
-    if left_out > 0 {
-        log::warn!("{left_out} links in a graphic's folder were not copied");
-    }
-    Ok(files)
+    Ok((files, left_out))
 }
 
-/// Writes the file that makes a folder a graphic, as a save writes it. It is written last.
-fn write_graphic(folder: &Path, graphic: &Graphic) -> io::Result<()> {
+/// Copies a file so that it is really on the disk. It is copied in pieces, as a video can be
+/// large, and it stops with an error once the project has been closed.
+fn copy_file(
+    disk: &dyn Disk,
+    from: &Path,
+    to: &Path,
+    closed: &CancellationToken,
+) -> io::Result<()> {
+    if let Some(folder) = to.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let mut from = File::open(from)?;
+    let mut copy = File::create_new(to)?;
+    let mut piece = vec![0; PIECE];
+    loop {
+        go_on(closed)?;
+        match from.read(&mut piece)? {
+            0 => break,
+            length => disk.write(&mut copy, &piece[..length])?,
+        }
+    }
+    disk.flush(&copy)?;
+    // Last, as a file that may not be written cannot be flushed on Windows.
+    copy.set_permissions(from.metadata()?.permissions())
+}
+
+/// Waits until the files that an engine wrote are really on the disk.
+fn flush_files(disk: &dyn Disk, folder: &Path, closed: &CancellationToken) -> io::Result<()> {
+    let (files, _) = files_in(folder)?;
+    for file in files {
+        go_on(closed)?;
+        let path = folder.join(file);
+        let permissions = fs::metadata(&path)?.permissions();
+        if cfg!(windows) && permissions.readonly() {
+            // Windows flushes only a file that may be written.
+            let mut writable = permissions.clone();
+            #[expect(clippy::permissions_set_readonly_false, reason = "only on Windows")]
+            writable.set_readonly(false);
+            fs::set_permissions(&path, writable)?;
+            disk.flush(&File::options().write(true).open(&path)?)?;
+            fs::set_permissions(&path, permissions)?;
+        } else {
+            disk.flush(
+                &File::options()
+                    .read(true)
+                    .write(cfg!(windows))
+                    .open(&path)?,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn go_on(closed: &CancellationToken) -> io::Result<()> {
+    if closed.is_cancelled() {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    Ok(())
+}
+
+/// Writes the file that makes a folder a graphic, as a save writes it. All other files have to be
+/// on the disk by then: a project may name the graphic from here on.
+fn write_graphic(disk: &dyn Disk, folder: &Path, graphic: &Graphic) -> io::Result<()> {
     let mut text = serde_json::to_string_pretty(graphic)?;
     text.push('\n');
     let mut file = File::create_new(folder.join(GRAPHIC_FILE))?;
-    file.write_all(text.as_bytes())?;
-    file.sync_all()
+    disk.write(&mut file, text.as_bytes())?;
+    disk.flush(&file)?;
+    flush_folders(folder)
 }
 
-fn disk_trouble(what: &str, error: &io::Error) -> String {
+/// Makes the names of a graphic's files last through a power cut, and that of its folder. Windows
+/// sees to that by itself, and does not let a folder be flushed.
+fn flush_folders(graphic: &Path) -> io::Result<()> {
+    if !cfg!(unix) {
+        return Ok(());
+    }
+    // `graphics` may be new too, so its own name in the project's folder is flushed as well.
+    let mut folders: Vec<PathBuf> = graphic.ancestors().take(3).map(Path::to_owned).collect();
+    let mut inside = vec![graphic.to_owned()];
+    while let Some(folder) = inside.pop() {
+        for entry in fs::read_dir(folder)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                inside.push(entry.path());
+                folders.push(entry.path());
+            }
+        }
+    }
+    for folder in folders {
+        // Not every file system can do it.
+        let _ = File::open(folder).and_then(|folder| folder.sync_all());
+    }
+    Ok(())
+}
+
+/// The sentence for the user when a step in making a graphic has failed.
+fn trouble(closed: &CancellationToken, what: &str, error: io::Error) -> String {
+    if closed.is_cancelled() {
+        return EditError::Closed.to_string();
+    }
     log::error!("{what} {:?}", error.kind());
-    format!("{what} {}", sentence(error))
+    format!("{what} {}", sentence(&error))
 }
 
 pub fn prepare(builder: tauri::Builder<Wry>) -> tauri::Builder<Wry> {
@@ -427,7 +529,11 @@ pub async fn add_graphic(
     current: State<'_, Arc<CurrentProject>>,
 ) -> Result<ProjectState, String> {
     let project = current.get()?;
-    add(&programs, &engines, &project, &template, track_id, start).await
+    let disk: Arc<dyn Disk> = Arc::new(RealDisk);
+    add(
+        &disk, &programs, &engines, &project, &template, track_id, start,
+    )
+    .await
 }
 
 /// Makes a copy of a graphic, which no clip uses yet, and answers with the copy's id. It is not
@@ -438,11 +544,14 @@ pub async fn copy_graphic(
     current: State<'_, Arc<CurrentProject>>,
 ) -> Result<GraphicId, String> {
     let project = current.get()?;
-    in_background(move || copy(&project, graphic_id)).await
+    in_background(move || copy(&RealDisk, &project, graphic_id)).await
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
     use mw_project::{Project, SettingValue, Track, TrackKind, parse_graphic};
@@ -465,7 +574,7 @@ mod tests {
     /// writes down each request in `asked.jsonl`, and answers one that is cancelled only once
     /// its work has stopped, as the real one does.
     const HELPER: &str = r#"
-        import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+        import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
         import { join } from "node:path";
         import { createInterface } from "node:readline";
         const beside = (name) => new URL(name, import.meta.url);
@@ -502,6 +611,10 @@ mod tests {
             write(folder, "index.html", String(length));
             if (how.create === "crash") process.exit(1);
             if (how.create === "refuse") throw new Error("The disk is full. Make some room on it.");
+            if (how.create === "readonly") {
+              write(folder, "theme.css", "/* " + "x".repeat(30) + " */");
+              chmodSync(join(folder, "src", "theme.css"), 0o444);
+            }
             if (how.create === "block") mkdirSync(join(folder, "graphic.json"));
             if (how.create !== "slow") return null;
             await new Promise((done) => {
@@ -544,6 +657,7 @@ mod tests {
         programs: Arc<Programs>,
         engines: Arc<Engines>,
         helper: JoinHandle<()>,
+        disk: Arc<dyn Disk>,
     }
 
     impl Drop for Test {
@@ -585,6 +699,7 @@ mod tests {
                 engines: Arc::new(engines_in(folder.path())),
                 helper,
                 folder,
+                disk: Arc::new(RealDisk),
             }
         }
 
@@ -595,7 +710,15 @@ mod tests {
         async fn add(&self, template: &str, start: Frames) -> Result<ProjectState, String> {
             let (programs, engines) = (&self.programs, &self.engines);
             let track = self.track();
-            let adding = add(programs, engines, &self.project, template, track, start);
+            let adding = add(
+                &self.disk,
+                programs,
+                engines,
+                &self.project,
+                template,
+                track,
+                start,
+            );
             timeout(PATIENCE, adding).await.expect("it should end")
         }
 
@@ -775,7 +898,16 @@ mod tests {
         );
         let nowhere = TrackId(Uuid::new_v4());
         let (programs, engines) = (&test.programs, &test.engines);
-        let adding = add(programs, engines, &test.project, "title", nowhere, 0).await;
+        let adding = add(
+            &test.disk,
+            programs,
+            engines,
+            &test.project,
+            "title",
+            nowhere,
+            0,
+        )
+        .await;
         assert_eq!(
             adding.unwrap_err(),
             "What you tried to change is no longer there."
@@ -869,7 +1001,7 @@ mod tests {
 
         let id = GraphicId(Uuid::new_v4());
         assert_eq!(
-            copy(&test.project, id).unwrap_err(),
+            copy(&*test.disk, &test.project, id).unwrap_err(),
             "The project has been closed."
         );
     }
@@ -882,7 +1014,7 @@ mod tests {
         fs::write(folder.join("graphic.json.new"), "half").unwrap();
         let undo = Some("Change the headline".to_owned());
 
-        let id = copy(&test.project, original.id).unwrap();
+        let id = copy(&*test.disk, &test.project, original.id).unwrap();
         let state = test.project.apply(&EditRequest {
             label: String::new(),
             edits: Vec::new(),
@@ -911,15 +1043,146 @@ mod tests {
 
         let missing = GraphicId(Uuid::new_v4());
         assert_eq!(
-            copy(&test.project, missing).unwrap_err(),
+            copy(&*test.disk, &test.project, missing).unwrap_err(),
             "This graphic is not in the project any more."
         );
         fs::remove_dir_all(&folder).unwrap();
         assert_eq!(
-            copy(&test.project, original.id).unwrap_err(),
+            copy(&*test.disk, &test.project, original.id).unwrap_err(),
             "The graphic could not be copied. Its folder is not there any more."
         );
         assert_eq!(test.folders(), ["Opening- title 2"]);
+    }
+
+    /// Tells what is written and flushed, and does something at each.
+    struct Watched<F> {
+        /// The length of each file as it was flushed.
+        flushed: Mutex<Vec<u64>>,
+        /// Given how many were flushed before, and how many pieces were written.
+        at_flush: F,
+        written: AtomicUsize,
+        at_write: Box<dyn Fn() + Send + Sync>,
+    }
+
+    impl<F: Fn(usize) -> io::Result<()> + Send + Sync> Disk for Watched<F> {
+        fn write(&self, file: &mut File, bytes: &[u8]) -> io::Result<()> {
+            self.written.fetch_add(1, Ordering::SeqCst);
+            (self.at_write)();
+            file.write_all(bytes)
+        }
+
+        fn flush(&self, file: &File) -> io::Result<()> {
+            let mut flushed = self.flushed.lock().unwrap();
+            (self.at_flush)(flushed.len())?;
+            flushed.push(file.metadata()?.len());
+            // On Windows this needs a file that may be written.
+            file.sync_all()
+        }
+    }
+
+    fn watched<F: Fn(usize) -> io::Result<()> + Send + Sync>(at_flush: F) -> Arc<Watched<F>> {
+        Arc::new(Watched {
+            flushed: Mutex::default(),
+            at_flush,
+            written: AtomicUsize::new(0),
+            at_write: Box::new(|| {}),
+        })
+    }
+
+    /// The length of every file in a folder and those in it, the shortest first.
+    fn lengths_in(folder: &Path) -> Vec<u64> {
+        let mut lengths = Vec::new();
+        for entry in fs::read_dir(folder).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                lengths.extend(lengths_in(&entry.path()));
+            } else {
+                lengths.push(entry.metadata().unwrap().len());
+            }
+        }
+        lengths.sort();
+        lengths
+    }
+
+    /// Otherwise a power cut leaves a project that names a graphic whose files are empty.
+    #[tokio::test]
+    async fn every_file_is_on_the_disk_before_the_project_names_the_graphic() {
+        let mut test = Test::start(THIRTY, json!({ "create": "readonly" }));
+        let expect_flushed = |flushed: &Mutex<Vec<u64>>, folder: &Path| {
+            let mut flushed = std::mem::take(&mut *flushed.lock().unwrap());
+            let file = fs::metadata(folder.join(GRAPHIC_FILE)).unwrap().len();
+            assert_eq!(flushed.last(), Some(&file), "graphic.json comes last");
+            flushed.sort();
+            assert_eq!(flushed, lengths_in(folder));
+        };
+        let disk = watched(|_| Ok(()));
+        test.disk = disk.clone();
+        let (original, folder) = test.with_graphic().await;
+        // The two that were put there later are not of its making.
+        let flushed = disk.flushed.lock().unwrap().clone();
+        assert_eq!(flushed.len(), 3, "{flushed:?}");
+        for file in ["src/index.html", "src/theme.css"] {
+            let length = fs::metadata(folder.join(file)).unwrap().len();
+            assert!(flushed[..2].contains(&length), "{file}: {flushed:?}");
+        }
+        disk.flushed.lock().unwrap().clear();
+
+        let id = copy(&*test.disk, &test.project, original.id).unwrap();
+        let copied = test.project.graphic_folder(id).unwrap();
+        expect_flushed(&disk.flushed, &copied);
+        let theme = fs::metadata(copied.join("src/theme.css")).unwrap();
+        assert!(theme.permissions().readonly(), "a copy is as the original");
+    }
+
+    #[tokio::test]
+    async fn a_file_that_cannot_be_flushed_leaves_nothing() {
+        let mut test = Test::start(THIRTY, json!({}));
+        let (original, _) = test.with_graphic().await;
+        let before = test.folders();
+        // Some of the files are there by then.
+        test.disk = watched(|before| match before {
+            0 => Ok(()),
+            _ => Err(io::ErrorKind::StorageFull.into()),
+        });
+        assert_eq!(
+            test.add("card", 200).await.unwrap_err(),
+            "The graphic could not be made. The disk is full. Make some room on it."
+        );
+        test.disk = watched(|before| match before {
+            0 => Ok(()),
+            _ => Err(io::ErrorKind::StorageFull.into()),
+        });
+        assert_eq!(
+            copy(&*test.disk, &test.project, original.id).unwrap_err(),
+            "The graphic could not be copied. The disk is full. Make some room on it."
+        );
+        assert_eq!(test.folders(), before);
+        assert_eq!(test.project.document().graphics.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn closing_the_project_stops_the_copy_of_a_large_file() {
+        let test = Test::start(THIRTY, json!({}));
+        let (original, folder) = test.with_graphic().await;
+        for file in ["logo.png", "src/index.html", "src/parts/graphic.json"] {
+            fs::remove_file(folder.join(file)).unwrap();
+        }
+        let film = File::create(folder.join("src/film.mp4")).unwrap();
+        film.set_len(50_000_000).unwrap();
+        let before = test.folders();
+        let closed = test.project.closed();
+        let disk = Watched {
+            flushed: Mutex::default(),
+            at_flush: |_| Ok(()),
+            written: AtomicUsize::new(0),
+            at_write: Box::new(move || closed.cancel()),
+        };
+        assert_eq!(
+            copy(&disk, &test.project, original.id).unwrap_err(),
+            "The project has been closed."
+        );
+        assert_eq!(disk.written.load(Ordering::SeqCst), 1);
+        assert_eq!(test.folders(), before);
     }
 
     /// A link to a folder. On Windows a junction, which needs no special right.
@@ -945,7 +1208,7 @@ mod tests {
         #[cfg(unix)]
         link(&outside.join("diary.txt"), &folder.join("src/diary.txt"));
 
-        let id = copy(&test.project, original.id).unwrap();
+        let id = copy(&*test.disk, &test.project, original.id).unwrap();
         let copy_folder = test.project.graphic_folder(id).unwrap();
         assert_eq!(names_in(&copy_folder.join("src")), ["index.html", "parts"]);
 
@@ -955,7 +1218,7 @@ mod tests {
         link(&moved, &folder);
         let before = test.folders();
         assert_eq!(
-            copy(&test.project, original.id).unwrap_err(),
+            copy(&*test.disk, &test.project, original.id).unwrap_err(),
             "The graphic could not be copied. MotionWright may not change this folder, or another \
              program is using it."
         );
@@ -1020,7 +1283,15 @@ mod tests {
             },
         };
         let (programs, engines) = (&test.programs, &test.engines);
-        let making = make(programs, engines, &test.project, from, test.track(), 7);
+        let making = make(
+            &test.disk,
+            programs,
+            engines,
+            &test.project,
+            from,
+            test.track(),
+            7,
+        );
         let state = timeout(Duration::from_secs(60), making).await.unwrap();
         let state = state.unwrap();
         let graphic = &state.graphics[0];
@@ -1038,7 +1309,7 @@ mod tests {
         let folder = test.project.graphic_folder(graphic.id).unwrap();
         assert_eq!(names_in(&folder), ["graphic.json", "src"]);
 
-        let id = copy(&test.project, graphic.id).unwrap();
+        let id = copy(&*test.disk, &test.project, graphic.id).unwrap();
         let copied = test.project.graphic_folder(id).unwrap();
         assert!(copied.join("src/index.html").is_file());
     }

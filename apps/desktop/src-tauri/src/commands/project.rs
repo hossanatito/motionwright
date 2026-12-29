@@ -10,6 +10,7 @@ use mw_project::{
     Document, EditError, EditRequest, Graphic, GraphicId, OpenError, OpenProject, OutputSize,
     Problem, Project, RecentProjects, Snapshot,
 };
+use mw_runtime::files;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, Manager, Wry};
@@ -553,7 +554,7 @@ impl NewGraphic {
 impl Drop for NewGraphic {
     fn drop(&mut self) {
         if !self.is_added
-            && let Err(error) = fs::remove_dir_all(&self.folder)
+            && let Err(error) = files::remove_all(&self.folder)
         {
             // Nothing uses it, so it only takes up room.
             eprintln!("A graphic's folder could not be deleted: {error}");

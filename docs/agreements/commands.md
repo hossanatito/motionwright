@@ -62,6 +62,7 @@ Most commands answer quickly, so the window may tell the user that something is 
 
 - `choose_project`, `choose_media` and `start_export`, because they wait for the user to pick something.
 - `sound_url`, because the sound may have to be made first.
+- `add_graphic` and `copy_graphic`, because an engine has to make the graphic, and a graphic's files can be many or large.
 
 What the types alone do not say:
 
