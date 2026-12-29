@@ -337,3 +337,64 @@ async fn an_item_is_tried_again_once_there_is_room() {
     assert!(views.view(item.id, Some(tools())).unwrap().preparing);
     assert!(settled(&views, &mut told, item.id).await.strip.is_some());
 }
+
+/// One entry: the orientation, a short number, 6. That is a quarter turn with the clock.
+const TURN: &[u8] = b"\x49\x49\x2a\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x00";
+
+/// FFmpeg turns such pictures since version 8 or 9, which the app has, and 6.1 does not.
+/// Whatever it does, the size, the window's picture and the export have to say the same.
+#[tokio::test]
+async fn a_png_and_a_webp_that_were_held_upright_are_shown_as_the_export_shows_them() {
+    let place = tempfile::tempdir().unwrap();
+    let sizes = |width: u32, height: u32| {
+        let side = |side: u32| [(side - 1) as u8, ((side - 1) >> 8) as u8, 0];
+        [side(width), side(height)].concat()
+    };
+    let chunk = |name: &[u8], content: &[u8]| {
+        let length = (content.len() as u32).to_le_bytes();
+        [name, &length, content].concat()
+    };
+    for (name, width, has_copy) in [
+        ("large.png", 4000, true),
+        ("large.webp", 4000, true),
+        // The window's own reader of WebP leaves the turn out.
+        ("small.webp", 400, true),
+    ] {
+        let height = width / 2;
+        let file = place.path().join(name);
+        let half =
+            format!("color=black:s={width}x{height},drawbox=w={height}:h={height}:c=white:t=fill");
+        common::ffmpeg_with(&["-f", "lavfi", "-i", &half, "-frames:v", "1"], &file);
+        let flat = std::fs::read(&file).unwrap();
+        let turned = if name.ends_with("png") {
+            let length = (TURN.len() as u32).to_be_bytes();
+            // The last four are the checksum.
+            let part = [&length[..], b"eXIf", TURN, b"\xb7\x48\x11\x29"].concat();
+            [&flat[..33], &part, &flat[33..]].concat()
+        } else {
+            let start = [&[8, 0, 0, 0], &*sizes(width, height)].concat();
+            // The picture's own part comes after `RIFF`, a length and `WEBP`.
+            let parts = [&chunk(b"VP8X", &start), &flat[12..], &chunk(b"EXIF", TURN)].concat();
+            chunk(b"RIFF", &[&b"WEBP"[..], &parts].concat())
+        };
+        std::fs::write(&file, turned).unwrap();
+        let (_place, film) = Film::new();
+        let item = film.import(&file).await.unwrap();
+        let size = (item.width.unwrap(), item.height.unwrap());
+        let is_turned = size == (height, width);
+        assert!(is_turned || size == (width, height), "{name}: {size:?}");
+        let shown = film.view(item.id).await.picture.unwrap();
+        assert_eq!(shown.contains("/cache/media/"), has_copy, "{name}: {shown}");
+        let shown = file_at(&film, &shown);
+        let about = common::asked(&shown, "stream=width,height");
+        let share = 3840.0 / f64::from(width.max(3840));
+        let side = |side: u32| (f64::from(side) * share).round() as u32;
+        let wanted = format!("width={}|height={}", side(size.0), side(size.1));
+        assert_eq!(about.trim(), wanted, "{name}");
+        // The white half is above, or on the left, and nothing is squashed.
+        let halves = if is_turned { "1:2" } else { "2:1" };
+        let halves = format!("-vf scale={halves}:flags=area,format=gray -f rawvideo");
+        let halves = common::decoded(&shown, &halves);
+        assert!(halves[0] > 225 && halves[1] < 30, "{name}: {halves:?}");
+    }
+}

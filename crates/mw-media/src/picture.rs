@@ -101,6 +101,17 @@ pub(crate) fn needs_copy((width, height): (u32, u32), bytes: u64) -> bool {
     width.max(height) > LONGEST_SIDE || bytes > LARGEST_FILE
 }
 
+/// Whether the file can say how the camera was held, and the window would not heed it: Chrome
+/// shows a WebP as it lies in the file. A copy stands upright.
+pub(crate) fn can_lie_wrong(file: &Path, format: PictureFormat) -> bool {
+    let has_exif = |file: &mut File| -> io::Result<bool> {
+        let [flags] = bytes(file, 20)?;
+        Ok(&bytes::<4>(file, 12)? == b"VP8X" && flags & 8 != 0)
+    };
+    format == PictureFormat::Webp
+        && File::open(file).is_ok_and(|mut file| has_exif(&mut file).unwrap_or(false))
+}
+
 /// Parts of a name in the cache, of a copy that is see-through and of one that is not. The
 /// number goes up when the way of making it changes.
 pub(crate) const NAMES: [&str; 2] = ["picture1-3840.png", "picture1-3840.jpg"];
@@ -128,8 +139,9 @@ pub(crate) async fn make(
     content: &Content,
     probe: &Probe,
 ) -> Result<PathBuf, MediaError> {
-    let (width, height) = copy_size(probe);
-    let scale = format!("scale={width}:{height}:flags=lanczos");
+    // As `copy_size` has it, but from the picture that is there, so it is never squashed.
+    let side = |side: &str| format!("'max(1,round({side}*min(1,{LONGEST_SIDE}/max(iw,ih))))'");
+    let scale = format!("scale={}:{}:flags=lanczos", side("iw"), side("ih"));
     let (name, filters, codec) = if probe.is_see_through {
         (NAMES[0], format!("{scale},format=rgba"), &["png"][..])
     } else {

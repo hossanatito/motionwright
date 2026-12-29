@@ -176,6 +176,36 @@ pub(crate) async fn make(
     Ok(())
 }
 
+/// Reads a stream until something of it can be shown or heard, however much the file says to leave
+/// out before. The answer has the size of the picture as FFmpeg turns it, or 0 by 0 for a sound.
+pub(crate) async fn first_shown(
+    tools: &Tools,
+    input: Vec<OsString>,
+    stream: u32,
+    cancel: &CancellationToken,
+) -> Result<Option<(u32, u32)>, MediaError> {
+    let mut arguments = args(["-hide_banner", "-nostdin", "-loglevel", "error"]);
+    arguments.extend(input);
+    arguments.extend(args(["-map", &format!("0:{stream}"), "-frames", "1"]));
+    // It writes a line for the frame, and before it some about the stream that begin with `#`.
+    arguments.extend(args(["-f", "framecrc", "-"]));
+    let (mut size, mut is_shown) = ((0, 0), false);
+    let ran = run_tool(&tools.ffmpeg, &arguments, cancel.clone(), |line| {
+        if let Some(sides) = line.strip_prefix("#dimensions 0: ") {
+            let sides = sides.trim().split_once('x');
+            size = sides
+                .and_then(|(width, height)| Some((width.parse().ok()?, height.parse().ok()?)))
+                .unwrap_or_default();
+        } else if !line.starts_with('#') && !line.trim().is_empty() {
+            is_shown = true;
+        }
+    });
+    match ran.await.map_err(MediaError::from) {
+        Ok(_) | Err(MediaError::NotPrepared { .. }) => Ok(is_shown.then_some(size)),
+        Err(error) => Err(error),
+    }
+}
+
 /// FFmpeg is content also when there was nothing to write.
 pub(crate) fn check_not_empty(file: &Path) -> Result<(), MediaError> {
     match std::fs::metadata(file).map_err(MediaError::reading)?.len() {

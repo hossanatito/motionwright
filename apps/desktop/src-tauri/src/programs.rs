@@ -525,6 +525,7 @@ mod tests {
                 "mjpeg",
                 "png",
                 "pcm_s16le",
+                "rawvideo",
             ];
             for name in names {
                 assert!(
@@ -539,7 +540,7 @@ mod tests {
                     "aformat apad aresample asetpts asettb atempo atrim bwdif format fps pan scale select \
                      setparams setpts setsar settb tile tonemap tpad zscale",
                 ),
-                ("-muxers", "image2pipe mp4 wav"),
+                ("-muxers", "framecrc image2pipe mp4 wav"),
                 (
                     "-demuxers",
                     "mov matroska avi mpegts mpeg asf flv ogg wav w64 aiff caf mp3 aac flac amr \
@@ -565,6 +566,24 @@ mod tests {
             assert!(decoders.contains(" libvpx-vp9 "), "{decoders}");
             let version = output_of(&tools.ffprobe, &["-version"]).await;
             assert!(version.starts_with("ffprobe version"), "{version}");
+            assert_eq!(size_of_a_turned_png(&tools).await, (32, 64));
         }
+    }
+
+    /// The size of a grey PNG of 64 by 32 that says it was held upright. The window turns it, and
+    /// so does the FFmpeg of the app, for the export. Older versions such as 6.1 do not.
+    async fn size_of_a_turned_png(tools: &mw_runtime::Tools) -> (u32, u32) {
+        let parts: [&[u8]; 4] = [
+            b"\x89PNG\x0d\x0a\x1a\x0a\x00\x00\x00\x0dIHDR\x00\x00\x00@\x00\x00\x00 \x08\x00\x00\x00\x00\x87\xf6!X",
+            b"\x00\x00\x00\x1aeXIfII*\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x00\xb7H\x11)",
+            b"\x00\x00\x00\x1fIDATx\xdach\xa0\x100\x8c\x1a0j\xc0\xa8\x01\xa3\x06\x8c\x1a0j\xc0\xa8\x01\xc3\xcd\x00\x00\xfb\xe0\x00=/\xc5)\xad",
+            b"\x00\x00\x00\x00IEND\xaeB`\x82",
+        ];
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("held.png");
+        std::fs::write(&file, parts.concat()).unwrap();
+        let found = mw_media::probe(tools, &file, &Default::default()).await;
+        let found = found.unwrap();
+        (found.width.unwrap(), found.height.unwrap())
     }
 }

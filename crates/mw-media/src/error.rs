@@ -30,6 +30,11 @@ pub enum MediaError {
          together. Import each recording as a file of its own."
     )]
     SeveralRecordings,
+    #[error(
+        "MotionWright cannot use the sound of this video, and does not want to leave it out \
+         without a word. Save the video again as an MP4 with another program, and import that."
+    )]
+    UnusableSound,
     /// `free` leaves out what other work still needs.
     #[error(
         "There is not enough room on the disk. {} {}, and {} is free.",

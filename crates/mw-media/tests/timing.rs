@@ -5,7 +5,7 @@ mod common;
 use std::path::Path;
 
 use common::{Film, asked, decoded, ffmpeg, ffmpeg_with, in_time, tools};
-use mw_media::sound_at_speed;
+use mw_media::{Library, MediaError, News, import_all, pretend_free_space, sound_at_speed};
 use mw_project::{FrameRate, MediaItem};
 
 /// How many pictures a second the counter has.
@@ -71,7 +71,6 @@ fn clicks(wav: &Path) -> Vec<f64> {
 }
 
 async fn sound(film: &Film, item: &MediaItem, speed: u32) -> std::path::PathBuf {
-    use mw_media::Library;
     let tools = tools();
     let made = sound_at_speed(&tools, film.folder(), item, speed, film.closed());
     in_time(made).await.unwrap()
@@ -208,6 +207,121 @@ fn joined(picture: (&Path, &str), sound: (&Path, &str), to: &Path) {
     ffmpeg_with(&arguments, to);
 }
 
+/// As phones shorten a video: from the key frame before the cut on everything is still there, and
+/// the file says to leave it out. Such a file begins with more than any first look would read.
+#[tokio::test]
+async fn a_video_that_was_cut_without_recoding_keeps_its_picture_and_its_sound() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = |name: &str| folder.path().join(name);
+    // A key frame every 4 seconds, so that up to 4 seconds are hidden.
+    let whole = path("whole.mov");
+    let codecs = format!("{H264} -g 120");
+    counter(12, ",select='not(mod(n\\,4))'", &codecs, &whole);
+    let whole = whole.to_str().unwrap();
+    // The sound begins where the picture is cut, or it hides another stretch of its own.
+    for (picture, sound, name) in [
+        ("1.5", "1.5", "a.mp4"),
+        ("3.9", "3.9", "b.mov"),
+        ("6.2", "6.2", "c.mp4"),
+        ("7.9", "4.3", "d.mov"),
+        ("0.4", "7.7", "e.mp4"),
+    ] {
+        let (one, two) = (path(&format!("p-{name}")), path(&format!("s-{name}")));
+        for (cut, to) in [(picture, &one), (sound, &two)] {
+            ffmpeg_with(&["-ss", cut, "-i", whole, "-c", "copy", "-t", "3.6"], to);
+        }
+        let file = path(name);
+        if picture == sound {
+            std::fs::copy(&one, &file).unwrap();
+        } else {
+            // Both lists of what to leave out have to survive, so it is cut in one go.
+            let mut arguments = vec!["-ss", picture, "-i", whole, "-ss", sound, "-i", whole];
+            arguments.extend(["-map", "0:v", "-map", "1:a", "-c", "copy", "-t", "3.6"]);
+            ffmpeg_with(&arguments, &file);
+        }
+        let (_place, film) = Film::new();
+        let item = film.import(&file).await.unwrap();
+        assert!(item.has_audio, "{name}: {item:?}");
+        let shown = numbers(&film.cached(".mp4"));
+        assert_eq!(shown.len(), item.length.unwrap() as usize, "{name}");
+        // The first second of the picture that begins after the cut.
+        let start: f64 = picture.parse().unwrap();
+        let place = shown
+            .iter()
+            .position(|number| number.is_multiple_of(COUNTS));
+        let late = place.unwrap() as f64 / 30.0 - (start.ceil() - start);
+        assert!(late.abs() <= 1.0 / 30.0 + 0.001, "{name}: {late}");
+        let start: f64 = sound.parse().unwrap();
+        let clicks = clicks(&self::sound(&film, &item, 100).await);
+        let late = clicks[0] - (start.ceil() - start);
+        assert!(late.abs() < 0.012, "{name}: {clicks:?}");
+    }
+}
+
+/// Says in the file that its sound was made in a way that nobody knows.
+fn with_strange_sound(file: &Path) {
+    let mut content = std::fs::read(file).unwrap();
+    for (name, other) in [(b"mp4a", b"zzzz"), (b"esds", b"free")] {
+        let places: Vec<_> = (0..content.len() - 4)
+            .filter(|place| content[*place..].starts_with(name))
+            .collect();
+        assert!(!places.is_empty());
+        for place in places {
+            content[place..place + 4].copy_from_slice(other);
+        }
+    }
+    std::fs::write(file, content).unwrap();
+}
+
+#[tokio::test]
+async fn a_sound_is_never_left_out_without_a_word() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = |name: &str| folder.path().join(name);
+    let whole = path("whole.mp4");
+    let whole_name = whole.to_str().unwrap();
+    counter(3, ",select='not(mod(n\\,4))'", H264, &whole);
+
+    // A sound track with nothing in it, as some screen recorders write it.
+    let empty = path("empty.mov");
+    let mut arguments = vec!["-f", "lavfi", "-i", "testsrc2=s=64x36:r=30:d=6"];
+    arguments.extend(["-f", "lavfi", "-i", "sine=d=2.5", "-g", "90", "-c:a", "aac"]);
+    let short = path("short.mov");
+    ffmpeg_with(&arguments, &short);
+    // Its sound ends before the cut.
+    let short = short.to_str().unwrap();
+    ffmpeg_with(&["-ss", "2.8", "-i", short, "-c", "copy"], &empty);
+    // This would fail if there were no track.
+    let track = ["-i", empty.to_str().unwrap(), "-map", "0:a", "-c", "copy"];
+    ffmpeg_with(&track, &path("track.mov"));
+    let (_place, film) = Film::new();
+    let item = film.import(&empty).await.unwrap();
+    assert!(!item.has_audio);
+
+    let strange = path("strange.mp4");
+    std::fs::copy(&whole, &strange).unwrap();
+    with_strange_sound(&strange);
+    let refused = film.import(&strange).await.unwrap_err().to_string();
+    assert_eq!(
+        refused,
+        "MotionWright cannot use the sound of this video, and does not want to leave it out \
+         without a word. Save the video again as an MP4 with another program, and import that."
+    );
+
+    // Another track that can be used is enough, such as beside the one for spatial sound.
+    let two = path("two.mp4");
+    let mut arguments = vec!["-i", strange.to_str().unwrap(), "-i", whole_name];
+    arguments.extend(["-map", "0:v", "-map", "1:a", "-map", "1:a", "-c", "copy"]);
+    ffmpeg_with(&arguments, &two);
+    let content = std::fs::read(&two).unwrap();
+    let place = content.windows(4).position(|name| name == b"mp4a").unwrap();
+    let mut content = content;
+    content[place..place + 4].copy_from_slice(b"zzzz");
+    std::fs::write(&two, content).unwrap();
+    let item = film.import(&two).await.unwrap();
+    assert!(item.has_audio);
+    assert_eq!(clicks(&sound(&film, &item, 100).await).len(), 3);
+}
+
 /// As a broadcast is recorded. Its clock begins anywhere, and MP2 has no run-up as AAC has.
 const TS: &str = "-fps_mode vfr -c:v libx264 -preset ultrafast -crf 16 -g 15 -pix_fmt yuv420p \
                   -c:a mp2 -b:a 256k";
@@ -250,14 +364,15 @@ async fn an_mpeg_ts_keeps_what_lies_between_its_picture_and_its_sound() {
     }
 }
 
-/// Two recordings of 3 seconds in one file, the second beginning at `start`.
-fn two_recordings(folder: &Path, start: &str) -> std::path::PathBuf {
+/// Two recordings of 3 seconds in one file, whose clocks begin at these times.
+fn two_recordings(folder: &Path, first: &str, second: &str) -> std::path::PathBuf {
     let keep = ",select='not(mod(n\\,4))'";
     let (one, two) = (folder.join("one.ts"), folder.join("two.ts"));
-    counter(3, keep, TS, &one);
-    counter(3, keep, &format!("{TS} -output_ts_offset {start}"), &two);
+    for (start, to) in [(first, &one), (second, &two)] {
+        counter(3, keep, &format!("{TS} -output_ts_offset {start}"), to);
+    }
     let both = [std::fs::read(one).unwrap(), std::fs::read(two).unwrap()].concat();
-    let file = folder.join("both.ts");
+    let file = folder.join(format!("{first} {second}.ts"));
     std::fs::write(&file, both).unwrap();
     file
 }
@@ -265,7 +380,7 @@ fn two_recordings(folder: &Path, start: &str) -> std::path::PathBuf {
 #[tokio::test]
 async fn a_clock_that_jumps_ahead_is_closed_up_for_picture_and_sound_alike() {
     let folder = tempfile::tempdir().unwrap();
-    let file = two_recordings(folder.path(), "63");
+    let file = two_recordings(folder.path(), "0", "63");
     let (_place, film) = Film::new();
     let item = film.import(&file).await.unwrap();
     assert!(matches!(item.length, Some(179..=182)), "{item:?}");
@@ -294,22 +409,35 @@ async fn a_clock_that_jumps_ahead_is_closed_up_for_picture_and_sound_alike() {
 #[tokio::test]
 async fn reading_from_the_middle_shows_what_the_copy_shows_there() {
     let folder = tempfile::tempdir().unwrap();
-    let late = folder.path().join("late.ts");
-    let codecs = format!("{TS} -output_ts_offset 7.5");
-    counter(6, ",select='not(mod(n\\,4))'", &codecs, &late);
-    let jumps = two_recordings(folder.path(), "63");
-    for file in [late, jumps] {
+    let starting = |start: &str| {
+        let file = folder.path().join(format!("{start}.ts"));
+        let codecs = format!("{TS} -output_ts_offset {start}");
+        counter(6, ",select='not(mod(n\\,4))'", &codecs, &file);
+        file
+    };
+    let jumps = two_recordings(folder.path(), "1.4", "63");
+    // The clock of such files starts again at 0 after 26.5 hours, at 95443.7 seconds. FFmpeg takes
+    // one that goes back far for that too.
+    let back = two_recordings(folder.path(), "1000", "1.4");
+    let again = [starting("95439"), starting("95300"), back];
+    let ordinary = [starting("7.5"), jumps.clone()];
+    for file in ordinary.iter().chain(&again) {
         let (_place, film) = Film::new();
-        film.import(&file).await.unwrap();
+        film.import(file).await.unwrap();
         let copy = numbers(&film.cached(".mp4"));
         let go = tokio_util::sync::CancellationToken::new();
-        let found = mw_media::probe(&tools(), &file, &go).await.unwrap();
+        let found = mw_media::probe(&tools(), file, &go).await.unwrap();
         let video = found.video.unwrap();
         let start = (found.clock.start * 1_000_000.0).round() as i64;
-        assert!(start > 1_000_000 && video.file_start == start, "{video:?}");
+        assert_eq!(video.file_start, start);
         for second in [2_u32, 4, 5] {
             // It begins to read a second before, as the pictures there may build on others.
-            let place = found.clock.seek(f64::from(second) - 1.0).to_string();
+            let place = found.clock.seek(f64::from(second) - 1.0);
+            if *file == jumps && second > 4 {
+                // It does not read all that lies before.
+                assert!((62.0..64.0).contains(&place), "{place}");
+            }
+            let place = place.to_string();
             let filter = format!(
                 "{},setpts=PTS-1000,fps=30:round=up:start_time={second},setpts=PTS-STARTPTS",
                 found.clock.picture()
@@ -333,7 +461,7 @@ async fn reading_from_the_middle_shows_what_the_copy_shows_there() {
 #[tokio::test]
 async fn a_clock_that_goes_back_is_refused_with_a_sentence() {
     let folder = tempfile::tempdir().unwrap();
-    let file = two_recordings(folder.path(), "0");
+    let file = two_recordings(folder.path(), "0", "0");
     let (_place, film) = Film::new();
     let refused = film.import(&file).await.unwrap_err().to_string();
     assert_eq!(
@@ -342,6 +470,46 @@ async fn a_clock_that_goes_back_is_refused_with_a_sentence() {
          together. Import each recording as a file of its own."
     );
     assert_eq!((film.media(), film.cache()), (vec![], vec![]));
+}
+
+/// What such a file says of its length can be hours, and would never fit.
+#[tokio::test]
+async fn joined_recordings_need_room_for_what_they_really_hold() {
+    let folder = tempfile::tempdir().unwrap();
+    let ahead = two_recordings(folder.path(), "0", "36000");
+    let back = two_recordings(folder.path(), "1000", "990");
+    let sentence = MediaError::SeveralRecordings.to_string();
+    let (_place, film) = Film::new();
+    pretend_free_space(film.folder(), Some(150 << 20));
+    let item = film.import(&ahead).await.unwrap();
+    assert!(matches!(item.length, Some(179..=182)), "{item:?}");
+    assert_eq!(film.import(&back).await.unwrap_err().to_string(), sentence);
+    pretend_free_space(film.folder(), None);
+
+    let (_place, film) = Film::new();
+    pretend_free_space(film.folder(), Some(150 << 20));
+    let ends: std::sync::Arc<std::sync::Mutex<Vec<_>>> = Default::default();
+    let hearing = ends.clone();
+    let hear = move |number, news| {
+        if let News::Done(end) = news {
+            let end = end.map_err(|error| error.to_string());
+            hearing.lock().unwrap().push((number, end));
+        }
+    };
+    in_time(import_all(&film, &tools(), vec![back, ahead.clone()], hear)).await;
+    let ends = ends.lock().unwrap().clone();
+    assert_eq!(ends.len(), 2, "{ends:?}");
+    assert_eq!(ends[0], (0, Err(sentence)));
+    assert!(matches!(ends[1], (1, Ok(_))), "{ends:?}");
+    // Measured as it is, it can still be too much.
+    let (_place, film) = Film::new();
+    pretend_free_space(film.folder(), Some(100 << 20));
+    let refused = film.import(&ahead).await.unwrap_err();
+    let MediaError::NoRoom { needed, .. } = refused else {
+        panic!("{refused:?}");
+    };
+    assert!(needed < 110 << 20, "{needed}");
+    pretend_free_space(film.folder(), None);
 }
 
 /// As a microphone that loses its connection leaves them.

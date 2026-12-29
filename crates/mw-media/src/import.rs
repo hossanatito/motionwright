@@ -64,12 +64,23 @@ pub async fn import(
     let cancel = library.closed();
     let result = async {
         step(Step::Copying(0.0));
-        let needed = match look(library, tools, file, &cancel).await? {
-            Look::New { needed } => needed,
+        let (needed, is_rough) = match look(library, tools, file, &cancel).await? {
+            Look::New { needed, is_rough } => (needed, is_rough),
             Look::Known(id) => return Ok(id),
         };
-        let mut rooms = Room::for_all(library.folder(), &[needed])?;
-        let room = rooms.remove(0);
+        let mut new = vec![New {
+            number: 0,
+            file: file.to_owned(),
+            needed,
+            is_rough,
+        }];
+        let mut refused = None;
+        let refuse = |_, error| refused = Some(error);
+        let rooms = rooms(library, tools, &mut new, refuse, &cancel).await;
+        if let Some(error) = refused {
+            return Err(error);
+        }
+        let room = rooms?.remove(0);
         bring_in(library, tools, file, Arc::new(step), room, &cancel).await
     };
     or_closed(result.await, &cancel)
@@ -87,38 +98,35 @@ pub async fn import_all(
     let cancel = library.closed();
     let hear = Arc::new(hear);
     let done = |number, result| hear(number, News::Done(or_closed(result, &cancel)));
-    let (mut new, mut needs) = (Vec::new(), Vec::new());
+    let mut new: Vec<New> = Vec::new();
     for (number, file) in files.into_iter().enumerate() {
         match look(library, tools, &file, &cancel).await {
-            Ok(Look::New { needed }) => {
+            Ok(Look::New { needed, is_rough }) => {
                 // The same file a second time is found to be there already.
-                let is_twice = new.iter().any(|(_, other)| *other == file);
-                needs.push(if is_twice { 0 } else { needed });
-                new.push((number, file));
+                let is_twice = new.iter().any(|other| other.file == file);
+                new.push(New {
+                    number,
+                    file,
+                    needed: if is_twice { 0 } else { needed },
+                    is_rough: is_rough && !is_twice,
+                });
             }
             Ok(Look::Known(id)) => done(number, Ok(id)),
             Err(error) => done(number, Err(error)),
         }
     }
-    let rooms = match Room::for_all(library.folder(), &needs) {
+    let refuse = |number, error| done(number, Err(error));
+    let rooms = match rooms(library, tools, &mut new, refuse, &cancel).await {
         Ok(rooms) => rooms,
-        Err(MediaError::NoRoom { needed, free, .. }) => {
-            let files = new.len();
-            for (number, _) in new {
-                let refused = MediaError::NoRoom {
-                    files,
-                    needed,
-                    free,
-                };
-                done(number, Err(refused));
+        Err(error) => {
+            for New { number, .. } in new {
+                done(number, Err(error.clone()));
             }
             return;
         }
-        // It refuses for nothing else.
-        Err(_) => return,
     };
     let mut imports = JoinSet::new();
-    for ((number, file), room) in new.into_iter().zip(rooms) {
+    for (New { number, file, .. }, room) in new.into_iter().zip(rooms) {
         let (library, tools, cancel) = (library.clone(), tools.clone(), cancel.clone());
         let hear = hear.clone();
         imports.spawn(async move {
@@ -148,7 +156,63 @@ enum Look {
     /// It and what is made of it take about this many bytes.
     New {
         needed: u64,
+        /// It can be far less, because the file does not know its length well.
+        is_rough: bool,
     },
+}
+
+/// A file that is going to be copied.
+struct New {
+    /// Its place in the list.
+    number: usize,
+    file: PathBuf,
+    needed: u64,
+    is_rough: bool,
+}
+
+/// Room for all of these files, or for none of them. Before that is refused, those whose length
+/// is not certain are read as a whole and measured. `refuse` hears of the ones that turn out to
+/// be of no use, and they are taken off the list.
+async fn rooms(
+    library: &impl Library,
+    tools: &Tools,
+    new: &mut Vec<New>,
+    mut refuse: impl FnMut(usize, MediaError),
+    cancel: &CancellationToken,
+) -> Result<Vec<Room>, MediaError> {
+    let ask = |new: &[New]| {
+        let needs: Vec<_> = new.iter().map(|file| file.needed).collect();
+        Room::for_all(library.folder(), &needs)
+    };
+    match ask(new) {
+        Err(MediaError::NoRoom { .. }) if new.iter().any(|file| file.is_rough) => {}
+        answer => return answer,
+    }
+    for mut file in std::mem::take(new) {
+        if file.is_rough {
+            let measured = async {
+                let _lane = Lane::files().enter(cancel).await?;
+                let probe = probe(tools, &file.file, cancel).await?;
+                needed_for(library, &probe, &file.file)
+            };
+            match measured.await {
+                Ok(needed) => file.needed = needed,
+                Err(error) => {
+                    refuse(file.number, error);
+                    continue;
+                }
+            }
+        }
+        new.push(file);
+    }
+    ask(new)
+}
+
+/// How many bytes a file and what is made of it take.
+fn needed_for(library: &impl Library, probe: &Probe, file: &Path) -> Result<u64, MediaError> {
+    let size = fs::metadata(file).map_err(MediaError::reading)?.len();
+    let made = expected_bytes(probe, size, library.document().project.frame_rate);
+    Ok(size + made)
 }
 
 /// Refuses a file that cannot be used, before it is copied.
@@ -160,7 +224,7 @@ async fn look(
 ) -> Result<Look, MediaError> {
     // One file after the other is looked at and copied.
     let _lane = Lane::files().enter(cancel).await?;
-    let probe = glance(tools, file, cancel).await?;
+    let found = glance(tools, file, cancel).await?;
     let same = {
         let (library, file, cancel) = (library.clone(), file.to_owned(), cancel.clone());
         blocking(move || already_there(&library, &file, &cancel)).await?
@@ -168,10 +232,10 @@ async fn look(
     if let Some(id) = same {
         return Ok(Look::Known(id));
     }
-    let size = fs::metadata(file).map_err(MediaError::reading)?.len();
-    let made = expected_bytes(&probe, size, library.document().project.frame_rate);
-    let needed = size + made;
-    Ok(Look::New { needed })
+    Ok(Look::New {
+        needed: needed_for(library, &found.probe, file)?,
+        is_rough: found.is_length_rough,
+    })
 }
 
 async fn bring_in(

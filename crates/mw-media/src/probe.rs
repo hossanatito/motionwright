@@ -14,7 +14,7 @@ use crate::MediaError;
 use crate::cache::blocking;
 use crate::clock::{Clock, Moment};
 use crate::colour::Colour;
-use crate::ffmpeg::{PictureFormat, args, ask, input_arguments};
+use crate::ffmpeg::{PictureFormat, args, ask, first_shown, input_arguments};
 use crate::picture;
 
 /// Files that hold times in milliseconds round them, so a time may be this much off, in seconds.
@@ -106,16 +106,24 @@ pub async fn probe(
     file: &Path,
     cancel: &CancellationToken,
 ) -> Result<Probe, MediaError> {
-    look(tools, file, Care::Exact, cancel).await
+    Ok(look(tools, file, Care::Exact, cancel).await?.probe)
 }
 
-/// Finds out whether a file can be used, and about how much it holds. It reads no more than the
-/// file's beginning, so the times are only what the file tells of itself.
+/// What a quick look finds.
+pub(crate) struct Glance {
+    pub probe: Probe,
+    /// The length can be far off: an MPEG file tells only when it begins and ends, and one that
+    /// was joined of several can have hours in between of which it holds nothing.
+    pub is_length_rough: bool,
+}
+
+/// Finds out whether a file can be used, and about how much it holds. It reads the file only until
+/// there is something to show and to hear, so the times are what the file tells of itself.
 pub(crate) async fn glance(
     tools: &Tools,
     file: &Path,
     cancel: &CancellationToken,
-) -> Result<Probe, MediaError> {
+) -> Result<Glance, MediaError> {
     look(tools, file, Care::Quick, cancel).await
 }
 
@@ -130,7 +138,7 @@ async fn look(
     file: &Path,
     care: Care,
     cancel: &CancellationToken,
-) -> Result<Probe, MediaError> {
+) -> Result<Glance, MediaError> {
     let path = file.to_owned();
     let sniffed = blocking(move || {
         let sniffed = sniff(&path)?;
@@ -140,7 +148,10 @@ async fn look(
         Ok(sniffed)
     });
     match sniffed.await? {
-        Sniffed::Picture(format) => probe_picture(tools, file, format, cancel).await,
+        Sniffed::Picture(format) => Ok(Glance {
+            probe: probe_picture(tools, file, format, cancel).await?,
+            is_length_rough: false,
+        }),
         Sniffed::Other => probe_other(tools, file, care, cancel).await,
     }
 }
@@ -305,7 +316,16 @@ async fn probe_picture(
     let input = input_arguments(file, Some(format));
     let answer = answer(tools, questions, input, cancel).await?;
     let frame = answer.frames.first().ok_or(MediaError::Unknown)?;
-    let (width, height) = turned(frame.width, frame.height, &frame.side_data_list);
+    let (width, height) = match format {
+        // Only newer versions of FFmpeg heed how such a picture was held. What counts is what the
+        // one does that makes the window's picture and the export.
+        PictureFormat::Png | PictureFormat::Webp => {
+            let input = input_arguments(file, Some(format));
+            let shown = first_shown(tools, input, 0, cancel).await?;
+            shown.ok_or(MediaError::Unknown)?
+        }
+        _ => turned(frame.width, frame.height, &frame.side_data_list),
+    };
     if width == 0 || height == 0 {
         return Err(MediaError::Unknown);
     }
@@ -336,7 +356,7 @@ async fn probe_other(
     file: &Path,
     care: Care,
     cancel: &CancellationToken,
-) -> Result<Probe, MediaError> {
+) -> Result<Glance, MediaError> {
     const FIELDS: &str = "format=format_name,start_time,duration:\
         stream=index,codec_type,codec_name,channels,width,height,sample_aspect_ratio,pix_fmt,field_order,\
         color_range,color_space,color_transfer,color_primaries,avg_frame_rate,start_time,duration:\
@@ -378,10 +398,19 @@ async fn probe_other(
             break;
         }
     }
+    if video.is_some() && sound.is_none() {
+        for stream in &answer.streams {
+            let is_sound = stream.codec_type == "audio";
+            if is_sound && !is_empty(tools, file, stream.index, cancel).await? {
+                return Err(MediaError::UnusableSound);
+            }
+        }
+    }
     let start = seconds(&answer.format.start_time).unwrap_or(0.0);
     let mut names = answer.format.format_name.split(',');
     // Such files have a clock of their own, and are simply joined.
     let is_mpeg = matches!(names.next(), Some("mpegts" | "mpeg"));
+    let is_length_rough = is_mpeg && care == Care::Quick;
     let mut streams = Vec::from_iter(video.map(|video| video.index));
     streams.extend(sound.map(|sound| sound.stream));
     let mut clock = Clock::starting_at(start);
@@ -396,7 +425,7 @@ async fn probe_other(
             // Such as a film whose picture lies in another file.
             return Err(MediaError::Unknown);
         }
-        return Ok(Probe {
+        let probe = Probe {
             kind: MediaKind::Audio,
             picture: None,
             width: None,
@@ -410,6 +439,10 @@ async fn probe_other(
             sound,
             is_see_through: false,
             clock,
+        };
+        return Ok(Glance {
+            probe,
+            is_length_rough,
         });
     };
 
@@ -439,7 +472,7 @@ async fn probe_other(
     let (width, height) = turned(wide, stream.height, &stream.side_data_list);
     let text = |field: &Option<String>| field.clone().unwrap_or_default();
     let order = stream.field_order.as_deref();
-    Ok(Probe {
+    let probe = Probe {
         kind: MediaKind::Video,
         picture: None,
         width: Some(width),
@@ -467,37 +500,42 @@ async fn probe_other(
         sound,
         is_see_through: false,
         clock,
+    };
+    Ok(Glance {
+        probe,
+        is_length_rough,
     })
 }
 
-/// Whether something of a stream can really be decoded. A film can be only a list of pictures
-/// that lie in other files, which are not opened.
+/// Whether something of a stream can really be shown or heard. A film can be only a list of
+/// pictures that lie in other files, which are not opened.
 async fn shows_something(
     tools: &Tools,
     file: &Path,
     stream: u32,
     cancel: &CancellationToken,
 ) -> Result<bool, MediaError> {
-    let mut questions = args(["-select_streams", &stream.to_string()]);
-    // The first ones may need others that were cut off.
-    questions.extend(args(["-read_intervals", "%+#30"]));
-    questions.extend(args([
-        "-show_entries",
-        "frame=media_type",
-        "-of",
-        "csv=p=0",
-    ]));
-    let mut frames = 0;
-    let input = input_arguments(file, None);
-    let asked = ask(tools, questions, input, cancel, |line| {
-        if !line.trim().is_empty() {
-            frames += 1;
-        }
-    });
-    match asked.await {
-        Ok(()) | Err(MediaError::NotPrepared { .. }) => Ok(frames > 0),
-        Err(error) => Err(error),
+    let shown = first_shown(tools, input_arguments(file, None), stream, cancel).await?;
+    Ok(shown.is_some())
+}
+
+/// Whether a stream of which nothing is shown has nothing to show: there is nothing in it, or the
+/// file says to leave out all of it, as when a video was cut after its sound had ended. If not,
+/// it cannot be read.
+async fn is_empty(
+    tools: &Tools,
+    file: &Path,
+    stream: u32,
+    cancel: &CancellationToken,
+) -> Result<bool, MediaError> {
+    if packets(tools, file, &[stream], cancel).await?.is_empty() {
+        return Ok(true);
     }
+    // Only an MP4 or MOV can say so. FFmpeg refuses the option for others.
+    let mut input = args(["-ignore_editlist", "1"]);
+    input.extend(input_arguments(file, None));
+    let hidden = first_shown(tools, input, stream, cancel).await?;
+    Ok(hidden.is_some())
 }
 
 /// Everything that the file holds of some streams, as it lies there. The whole file is read for
