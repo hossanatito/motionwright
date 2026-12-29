@@ -152,11 +152,11 @@ async function openWithDevTools(port, begin) {
 
   const app = startApp(program);
   const close = async () => {
-    app.stop();
     // Logged, not thrown, so that it does not hide what went wrong before it.
+    await app.stop().catch((error) => console.error(error.message));
     await until(
       async () => !(await pages()),
-      () => "The app did not close",
+      () => "The app's browser did not close",
     ).catch((error) => console.error(error.message));
   };
 
@@ -292,6 +292,8 @@ console.log("The app becomes ready.");
 
 /** What the app writes when its window is refused at first. src/window.rs has the same words. */
 const REFUSED = "The window could not be opened yet";
+/** The beginning of the message that it shows when it gives up. */
+const NO_WINDOW = "MotionWright could not open its window";
 
 /** Takes the browser that the app's window needs. Answers with what lets it go. */
 async function holdBrowser() {
@@ -369,15 +371,12 @@ async function waitForTheBrowser() {
   }
 }
 
-/** The window that a program shows: its handle, or 0 without one. */
-function windowOf({ pid }) {
-  const { stdout } = powershell(`(Get-Process -Id ${pid}).MainWindowHandle`);
-  return Number(stdout);
-}
-
-function powershell(...args) {
-  const mode = args[0].endsWith(".ps1") ? "-File" : "-Command";
-  return spawnSync("pwsh", ["-NoProfile", mode, ...args], { encoding: "utf8", timeout: LIMIT_MS });
+/** Closes the message of a program that has these words. Answers with all that its windows say. */
+function closeMessage({ pid }, words) {
+  const script = fileURLToPath(new URL("windows/close-message.ps1", import.meta.url));
+  const args = ["-NoProfile", "-File", script, String(pid), words];
+  const { stdout, stderr } = spawnSync("pwsh", args, { encoding: "utf8", timeout: LIMIT_MS });
+  return `${stdout ?? ""}${stderr ?? ""}`;
 }
 
 async function giveUpOnTheBrowser() {
@@ -385,21 +384,17 @@ async function giveUpOnTheBrowser() {
   const app = startApp(program);
   try {
     await waitForRefusal(app);
-    const shown = await until(
+    // Other windows come before it: the first one, which is still empty, and the later tries.
+    let shown = "";
+    await until(
       () => {
         app.checkRunning();
-        return windowOf(app.process);
+        shown = closeMessage(app.process, NO_WINDOW);
+        return shown.includes(NO_WINDOW);
       },
-      () => "The app did not say that it cannot open its window",
+      () => `The app did not say that it cannot open its window. Its windows say: ${shown}`,
       2 * LIMIT_MS,
     );
-    const reader = fileURLToPath(new URL("windows/read-window.ps1", import.meta.url));
-    const { stdout } = powershell(reader, String(shown));
-    if (!stdout.includes("could not open its window")) {
-      throw new Error(`The app did not say that it cannot open its window, but: ${stdout}`);
-    }
-    // This is what its only button does too.
-    powershell(`(Get-Process -Id ${app.process.pid}).CloseMainWindow()`);
     await until(
       () => app.hasEnded(),
       () => "The app did not end after its message",
@@ -411,7 +406,7 @@ async function giveUpOnTheBrowser() {
     report();
     throw error;
   } finally {
-    app.stop();
+    await app.stop().catch((error) => console.error(error.message));
     await letGo();
   }
 }

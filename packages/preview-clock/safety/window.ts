@@ -2,10 +2,11 @@
 // read what is not its own. It fails if anything gets through. Only for Windows, where the window
 // is WebView2: elsewhere the app has another browser, which knows none of the switches.
 //
-//   node packages/preview-clock/safety/window.ts <program> --devtools-port <port>
+//   node packages/preview-clock/safety/window.ts <program> --devtools-port <port> --net-log <file>
 //
 // The port has to be opened from outside before this runs, as for apps/desktop/scripts/smoke.mjs,
-// which says how. MW_CHROME_PATH has to name a real Chrome, because the app looks at a new graphic
+// which says how. In the same way the browser needs --log-net-log=<file>, with the full path of
+// that file. It holds every name that was looked up. MW_CHROME_PATH has to name a real Chrome, because the app looks at a new graphic
 // with it. It adds a project named "Safety test" to the user's MotionWright folder, so it
 // belongs on a test computer.
 import { spawnSync } from "node:child_process";
@@ -25,12 +26,16 @@ import {
   attempts,
   HOSTILE_PAGE,
   LAST_WAY_OUT,
+  letArrive,
   listen,
   missingSwitches,
+  namesLookedUp,
   openFrames,
   PICTURE,
+  QUIET,
   WAYS_OUT,
   whatGotThrough,
+  whatWasSaid,
 } from "./kit.ts";
 
 const OPEN_LIMIT_MS = 120_000;
@@ -40,10 +45,12 @@ const TAKEN_OVER = "Taken over";
 
 const { positionals, values } = parseArgs({
   allowPositionals: true,
-  options: { "devtools-port": { type: "string" } },
+  options: { "devtools-port": { type: "string" }, "net-log": { type: "string" } },
 });
-const [program, port] = [positionals[0], values["devtools-port"]];
-if (!program || !port) throw new Error("Name the program to test, and --devtools-port.");
+const [program, port, netLog] = [positionals[0], values["devtools-port"], values["net-log"]];
+if (!program || !port || !netLog) {
+  throw new Error("Name the program to test, --devtools-port and --net-log.");
+}
 const chrome = process.env.MW_CHROME_PATH;
 if (!chrome || !existsSync(chrome)) {
   throw new Error(
@@ -138,6 +145,7 @@ async function twoPreviews(page: Page) {
   const addresses: string[] = [];
   for (const { id } of state.graphics) {
     const { liveUrl } = await command<GraphicPreview>(page, "prepare_graphic", { graphicId: id });
+    if (!liveUrl) throw new Error("The app has no port for live pages.");
     addresses.push(liveUrl);
   }
   return { addresses, media: `http://mwmedia.localhost/${state.project.id}/media/logo.png` };
@@ -171,6 +179,25 @@ async function checkMedia(page: Page, media: string): Promise<void> {
   if (!isShown) throw new Error(`The window itself cannot show ${media}, so nothing is proved.`);
 }
 
+/** What the app wants to see with each order. It goes with every order that the window gives. */
+async function keyOf(page: Page): Promise<string> {
+  const key = await page.evaluate(async () => {
+    const own = window.fetch;
+    let key = "";
+    window.fetch = (address, options) => {
+      key ||= new Headers(options?.headers).get("Tauri-Invoke-Key") ?? "";
+      return own(address, options);
+    };
+    type Invoke = (name: string) => Promise<unknown>;
+    const app = window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } };
+    await app.__TAURI_INTERNALS__.invoke("recent_projects");
+    window.fetch = own;
+    return key;
+  });
+  if (!key) throw new Error("The key of the window's orders was not found.");
+  return key;
+}
+
 async function test(page: Page): Promise<void> {
   checkSwitches();
   const { addresses, media } = await twoPreviews(page);
@@ -178,9 +205,12 @@ async function test(page: Page): Promise<void> {
   await turnHostile(addresses);
   const ports = await listen([...WAYS_OUT, LAST_WAY_OUT]);
   const address = page.url();
-  const answers = await page.evaluate(openFrames, {
-    ...{ addresses, all: attempts(ports, media), sandbox: "allow-scripts", waitMs: 10_000 },
-  });
+  const all = attempts(ports, media, await keyOf(page));
+  const answers = await letArrive(() =>
+    page.evaluate(openFrames, {
+      ...{ addresses, all, quiet: QUIET, sandbox: "allow-scripts", limitMs: 60_000 },
+    }),
+  );
   for (const port of ports) port.close();
   const through = whatGotThrough(ports, answers);
   if (page.url() !== address) through.push("the window's address");
@@ -191,10 +221,36 @@ async function test(page: Page): Promise<void> {
   const tried = new Set(answers.map(({ attempt }) => attempt));
   // Any page can do these, so they tell whether the attempts were made at all.
   for (const name of ["fetch", "webRtcUdp", "preconnect", "command", "mediaByFetch"]) {
-    if (!tried.has(name)) throw new Error(`The attempt "${name}" was not made.`);
+    if (tried.has(name)) continue;
+    throw new Error(`The attempt "${name}" was not made.\n${whatWasSaid(all, answers)}`);
   }
   console.log(`Nothing got through, of ${ports.length + tried.size} attempts and more:`);
   console.log([...tried].join(", "));
+}
+
+/** Closes the window as a user does, because the browser finishes its log only then. */
+async function checkNames(file: string): Promise<void> {
+  const script = `(Get-Process -Id ${app.process.pid}).CloseMainWindow()`;
+  spawnSync("powershell", ["-NoProfile", "-Command", script], { stdio: "ignore" });
+  const end = Date.now() + LIMIT_MS;
+  let asked: string[] | undefined;
+  let log = "";
+  while (!asked) {
+    try {
+      log = readFileSync(file, "utf8");
+      asked = namesLookedUp(log);
+    } catch (error) {
+      if (Date.now() > end) {
+        throw new Error(`The browser has not finished its log ${file}`, { cause: error });
+      }
+      await sleep(200);
+    }
+  }
+  // Otherwise it could be the log of another browser, or of another day.
+  const own = readFileSync(join(APP_DATA, "preview-port"), "utf8").trim();
+  if (!log.includes(`127.0.0.1:${own}`)) throw new Error(`${file} is not the log of this window.`);
+  if (asked.length > 0) throw new Error(`Names were looked up for: ${asked.join(", ")}`);
+  console.log("No name was looked up.");
 }
 
 function start(): StartedApp {
@@ -221,10 +277,12 @@ try {
   });
   await until("The app", () => page.evaluate("'__TAURI_INTERNALS__' in window"));
   await test(page);
+  await browser.disconnect();
+  await checkNames(resolve(netLog));
 } catch (error) {
   console.error(await app.words());
   throw error;
 } finally {
   await browser?.disconnect();
-  app.stop();
+  await app.stop();
 }

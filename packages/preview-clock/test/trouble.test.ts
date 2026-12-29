@@ -2,8 +2,8 @@
 import { describe, expect, test, vi } from "vitest";
 import { stripAt } from "./material.ts";
 import type { Api, Look } from "./page.ts";
-import { clip, footage, project, track } from "./project.ts";
-import { field, isAt, look, page, told, toldTimes, useScene } from "./scene.ts";
+import { clip, footage, graphic, project, track } from "./project.ts";
+import { field, isAt, look, page, title, told, toldTimes, useScene } from "./scene.ts";
 
 // A busy computer takes its time to start Chrome, and to load a video anew.
 vi.setConfig({ testTimeout: 120_000 });
@@ -195,6 +195,71 @@ describe("a file that cannot be read for a while", () => {
   });
 });
 
+// The live pages share one process of the browser, so one that never ends stops all of them.
+describe("a graphic that never ends drawing", () => {
+  /** Two graphics that play live, and one of them is `name`. */
+  async function openTwo(name: "loops" | "never") {
+    const opened = await open();
+    const { address } = opened.server;
+    const bad = graphic(name, 300);
+    // The first to be loaded, and the first to be asked for each frame.
+    const badClip = clip(bad);
+    const state = project(look, {
+      ...{ media: [], graphics: [bad, title] },
+      tracks: [track("graphics", badClip), track("graphics", clip(title))],
+    });
+    const live = (name: string) => ({
+      ...{ key: name, liveUrl: `${address}/${name}/index.html`, renderedUrl: null },
+    });
+    const graphics = { [name]: live(name), title: live("title") };
+    await opened.run(
+      (preview, state, answers) => preview.open(state, answers, { liveGraphics: true }),
+      ...([state, { views: {}, sounds: {}, graphics }] as const),
+    );
+    return { ...opened, badClip };
+  }
+
+  const hasStopped = (preview: Api) => preview.words().includes("This graphic has stopped.");
+
+  test("is stopped and named, and the others go on", async () => {
+    const { run, until, badClip, server } = await openTwo("loops");
+    await until("the first frame", isAt, 0, page, "loops/index.html");
+    await run((preview) => preview.stage.seek(120));
+    await until("the healthy one", isAt, 120, page);
+    await until("the words", hasStopped);
+    expect(await run((preview) => preview.words())).toEqual(["This graphic has stopped."]);
+    await run((preview) => preview.stage.seek(130));
+    await until("the healthy one again", isAt, 130, page);
+    const events = await run((preview) =>
+      preview.events.filter(({ event }) => event === "problem"),
+    );
+    expect(events.map(({ payload }) => payload)).toEqual([
+      { clipId: badClip.id, message: "This graphic has stopped." },
+    ]);
+
+    // Its render ends the problem.
+    const event = { graphicId: "loops", key: "loops", url: `${server.address}/title.webm` };
+    await run((preview, event) => preview.send("rendered", event), event);
+    await until("its render", isAt, 130, page, "title.webm");
+    await until("the end of the problem", toldTimes, 2);
+    expect(await run((preview) => preview.words())).toEqual([]);
+  });
+
+  test("is stopped too when it never drew anything", async () => {
+    const { run, until } = await openTwo("never");
+    await until("a word", (preview) => preview.words().length > 0);
+    expect(await run((preview) => [...new Set(preview.words())])).toEqual([
+      "Getting this graphic ready.",
+    ]);
+    await run((preview) => preview.stage.seek(7));
+    await until("the healthy one", isAt, 7, page);
+    await until("the words", hasStopped);
+    expect(await run((preview) => preview.words())).toEqual(["This graphic has stopped."]);
+    await run((preview) => preview.stage.play());
+    expect(await run((preview) => preview.watchFrames("title/index.html", 11))).toBe(11);
+  });
+});
+
 describe("the computer's sound output", () => {
   test("that stops is started again, and the project loses no time", async () => {
     const { run, until } = await openAll();
@@ -235,6 +300,31 @@ describe("the computer's sound output", () => {
     await run((preview) => preview.stage.pause());
     await until("the second rest", rests);
     expect(await run(told)).toEqual([]);
+  });
+
+  test("plays from the right place after a rest, without a gap", async () => {
+    const { run, until, server } = await openAll();
+    const rests = (preview: Api) => preview.output() === "suspended";
+    await run((preview) => preview.record());
+    for (const from of [90, 137]) {
+      await until("a rest", rests);
+      await run((preview, from) => preview.stage.seek(from), from);
+      await run((preview) => preview.stage.play());
+      await until("two seconds", (preview, from) => preview.stage.frame > from + 60, from);
+      await run((preview) => preview.stage.pause());
+      await until("the next rest", rests);
+      const { shift, exact, rest } = await run(
+        async (preview, url, sample) =>
+          preview.compareRecording(await preview.samples(url), sample),
+        `${server.address}/music.wav`,
+        from * 1600,
+      );
+      // The very first sample is silent, as it starts softly.
+      expect(Math.abs(shift)).toBeLessThanOrEqual(1);
+      expect(exact).toBeGreaterThan(2 * 48_000);
+      // Its soft end, and what is left of the last block.
+      expect(rest).toBeLessThan(0.03 * 48_000);
+    }
   });
 });
 

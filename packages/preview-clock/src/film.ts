@@ -140,6 +140,7 @@ export class Film {
    */
   follow(clip: Clip, position: number, now: number, isAway: boolean): void {
     const { sourceLength, refresh, framesPerSecond, group } = this.#options;
+    const { slowness } = refresh;
     const before = this.#clip;
     this.#clip = clip;
     this.#clock = { position, at: now };
@@ -173,13 +174,13 @@ export class Film {
     else if (video.ended) this.#rescue.begin(now);
     else if (!isAway && !video.seeking) {
       const claimed = this.#placeOf(video.currentTime * framesPerSecond);
-      const next = this.#steering.decide({ now, position, claimed, rate: this.#rate });
+      const next = this.#steering.decide({ now, position, claimed, rate: this.#rate, slowness });
       if (next === "seek") this.#jump(this.#steering.target(position, Math.min(end, sourceEnd)));
       else if (next !== this.#rate) this.#setRate(next);
     }
     group.add(this.#steering);
     if (isAway) return;
-    const isLate = this.#isHidden && now - this.#hiddenSince > HIDDEN_LIMIT_MS;
+    const isLate = this.#isHidden && now - this.#hiddenSince > HIDDEN_LIMIT_MS * slowness;
     this.#mend(now, isLate);
   }
 
@@ -201,8 +202,9 @@ export class Film {
 
   /** A new video for one that has starved. One that could not be read has its own time for that. */
   #mend(now: number, isLate: boolean): void {
-    if (!this.#hasFailed && this.#rescue.mustRenew(now)) this.#renew();
-    this.#setLost(!this.#hasFailed && (isLate || this.#rescue.isLost(now)));
+    const { slowness } = this.#options.refresh;
+    if (!this.#hasFailed && this.#rescue.mustRenew(now, slowness)) this.#renew();
+    this.#setLost(!this.#hasFailed && (isLate || this.#rescue.isLost(now, slowness)));
   }
 
   #join(clip: Clip, position: number, now: number): void {
@@ -312,7 +314,7 @@ export class Film {
       if (isOld()) return;
       const frame = Math.round(mediaTime * framesPerSecond);
       this.#steering.announce(this.#placeOf(frame), expectedDisplayTime);
-      this.#rescue.sawFrame(performance.now());
+      this.#rescue.sawFrame(performance.now(), this.#options.refresh.slowness);
       if (this.#isHidden && this.#isPlaying && this.#isDue(frame, expectedDisplayTime)) {
         this.#uncover();
       }

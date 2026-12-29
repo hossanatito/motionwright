@@ -42,12 +42,16 @@ export async function openStage(
 <script type="module" src="page.js"></script>`,
   );
   const server = await serve(folder, trouble);
-  const browser = await openChrome(args);
+  const names = "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost";
+  const browser = await openChrome([names, ...args]);
   const page = await browser.newPage();
   const mistakes: string[] = [];
   page.on("pageerror", (error) => mistakes.push(String(error)));
   await page.setViewport(size);
-  await page.goto(`${server.address}/index.html`);
+  // The media and the graphics are of another site than the stage, as in the app. The graphics then
+  // have a process of their own, and are drawn only where they can be seen.
+  const address = server.address.replace("127.0.0.1", "localhost");
+  await page.goto(`${address}/index.html`);
   await page.waitForFunction("globalThis.preview");
 
   const run: Opened["run"] = (work, ...args) =>

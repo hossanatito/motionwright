@@ -139,7 +139,7 @@ it("marks each line of an engine's own words, and none of a graphic's", async ()
   ]);
 });
 
-it("does not let a page pass its words off as the helper's", async () => {
+it("does not let a page pass its words off as the helper's, or as ours", async () => {
   const root = await mkdtemp(join(tmpdir(), "mw-helper-"));
   try {
     const { log: _, logGraphic: __, ...ctx } = { ...testContext(), workDir: root };
@@ -168,9 +168,14 @@ it("does not let a page pass its words off as the helper's", async () => {
       await handlers["engine/describe"]?.({ ...asked, request: { folder, frameRate } }, job);
       const still = (frame: number) =>
         handlers["engine/still"]?.({ ...asked, request: { ...target, frame, output } }, job);
-      await expect(still(3)).rejects.toThrow("two");
+      const told = async (frame: number) => String(await still(frame)?.catch((error) => error));
+      // The user sees our sentences only, and never a word of the graphic.
+      const three = await told(3);
       // This frame can be drawn, which leaves the promise that nothing catches.
-      await expect(still(0)).rejects.toThrow("as it started");
+      const zero = await told(0);
+      const ours = "One of this graphic's scripts has an error (src/index.html, line";
+      expect(three).toBe(`Error: Frame 3 could not be drawn. ${ours} 8).`);
+      expect(zero).toBe(`Error: ${ours} 6).`);
     });
     expect(lines.filter((line) => line.includes("secret")).length).toBeGreaterThan(4);
     expect(lines.filter((line) => !line.startsWith("[helper] hyperframes: "))).toEqual(

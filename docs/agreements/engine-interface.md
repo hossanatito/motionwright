@@ -173,6 +173,8 @@ The page follows; it never leads. It does not play by itself. The editor's clock
 - Each side ignores messages it cannot read. The page listens only to its parent window, and the editor only to the window of its own preview frame. The editor must check the window and not the origin: every isolated page has the origin `"null"`.
 - The newest frame asked for wins, on both sides, also when it is asked for before the page is ready.
 - **The editor sets a time limit** for `ready` and for `shown`, and says that the preview does not work when it passes. A page can fail without a word: a script that does not load cannot report it. Chrome also stops animation frames in a hidden preview, so the limit counts only while the preview can be seen. It has to be longer than the 90 seconds a page may wait for a slow computer, as the page then says so itself.
+- **A frame that waits to be shown is see-through, and never `visibility: hidden`.** The previews come from another site than the window, and Chrome draws no such frame while it is hidden. It would wait for its first `shown` for ever.
+- **All live previews share one process.** One that never ends drawing stops all of them. The editor then takes every frame away, which ends the process, loads them again one by one, and gives up the one that stops again.
 
 ### The two files that speak them
 
@@ -231,11 +233,11 @@ default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval'; object-src 'none';
 | `--webrtc-ip-handling-policy=disable_non_proxied_udp` | WebRTC's UDP packets, which go around a proxy |
 | `--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1` | Name lookups. WebRTC looks up the name of a TURN server reached over TCP even with the other two, and a graphic could put data in that name |
 
-A test in `packages/engine-api/test/follow.test.ts` counts the UDP packets and name lookups that WebRTC gets out of Chrome with and without them. The similar switch `--force-webrtc-ip-handling-policy` had no effect in Chrome 159. None of the three has been tried in WebView2, whose version changes on its own: the app needs the same test there.
+A test in `packages/engine-api/test/follow.test.ts` counts the UDP packets and name lookups that WebRTC gets out of Chrome with and without them. The similar switch `--force-webrtc-ip-handling-policy` had no effect in Chrome 159. WebView2's version changes on its own, so `window.ts`, described below, makes the same test in the app's window.
 
 The app's window is started with these three and a fourth, `--proxy-bypass-list=<-loopback>;127.0.0.1:<port>`, where the port is that of the preview server. Without it Chrome goes straight to every address of this computer, so a graphic could reach any server on it. One thing is turned off for the previews: Chrome's own check `LocalNetworkAccessChecks` keeps a page at `http://tauri.localhost`, where the app's window is on Windows, from showing anything that this computer serves. The four switches do what it did for us, and more: with it off, still nothing gets out. All of this is in `apps/desktop/src-tauri/browser-args.json`.
 
-`packages/preview-clock/safety` lets a graphic loose that tries every way out we know, and tries to read what is not its own. `safety.test.ts` does it in Chrome, once with and once without protection. `window.ts` does it in the window of a built app on Windows, and says how to start it. A new way out belongs in `hostile.html`.
+`packages/preview-clock/safety` lets a graphic loose that tries every way out we know, and tries to read what is not its own. `safety.test.ts` does it in Chrome, once with and once without protection. `window.ts` does it in the window of a built app on Windows, and says how to start it. Both also read the browser's network log, where a name that was looked up would be. A new way out belongs in `hostile.html`.
 
 Renders run with the same limits.
 

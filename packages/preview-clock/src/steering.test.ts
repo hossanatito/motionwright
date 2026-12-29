@@ -20,6 +20,9 @@ interface Start {
   /** How long a jump takes, and how long the one frame it gives stands before the others follow. */
   seekMs?: number;
   flowMs?: number;
+  /** The highest rate that the decoder manages, whatever is asked of it. */
+  most?: number;
+  slowness?: number;
 }
 
 let random = 1;
@@ -44,6 +47,7 @@ class SimulatedVideo {
     this.#start = {
       ...{ hz: 60, fps: 30, speed: 1, ahead: 0, misleading: 0, noise: 0, phase: 0 },
       ...{ stallAt: Infinity, stallMs: Infinity, seekMs: 0, flowMs: 0 },
+      ...{ most: Infinity, slowness: 1 },
       ...start,
     };
     const { hz, fps, speed, ahead, phase } = this.#start;
@@ -61,6 +65,7 @@ class SimulatedVideo {
 
   refresh(at: number): void {
     const { hz, fps, misleading, noise, stallAt, stallMs, seekMs, flowMs } = this.#start;
+    const { most, slowness } = this.#start;
     if (this.#seek) {
       if (at < this.#seek.doneAt) return; // Nothing is shown, and nothing is asked of it.
       this.#place = this.#seek.to;
@@ -77,14 +82,15 @@ class SimulatedVideo {
     }
     const position = (at * fps) / 1000;
     const claimed = this.#place + misleading;
-    const next = this.steering.decide({ now: at, position, claimed, rate: this.#rate });
+    const rate = this.#rate;
+    const next = this.steering.decide({ now: at, position, claimed, rate, slowness });
     if (next !== this.#rate) this.decisions.push({ at, next });
     this.#rate = next === "seek" ? 1 : next;
     if (next === "seek") {
       this.#seek = { doneAt: at + seekMs, to: this.steering.target(position, Infinity) };
     }
     const stands = at < this.#heldUntil || (at >= stallAt && at < stallAt + stallMs);
-    if (!stands) this.#place += (fps / hz) * this.#rate;
+    if (!stands) this.#place += (fps / hz) * Math.min(most, this.#rate);
   }
 
   /** How far ahead of the clock it is, whatever is shown. */
@@ -286,6 +292,35 @@ describe("footage that stands still while it should play", () => {
   });
 });
 
+describe("on a computer that is too slow", () => {
+  /** For what part of a minute it is asked to play faster than usual, and how often to jump. */
+  function strain(start: Start) {
+    random = 1;
+    const video = new SimulatedVideo({ seekMs: 500, flowMs: 500, ...start });
+    let faster = 0;
+    let rate: number | "seek" = 1;
+    for (let at = 0; at < 60_000; at += 1000 / 60) {
+      video.refresh(at);
+      rate = video.decisions.at(-1)?.next ?? 1;
+      if (rate !== "seek" && rate > 1.05) faster += 1000 / 60;
+    }
+    return { faster: faster / 60_000, jumps: video.jumps.length };
+  }
+
+  test.each([0.7, 0.9, 1])("a decoder that manages %d times the speed gets a rest", (most) => {
+    // It would be asked to hurry nearly all the time, and only get further behind.
+    expect(strain({ most, ahead: -10 }).faster).toBeLessThan(0.3);
+  });
+
+  test("a video may be off for longer before it jumps", () => {
+    const stop = { stallAt: 430, stallMs: 2500 };
+    expect(strain(stop).jumps).toBeGreaterThan(0);
+    expect(strain({ ...stop, slowness: 3 }).jumps).toBe(0);
+    // But not without end.
+    expect(strain({ ...stop, stallMs: 5000, slowness: 10 }).jumps).toBeGreaterThan(0);
+  });
+});
+
 describe("steering", () => {
   const MS = 1000 / 30;
   const make = () => {
@@ -454,5 +489,17 @@ describe("the rescue of a video that jumps cannot get going", () => {
     expect(lostFrom).toBeCloseTo(13, 0);
     expect(lostUntil).toBeGreaterThan(29);
     expect(lostUntil).toBeLessThan(31);
+  });
+
+  test("comes later on a slow computer, where frames only take longer", () => {
+    const rescue = new Rescue();
+    rescue.begin(0);
+    expect([rescue.mustRenew(14_900, 3), rescue.isLost(23_900, 3)]).toEqual([false, false]);
+    expect([rescue.mustRenew(15_100, 3), rescue.isLost(24_100, 3)]).toEqual([true, true]);
+    expect(rescue.mustRenew(45_000, 3)).toBe(false);
+    expect(rescue.mustRenew(45_200, 3)).toBe(true);
+    // Frames 900 ms apart are then still a video that plays.
+    for (let at = 46_000; at < 52_000; at += 900) rescue.sawFrame(at, 3);
+    expect(rescue.isLost(52_000, 3)).toBe(false);
   });
 });

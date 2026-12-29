@@ -52,6 +52,8 @@ Document.prototype.createElement = function (this: Document, ...args: [string]) 
   const element = createElement.apply(this, args);
   if (element instanceof HTMLVideoElement) {
     videos.add(element);
+    // The tests read its pictures, and it is of another site.
+    element.crossOrigin = "anonymous";
     element.addEventListener("loadstart", () => {
       if (element.src) named.push(nameOfUrl(element.src));
     });
@@ -130,27 +132,25 @@ globalThis.AudioContext = class extends AudioContext {
     return isOutputStuck ? new Promise(() => {}) : resume.call(this);
   }
 };
-/** How many files are being fetched. */
-let fetching = 0;
-const { fetch: realFetch } = globalThis;
-globalThis.fetch = async (...args) => {
-  fetching++;
-  try {
-    const response = await realFetch(...args);
-    // The answer counts only once it has been read.
-    const bytes = await response.arrayBuffer();
-    const { status, headers } = response;
-    return new Response(bytes.byteLength > 0 ? bytes : null, { status, headers });
-  } finally {
-    fetching--;
+/** All that has been connected to a sound output, for the recording. */
+const heardNodes = new Set<AudioNode>();
+let recorder: AudioWorkletNode | undefined;
+const connect = AudioNode.prototype.connect as (this: AudioNode, to: AudioNode) => AudioNode;
+AudioNode.prototype.connect = function (this: AudioNode, ...args: [AudioNode]) {
+  if (args[0] === outputs.at(-1)?.destination) {
+    heardNodes.add(this);
+    if (recorder) connect.call(this, recorder);
   }
-};
-const fetched = async () => {
-  do await new Promise((done) => setTimeout(done, 0));
-  while (fetching > 0);
-  // What was waiting for the last of them goes on first.
-  await new Promise((done) => setTimeout(done, 0));
-};
+  return connect.apply(this, args);
+} as unknown as typeof AudioNode.prototype.connect;
+const RECORDER = `registerProcessor("recorder", class extends AudioWorkletProcessor {
+  process([[left]]) {
+    this.port.postMessage({ frame: currentFrame, left: left ?? new Float32Array(128) });
+    return true;
+  }
+});`;
+/** What went to the output, and the time of its first sample there, in samples. */
+let recorded: { frame: number; left: Float32Array }[] = [];
 
 let stage: Stage;
 let answers: Answers;
@@ -236,7 +236,8 @@ export const api = {
     const shown: Record<string, number> = {};
     for (const element of document.querySelectorAll("#stage video, #stage iframe")) {
       const { src } = element as HTMLVideoElement;
-      if (!src || getComputedStyle(element).visibility === "hidden") continue;
+      const { visibility, opacity } = getComputedStyle(element);
+      if (!src || visibility === "hidden" || opacity === "0") continue;
       const name = nameOfUrl(src);
       const frame = coming.get(name)?.findLast(({ at }) => at <= now)?.frame;
       shown[name] = frame ?? -1;
@@ -271,6 +272,16 @@ export const api = {
     }
     return samples;
   },
+  /** Plays until this many different frames of a file have been on the screen. */
+  async watchFrames(name: string, count: number): Promise<number> {
+    const seen = new Set<number>();
+    while (seen.size < count && stage.playing) {
+      await new Promise(requestAnimationFrame);
+      const frame = api.shown()[name];
+      if (frame !== undefined) seen.add(frame);
+    }
+    return seen.size;
+  },
   watchFor: (ms: number) => new Promise<void>((done) => setTimeout(done, ms)),
   /** What was handed to the sound output so far, and what was taken back before its time. */
   sound: () => ({ ...handed }),
@@ -301,6 +312,41 @@ export const api = {
     isOutputStuck = true;
     await outputs.at(-1)?.suspend();
   },
+  /** From now on the left channel of the output is recorded. */
+  async record() {
+    const output = outputs.at(-1);
+    if (!output) throw new Error("There is no sound output.");
+    const code = URL.createObjectURL(new Blob([RECORDER], { type: "text/javascript" }));
+    await output.audioWorklet.addModule(code);
+    recorder = new AudioWorkletNode(output, "recorder", { numberOfOutputs: 0 });
+    recorder.port.onmessage = ({ data }) => recorded.push(data);
+    for (const node of heardNodes) connect.call(node, recorder);
+  },
+  /**
+   * Compares the recording with a file that should be heard from this sample on, and begins a new
+   * one. `shift` is how many samples the sound came too late or too early into the file, `exact`
+   * how many are the file's own without a gap or a jump, and `rest` how many there are after them.
+   */
+  compareRecording(file: Float32Array, from: number) {
+    const all = recorded;
+    recorded = [];
+    const heard = new Map(all.map(({ frame, left }) => [frame, left]));
+    const at = (n: number) => heard.get(n - (n % 128))?.[n % 128] ?? 0;
+    const start = all.find(({ left }) => left.some((value) => value !== 0));
+    const end = all.findLast(({ left }) => left.some((value) => value !== 0));
+    if (!start || !end) return { shift: Number.NaN, exact: 0, rest: 0 };
+    const begin = start.frame + start.left.findIndex((value) => value !== 0);
+    // It starts softly for five milliseconds.
+    const soft = 300;
+    const isFile = (n: number, shift: number) =>
+      Math.abs(at(begin + n) - (file[from + n + shift] ?? 0)) < 1e-6;
+    const shifts = Array.from({ length: 96_001 }, (_, index) => index - 48_000);
+    const shift = shifts.find((shift) => [0, 1, 2, 3, 4, 5].every((n) => isFile(soft + n, shift)));
+    if (shift === undefined) return { shift: Number.NaN, exact: 0, rest: 0 };
+    let exact = soft;
+    while (begin + exact < end.frame + 128 && isFile(exact, shift)) exact++;
+    return { shift, exact, rest: end.frame + 128 - begin - exact };
+  },
   letOutputGo() {
     isOutputStuck = false;
   },
@@ -318,15 +364,21 @@ export const api = {
       ramps: rampsOf(clip, track),
       onChange: () => {},
     });
+    /** Waits for the sound of so many seconds, as nothing could be heard of it later. */
+    const hasCome = async (from: number, seconds: number) => {
+      for (let at = from; at < from + seconds; at += 0.5) {
+        while (sound.isMissing(at)) await new Promise((done) => setTimeout(done, 1));
+      }
+    };
     sound.prepare(from);
-    await fetched();
+    await hasCome(from, 2);
     // The second `from` is heard after an eighth of a second.
     sound.play(0.125 - from, from);
     for (let at = 0.25; at < seconds; at += 0.25) {
       void context.suspend(at).then(async () => {
         sound.tick();
-        // Fetching takes no time here, while this clock stands.
-        await fetched();
+        // Fetching takes no time here, while this clock stands. It is ten seconds ahead.
+        await hasCome(from + at, 10);
         await context.resume();
       });
     }
