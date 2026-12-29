@@ -63,6 +63,8 @@ export interface Stage {
 
 /** How often the sound is seen to, and all that must go on while the window is not drawn. */
 const TICK_MS = 250;
+/** While it plays, the clips that come next are loaded this far apart. */
+const LOAD_EVERY_MS = 150;
 /** Without a sound output by then, the project plays without sound until there is one. */
 const OUTPUT_LIMIT_MS = 600;
 
@@ -201,7 +203,7 @@ export function makeStage(
     // The first track is at the back, and the later of two clips in front.
     seen.sort((a, b) => a.trackIndex - b.trackIndex || a.clip.start - b.clip.start);
     for (const [index, one] of seen.entries()) {
-      const layer = layerOf(one);
+      const layer = layerOf(one, now);
       if (!layer) continue;
       const { clip } = one;
       const isCovered = covers(clip, frame);
@@ -221,10 +223,14 @@ export function makeStage(
     return track !== undefined && track.kind !== "sound" && !track.hidden;
   };
 
-  const layerOf = ({ clip }: NearClip): Layer | undefined => {
+  let lastMade = Number.NEGATIVE_INFINITY;
+  const layerOf = ({ clip }: NearClip, now: number): Layer | undefined => {
     const name = nameOf(clip);
     const known = layers.get(name);
     if (known) return known;
+    // To load several at once would hold up what plays. There is time: they are not seen yet.
+    if (run && !covers(clip, frame) && now - lastMade < LOAD_EVERY_MS) return undefined;
+    lastMade = now;
     const layer = makeLayer(clip);
     if (!layer) return undefined;
     layers.set(name, layer);

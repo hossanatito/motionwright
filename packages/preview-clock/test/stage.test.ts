@@ -276,6 +276,40 @@ describe("a graphic", () => {
   });
 });
 
+test("clips that begin together are loaded one after the other, and in time", async () => {
+  opened = await openStage(folder, look);
+  const { run, until, server } = opened;
+  const names = ["one", "two", "three", "four"];
+  const media = names.map((name) => footage(name, frames));
+  const state = project(look, {
+    media: [field, ...media],
+    tracks: [
+      track("footage", clip(field)),
+      ...media.map((item) => track("footage", clip(item, { start: 100, length: 100 }))),
+    ],
+  });
+  const url = (name: string) => ({ videoUrl: `${server.address}/field.mp4?${name}` });
+  const views = Object.fromEntries(["field", ...names].map((name) => [name, url(name)]));
+  await run(
+    (preview, state, answers) => preview.open(state, answers, { liveGraphics: true }),
+    ...([state, { views, sounds: {}, graphics: {} }] as const),
+  );
+  await until("the first frame", isAt, 0, "field.mp4");
+  const counts = await run(async (preview) => {
+    const counts: number[] = [];
+    preview.stage.play();
+    while (preview.stage.frame < 100) {
+      await new Promise(requestAnimationFrame);
+      const videos = [...document.querySelectorAll<HTMLVideoElement>("#stage video")];
+      counts.push(videos.filter(({ src }) => src !== "").length);
+    }
+    return counts;
+  });
+  const steps = counts.map((count, index) => count - (counts[index - 1] ?? count));
+  expect(Math.max(...steps)).toBe(1);
+  expect(counts.at(-1)).toBe(5);
+});
+
 describe("what cannot be shown", () => {
   test("is named on the stage, and the rest still plays", async () => {
     opened = await openStage(folder, look);
