@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use common::*;
+use mw_export::Progress;
 use mw_project::*;
 use mw_runtime::Helper;
 use serde_json::{Value, json};
@@ -190,36 +191,50 @@ async fn whatever_changes_the_look_renders_again() {
 }
 
 #[tokio::test]
-async fn half_a_render_never_counts_and_a_change_during_the_export_is_not_seen() {
+async fn a_change_during_the_export_is_not_seen() {
+    let mut film = Film::new();
+    let titles = [1, 2].map(|band| film.drawn(number(band), 10));
+    film.track(TrackKind::Graphics, vec![clip(titles[0], 0, 10)]);
+    film.track(TrackKind::Graphics, vec![clip(titles[1], 0, 10)]);
+    let folders = titles.map(|title| film.graphic_folder(id_of(title)));
+    let mut studio = Studio::new(film).await;
+
+    // Both change once one of them has been rendered, so before the other is.
+    let cancel = CancellationToken::new();
+    let mut changed = false;
+    let export = studio.film.export_as(1, &studio.helper, cancel, |now| {
+        if matches!(now, Progress::Rendering(share) if share >= 0.5) && !changed {
+            changed = true;
+            for folder in &folders {
+                fs::write(folder.join("src/look.json"), number(3).to_string()).unwrap();
+            }
+        }
+    });
+    let made = export.await.unwrap();
+    assert!(changed);
+    let pictures = Pictures::of(&made);
+    assert_eq!((pictures.number(6, 1), pictures.number(6, 2)), (6, 6));
+    // The next one sees it. The two are now alike, so one is enough.
+    studio.seen = 2;
+    assert_eq!(studio.renders(1).await.len(), 1);
+    let pictures = Pictures::of(&made);
+    assert_eq!((pictures.number(6, 1), pictures.number(6, 3)), (0, 6));
+}
+
+#[tokio::test]
+async fn half_a_render_never_counts() {
     let mut film = Film::new();
     let title = film.drawn(number(1), 10);
     let id = id_of(title);
     film.track(TrackKind::Graphics, vec![clip(title, 0, 10)]);
-    let src = film.graphic_folder(id).join("src");
     let mut studio = Studio::new(film).await;
-
-    // It is replaced as soon as the export has begun to put things together or to render.
-    let cancel = CancellationToken::new();
-    let look = src.join("look.json");
-    let mut calls = 0;
-    let export = studio.film.export_as(1, &studio.helper, cancel, |now| {
-        calls += 1;
-        if now == mw_export::Progress::Rendering(1.0) {
-            fs::write(&look, number(3).to_string()).unwrap();
-        }
-    });
-    let made = export.await.unwrap();
-    assert!(calls > 1);
-    assert_eq!(Pictures::of(&made).number(6, 1), 6);
-    studio.renders(1).await;
-    assert_eq!(Pictures::of(&made).number(6, 3), 6);
-
     // A crash in the middle of a render leaves such a file.
     let cache = studio.film.folder().join(".motionwright/cache/export");
-    fs::write(src.join("look.json"), number(0).to_string()).unwrap();
     let work = cache.join("work-0");
-    fs::create_dir(&work).unwrap();
+    fs::create_dir_all(&work).unwrap();
     fs::write(work.join(format!("{}.mov", id.0)), "half").unwrap();
     assert_eq!(studio.renders(1).await.len(), 1);
-    assert_eq!(Pictures::of(&made).number(6, 0), 6);
+    let made = studio.film.target();
+    assert_eq!(Pictures::of(&made).number(6, 1), 6);
+    assert_eq!(fs::read_dir(&cache).unwrap().count(), 1);
 }
