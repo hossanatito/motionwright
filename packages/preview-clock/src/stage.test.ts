@@ -107,6 +107,17 @@ test("pauses where the computer went to sleep", () => {
   expect([stage.frame, stage.playing]).toEqual([frame, false]);
 });
 
+test("ends the problem of a clip that is deleted, so that it does not come back with it", () => {
+  const told = vi.fn();
+  stage.on("problem", told);
+  vi.advanceTimersByTime(100);
+  const message = "The file of this clip is missing.";
+  expect(told.mock.calls).toContainEqual([{ clipId: "0", message }]);
+  told.mockClear();
+  stage.setProject(state(clip(60, 30)));
+  expect(told.mock.calls).toEqual([[{ clipId: "0", message: null }]]);
+});
+
 test("tells a listener nothing once it has stopped listening, or the stage is closed", () => {
   const stopped = vi.fn();
   const closed = vi.fn();

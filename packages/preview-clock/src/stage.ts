@@ -36,7 +36,8 @@ export interface StageEvents {
   playing: boolean;
   /**
    * A clip cannot be shown or heard; the rest still plays. `message` is written for the user. It is
-   * `null` once that is over.
+   * `null` once that is over, also because the clip is no longer in the project. Another project
+   * begins without any.
    */
   problem: { clipId: ClipId; message: string | null };
 }
@@ -426,7 +427,7 @@ export function makeStage(
       const { num, den } = next.project.frameRate;
       if (state?.folder !== next.folder) messages.clear();
       const clips = new Set(next.project.tracks.flatMap(({ clips }) => clips.map(({ id }) => id)));
-      for (const clipId of messages.keys()) if (!clips.has(clipId)) messages.delete(clipId);
+      const deleted = [...messages.keys()].filter((clipId) => !clips.has(clipId));
       state = next;
       end = endOf(next.project);
       if (framesPerSecond !== num / den) {
@@ -438,6 +439,10 @@ export function makeStage(
       }
       updateSounds();
       redraw();
+      for (const clipId of deleted) {
+        messages.delete(clipId);
+        tell("problem", { clipId, message: null });
+      }
     },
     play,
     pause,
