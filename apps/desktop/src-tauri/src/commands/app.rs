@@ -1,8 +1,4 @@
-//! What the window can ask the app to do, and what the app tells the window.
-//!
-//! To add a command: write it here, add it to `api` in `lib.rs`, name it in `build.rs`, allow
-//! it in `capabilities/default.json`, then write the TypeScript side again with
-//! `cargo test -p motionwright-desktop -- --ignored write_bindings`.
+//! How the app and its helper are doing.
 
 use std::sync::Arc;
 

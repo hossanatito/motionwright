@@ -8,7 +8,7 @@ The interface version is 1 (`ENGINE_API_VERSION`). An engine's manifest names th
 
 - **Frame.** Time is counted in whole frames, starting at 0. A graphic of length 90 has frames 0 to 89. A frame rate is a fraction: 30 is `{ "num": 30, "den": 1 }`.
 - **The graphic's folder.** The folder in `graphics/` that holds one graphic. The app owns `graphic.json` in it. Everything else in it belongs to the graphic; the engine writes only in `src/`.
-- **The context.** Every call that does work receives the app's own Chrome, FFmpeg and ffprobe, a folder to work in (`workDir`), and `log`.
+- **The context.** Every call that does work receives the app's own Chrome, FFmpeg and ffprobe, the folder of the fonts shipped with the app (`fontsDir`), a folder to work in (`workDir`), and `log`.
 
 ## What an engine provides
 
@@ -16,7 +16,7 @@ An engine is an object with a manifest and six abilities.
 
 | | Receives | Gives back |
 | --- | --- | --- |
-| `manifest` | | `id`, `name`, `version`, `engineVersion`, `apiVersion: 1`, `license`. The id is written like a setting's id and never changes. Project files store it with `version`, the plugin's own; `engineVersion` is that of the engine inside |
+| `manifest` | | `id`, `name`, `version`, `engineVersion`, `apiVersion: 1`, `license`, `templates`. The id is written like a setting's id and never changes. Project files store it with `version`, the plugin's own; `engineVersion` is that of the engine inside |
 | `create` | The graphic's folder, a length, a frame rate, perhaps the name of a template | Nothing. The new source is in `src/` |
 | `describe` | The graphic's folder and a frame rate | The length, the editable settings, and any problems in the source |
 | `preparePreview` | A target | A folder to serve and the page in it to open |
@@ -24,7 +24,9 @@ An engine is an object with a manifest and six abilities.
 | `still` | A target, one frame, where to write | Nothing. A transparent PNG is at `output` |
 | `guide` | | Markdown that teaches the AI to write graphics for this engine |
 
-A **target** is what to draw: the graphic's folder, the project's folder, the setting values, the size and the frame rate.
+A **target** is what to draw: the graphic's folder, the project's folder, the setting values, the size, the frame rate, and perhaps a scale.
+
+The app calls all of this through its helper. [Helper methods](helper-methods.md) says how.
 
 ### Rules for every ability
 
@@ -34,6 +36,10 @@ A **target** is what to draw: the graphic's folder, the project's folder, the se
 - Any path may contain spaces and non-English letters.
 - Calls may overlap, for the same graphic or for different ones.
 - When a call ends, whether it finished, failed or was cancelled, it leaves no program running. An engine that keeps a pool of browsers must turn it off or empty it.
+
+### Templates
+
+`templates` in the manifest lists what people can start a graphic from, in the order they are shown. Each has the `id` that `create` takes, a `name` for people, and its length in `seconds`; the app turns that into frames and gives it to `create`. A template that is only for tests is not listed.
 
 ### Describing
 
@@ -60,6 +66,7 @@ The value of an `image` setting is a path with forward slashes:
 
 ### Rendering
 
+- **Scale.** A render or a still has `size` times `scale` pixels. The scale is 1 or 2, and 1 if it is left out. The layout is that of `size` at both: text breaks in the same places, and something 10 pixels wide in a picture of 1920×1080 is 20 wide at scale 2. Shrunk to half, the picture at scale 2 looks like the one at scale 1. Drawing at twice the device scale does this; making the page twice as big does not. `preparePreview` disregards the scale.
 - `from` is included and `to` is not: 5 to 15 is ten frames.
 - The app asks `render` and `still` only for frames inside the graphic, 0 to its length less 1. Where a clip is longer, the app repeats the last frame itself.
 - The background is transparent, in renders and in stills.
@@ -193,13 +200,14 @@ defineEngineTests("my engine", async () => ({
 }));
 ```
 
-`testContext()` finds Chrome, FFmpeg and ffprobe in the usual places. To choose others, set `MW_CHROME_PATH`, `MW_FFMPEG_PATH` and `MW_FFPROBE_PATH`. If one is missing the suite fails and names it; it never skips. Name the real programs, not launchers for them: some Windows installers put a small `ffmpeg.exe` on PATH that starts the real one, and stopping it leaves the real one running. FFmpeg needs the `libvpx-vp9`, `prores_ks` and `png` encoders, which the common builds have.
+`testContext()` finds Chrome, FFmpeg and ffprobe in the usual places. Its `fontsDir` is an empty folder; an engine whose graphics need the app's fonts puts their folder in its place. To choose others, set `MW_CHROME_PATH`, `MW_FFMPEG_PATH` and `MW_FFPROBE_PATH`. If one is missing the suite fails and names it; it never skips. Name the real programs, not launchers for them: some Windows installers put a small `ffmpeg.exe` on PATH that starts the real one, and stopping it leaves the real one running. FFmpeg needs the `libvpx-vp9`, `prores_ks` and `png` encoders, which the common builds have.
 
 The suite works on a graphic made from `template`, so an engine can have a template just for this. If it is left out, the suite uses what `create` makes when no template is named. With its default settings, that graphic must:
 
 - leave part of the picture empty,
 - look different on every frame from 5 to 20,
-- have a text setting and an image setting that both show on frame 10.
+- have a text setting and an image setting that both show on frame 10,
+- draw something on frame 10 whose size is given in pixels, so that a page that is made bigger in place of being scaled is noticed.
 
 `packages/engine-api/test/plain-engine` is the smallest engine that passes, and a good place to start reading. It is for tests only.
 

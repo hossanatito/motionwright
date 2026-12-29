@@ -1,0 +1,2465 @@
+{
+  "start": "crates/mw-project/tests/fixtures/launch-video",
+  "cases": [
+    {
+      "name": "No edits",
+      "request": {
+        "label": "Test",
+        "edits": []
+      },
+      "accepted": true
+    },
+    {
+      "name": "An edit this app does not know",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "explodeClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a03"
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A new name",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "renameProject",
+            "name": "Spring launch 🎬"
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "A name that is not text",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "renameProject",
+            "name": 5
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "The smallest and the largest size",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setSizes",
+            "sizes": [
+              {
+                "id": "small",
+                "width": 16,
+                "height": 16
+              },
+              {
+                "id": "large",
+                "width": 8192,
+                "height": 8192
+              }
+            ]
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "No sizes",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setSizes",
+            "sizes": []
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "An uneven width",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setSizes",
+            "sizes": [
+              {
+                "id": "16x9",
+                "width": 1921,
+                "height": 1080
+              }
+            ]
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A height below 16",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setSizes",
+            "sizes": [
+              {
+                "id": "16x9",
+                "width": 1920,
+                "height": 14
+              }
+            ]
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A width above 8192",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setSizes",
+            "sizes": [
+              {
+                "id": "16x9",
+                "width": 8194,
+                "height": 1080
+              }
+            ]
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A width with a fraction",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setSizes",
+            "sizes": [
+              {
+                "id": "16x9",
+                "width": 1920.5,
+                "height": 1080
+              }
+            ]
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "Two sizes with one id",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setSizes",
+            "sizes": [
+              {
+                "id": "a",
+                "width": 16,
+                "height": 16
+              },
+              {
+                "id": "a",
+                "width": 32,
+                "height": 32
+              }
+            ]
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A size id with a slash",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setSizes",
+            "sizes": [
+              {
+                "id": "16/9",
+                "width": 1920,
+                "height": 1080
+              }
+            ]
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A track at the front",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addTrack",
+            "index": 3,
+            "track": {
+              "id": "00000000-0000-4000-8000-0000000000a1",
+              "kind": "sound",
+              "name": "New",
+              "clips": []
+            }
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "A track that brings a clip",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addTrack",
+            "index": 0,
+            "track": {
+              "id": "00000000-0000-4000-8000-0000000000a1",
+              "kind": "footage",
+              "name": "New",
+              "clips": [
+                {
+                  "id": "00000000-0000-4000-8000-0000000000c1",
+                  "source": {
+                    "type": "media",
+                    "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+                  },
+                  "start": 0,
+                  "length": 120
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "A track past the front",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addTrack",
+            "index": 4,
+            "track": {
+              "id": "00000000-0000-4000-8000-0000000000a1",
+              "kind": "sound",
+              "name": "New",
+              "clips": []
+            }
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A track at a fraction",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addTrack",
+            "index": 0.5,
+            "track": {
+              "id": "00000000-0000-4000-8000-0000000000a1",
+              "kind": "sound",
+              "name": "New",
+              "clips": []
+            }
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A track of no known kind",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addTrack",
+            "index": 0,
+            "track": {
+              "id": "00000000-0000-4000-8000-0000000000a1",
+              "kind": "subtitles",
+              "name": "New",
+              "clips": []
+            }
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A track id that is taken",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addTrack",
+            "index": 0,
+            "track": {
+              "id": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f03",
+              "kind": "sound",
+              "name": "New",
+              "clips": []
+            }
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A new track with a clip id that is taken",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addTrack",
+            "index": 0,
+            "track": {
+              "id": "00000000-0000-4000-8000-0000000000a1",
+              "kind": "footage",
+              "name": "New",
+              "clips": [
+                {
+                  "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a03",
+                  "source": {
+                    "type": "media",
+                    "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c03"
+                  },
+                  "start": 0,
+                  "length": 30
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "Taking a track away with its clips",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "removeTrack",
+            "trackId": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f01"
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "Taking away a track that is not there",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "removeTrack",
+            "trackId": "00000000-0000-4000-8000-0000000000ff"
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A track to the front",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "moveTrack",
+            "trackId": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f01",
+            "index": 2
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "A track moved past the front",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "moveTrack",
+            "trackId": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f01",
+            "index": 3
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "Moving a track that is not there",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "moveTrack",
+            "trackId": "00000000-0000-4000-8000-0000000000ff",
+            "index": 0
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "Hiding a track",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "updateTrack",
+            "trackId": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f01",
+            "hidden": true
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "What is null stays as it is",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "updateTrack",
+            "trackId": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f01",
+            "name": null,
+            "muted": true,
+            "hidden": null
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "Hiding with a word",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "updateTrack",
+            "trackId": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f01",
+            "hidden": "yes"
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "Hiding a track that is not there",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "updateTrack",
+            "trackId": "00000000-0000-4000-8000-0000000000ff",
+            "hidden": true
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A video",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addMedia",
+            "item": {
+              "id": "00000000-0000-4000-8000-0000000000b1",
+              "file": "media/Zoë's film.mp4",
+              "kind": "video",
+              "length": 900,
+              "width": 1920,
+              "height": 1080,
+              "hasAudio": true
+            }
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "A picture, whose length nobody knows",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addMedia",
+            "item": {
+              "id": "00000000-0000-4000-8000-0000000000b1",
+              "file": "media/more/photo.png",
+              "kind": "image",
+              "width": 16,
+              "height": 16,
+              "hasAudio": false
+            }
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "A media id that is taken",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addMedia",
+            "item": {
+              "id": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c03",
+              "file": "media/photo.png",
+              "kind": "image",
+              "hasAudio": false
+            }
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A video with no length",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addMedia",
+            "item": {
+              "id": "00000000-0000-4000-8000-0000000000b1",
+              "file": "media/film.mp4",
+              "kind": "video",
+              "length": 0,
+              "hasAudio": true
+            }
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A length with a fraction",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addMedia",
+            "item": {
+              "id": "00000000-0000-4000-8000-0000000000b1",
+              "file": "media/film.mp4",
+              "kind": "video",
+              "length": 29.97,
+              "hasAudio": true
+            }
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A picture with no width",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addMedia",
+            "item": {
+              "id": "00000000-0000-4000-8000-0000000000b1",
+              "file": "media/photo.png",
+              "kind": "image",
+              "width": 0,
+              "height": 16,
+              "hasAudio": false
+            }
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A file outside media",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addMedia",
+            "item": {
+              "id": "00000000-0000-4000-8000-0000000000b1",
+              "file": "graphics/photo.png",
+              "kind": "image",
+              "hasAudio": false
+            }
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A file that climbs out of media",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addMedia",
+            "item": {
+              "id": "00000000-0000-4000-8000-0000000000b1",
+              "file": "media/../../photo.png",
+              "kind": "image",
+              "hasAudio": false
+            }
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A path written with a backslash",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addMedia",
+            "item": {
+              "id": "00000000-0000-4000-8000-0000000000b1",
+              "file": "media/more\\photo.png",
+              "kind": "image",
+              "hasAudio": false
+            }
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A name Windows keeps for a device",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addMedia",
+            "item": {
+              "id": "00000000-0000-4000-8000-0000000000b1",
+              "file": "media/nul.png",
+              "kind": "image",
+              "hasAudio": false
+            }
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "Not saying whether there is sound",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addMedia",
+            "item": {
+              "id": "00000000-0000-4000-8000-0000000000b1",
+              "file": "media/film.mp4",
+              "kind": "video"
+            }
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "Taking away a file once no clip uses it",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "removeClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a04"
+          },
+          {
+            "type": "removeMedia",
+            "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c02"
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "Taking away a file a clip uses",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "removeMedia",
+            "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c02"
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "Taking away a picture that a graphic on the timeline uses",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "removeClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a02"
+          },
+          {
+            "type": "removeMedia",
+            "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c03"
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "Taking away a file that is not there",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "removeMedia",
+            "mediaId": "00000000-0000-4000-8000-0000000000ff"
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A clip with only what it must have",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addClip",
+            "trackId": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f02",
+            "clip": {
+              "id": "00000000-0000-4000-8000-0000000000c1",
+              "source": {
+                "type": "graphic",
+                "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01"
+              },
+              "start": 90,
+              "length": 30
+            }
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "Footage on a graphics track, to the end of its file",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addClip",
+            "trackId": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f02",
+            "clip": {
+              "id": "00000000-0000-4000-8000-0000000000c1",
+              "source": {
+                "type": "media",
+                "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+              },
+              "start": 90,
+              "length": 60,
+              "trimStart": 60
+            }
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "The slowest speed and the loudest sound",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addClip",
+            "trackId": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f03",
+            "clip": {
+              "id": "00000000-0000-4000-8000-0000000000c1",
+              "source": {
+                "type": "media",
+                "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+              },
+              "start": 150,
+              "length": 1200,
+              "speedPercent": 10,
+              "volumePercent": 200
+            }
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "A clip that ends on the last frame there is",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addClip",
+            "trackId": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f02",
+            "clip": {
+              "id": "00000000-0000-4000-8000-0000000000c1",
+              "source": {
+                "type": "media",
+                "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c03"
+              },
+              "start": 4294967294,
+              "length": 1
+            }
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "A clip id that is taken",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addClip",
+            "trackId": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f02",
+            "clip": {
+              "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+              "source": {
+                "type": "graphic",
+                "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01"
+              },
+              "start": 90,
+              "length": 30
+            }
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A clip id that is no id",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addClip",
+            "trackId": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f02",
+            "clip": {
+              "id": "new-clip",
+              "source": {
+                "type": "graphic",
+                "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01"
+              },
+              "start": 90,
+              "length": 30
+            }
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A clip on a track that is not there",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addClip",
+            "trackId": "00000000-0000-4000-8000-0000000000ff",
+            "clip": {
+              "id": "00000000-0000-4000-8000-0000000000c1",
+              "source": {
+                "type": "graphic",
+                "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01"
+              },
+              "start": 90,
+              "length": 30
+            }
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A clip of a file that is not there",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addClip",
+            "trackId": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f02",
+            "clip": {
+              "id": "00000000-0000-4000-8000-0000000000c1",
+              "source": {
+                "type": "media",
+                "mediaId": "00000000-0000-4000-8000-0000000000ff"
+              },
+              "start": 90,
+              "length": 30
+            }
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A clip that starts at a fraction",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addClip",
+            "trackId": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f02",
+            "clip": {
+              "id": "00000000-0000-4000-8000-0000000000c1",
+              "source": {
+                "type": "graphic",
+                "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01"
+              },
+              "start": 90.5,
+              "length": 30
+            }
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A clip that starts before the timeline",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addClip",
+            "trackId": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f02",
+            "clip": {
+              "id": "00000000-0000-4000-8000-0000000000c1",
+              "source": {
+                "type": "graphic",
+                "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01"
+              },
+              "start": -1,
+              "length": 30
+            }
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A clip with no length",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addClip",
+            "trackId": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f02",
+            "clip": {
+              "id": "00000000-0000-4000-8000-0000000000c1",
+              "source": {
+                "type": "graphic",
+                "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01"
+              },
+              "start": 90,
+              "length": 0
+            }
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A clip that ends past the last frame there is",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addClip",
+            "trackId": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f02",
+            "clip": {
+              "id": "00000000-0000-4000-8000-0000000000c1",
+              "source": {
+                "type": "media",
+                "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c03"
+              },
+              "start": 4294967295,
+              "length": 1
+            }
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A clip with a start that 32 bits cannot hold",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addClip",
+            "trackId": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f02",
+            "clip": {
+              "id": "00000000-0000-4000-8000-0000000000c1",
+              "source": {
+                "type": "media",
+                "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c03"
+              },
+              "start": 4294967296,
+              "length": 1
+            }
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A graphic on a sound track",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addClip",
+            "trackId": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f03",
+            "clip": {
+              "id": "00000000-0000-4000-8000-0000000000c1",
+              "source": {
+                "type": "graphic",
+                "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01"
+              },
+              "start": 150,
+              "length": 30
+            }
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A picture on a sound track",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addClip",
+            "trackId": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f03",
+            "clip": {
+              "id": "00000000-0000-4000-8000-0000000000c1",
+              "source": {
+                "type": "media",
+                "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c03"
+              },
+              "start": 150,
+              "length": 30
+            }
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A silent video on a sound track",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addMedia",
+            "item": {
+              "id": "00000000-0000-4000-8000-0000000000b1",
+              "file": "media/silent.mp4",
+              "kind": "video",
+              "length": 60,
+              "hasAudio": false
+            }
+          },
+          {
+            "type": "addClip",
+            "trackId": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f03",
+            "clip": {
+              "id": "00000000-0000-4000-8000-0000000000c1",
+              "source": {
+                "type": "media",
+                "mediaId": "00000000-0000-4000-8000-0000000000b1"
+              },
+              "start": 150,
+              "length": 30
+            }
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A sound on a graphics track",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addClip",
+            "trackId": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f02",
+            "clip": {
+              "id": "00000000-0000-4000-8000-0000000000c1",
+              "source": {
+                "type": "media",
+                "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c02"
+              },
+              "start": 90,
+              "length": 30
+            }
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A clip on top of another",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addClip",
+            "trackId": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f02",
+            "clip": {
+              "id": "00000000-0000-4000-8000-0000000000c1",
+              "source": {
+                "type": "graphic",
+                "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01"
+              },
+              "start": 89,
+              "length": 30
+            }
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A trim that is null",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addClip",
+            "trackId": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f02",
+            "clip": {
+              "id": "00000000-0000-4000-8000-0000000000c1",
+              "source": {
+                "type": "graphic",
+                "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01"
+              },
+              "start": 90,
+              "length": 30,
+              "trimStart": null
+            }
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "Deleting a clip",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "removeClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a03"
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "Deleting a clip that is not there",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "removeClip",
+            "clipId": "00000000-0000-4000-8000-0000000000ff"
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "Deleting the clip that a transition comes from",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "removeClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01"
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "Deleting it with the transition",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "removeClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01"
+          },
+          {
+            "type": "setTransition",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a02",
+            "transition": null
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "A clip to another track",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "moveClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a03",
+            "trackId": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f01",
+            "start": 150
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "Two clips that change places: only the end has to be right",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setTransition",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a02",
+            "transition": null
+          },
+          {
+            "type": "moveClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+            "trackId": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f01",
+            "start": 75
+          },
+          {
+            "type": "moveClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a02",
+            "trackId": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f01",
+            "start": 0
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "A clip onto another",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "moveClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a03",
+            "trackId": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f01",
+            "start": 149
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A clip to a fraction of a frame",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "moveClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a03",
+            "trackId": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f02",
+            "start": 30.25
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A clip to a track that is not there",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "moveClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a03",
+            "trackId": "00000000-0000-4000-8000-0000000000ff",
+            "start": 0
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A graphic to a sound track",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "moveClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a03",
+            "trackId": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f03",
+            "start": 150
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A clip away from its transition",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "moveClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a02",
+            "trackId": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f01",
+            "start": 91
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A good edit and a bad one",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "renameProject",
+            "name": "Spring"
+          },
+          {
+            "type": "moveClip",
+            "clipId": "00000000-0000-4000-8000-0000000000ff",
+            "trackId": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f01",
+            "start": 0
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A clip trimmed to the end of its file",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "trimClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+            "start": 0,
+            "length": 90,
+            "trimStart": 30
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "A graphic longer than it is: it holds its last frame",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "trimClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a03",
+            "start": 0,
+            "length": 300,
+            "trimStart": 0
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "A clip past the end of its file",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "trimClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+            "start": 0,
+            "length": 90,
+            "trimStart": 31
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A clip trimmed to nothing",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "trimClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a03",
+            "start": 0,
+            "length": 0,
+            "trimStart": 0
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A clip trimmed to a fraction",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "trimClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a03",
+            "start": 0,
+            "length": 45.5,
+            "trimStart": 0
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A clip trimmed to before its source",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "trimClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a03",
+            "start": 0,
+            "length": 45,
+            "trimStart": -1
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A clip shorter than its fades",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "trimClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a04",
+            "start": 0,
+            "length": 44,
+            "trimStart": 0
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A trim that leaves out the length",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "trimClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a03",
+            "start": 0,
+            "trimStart": 0
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A split",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "splitClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a03",
+            "at": 1,
+            "newClipId": "00000000-0000-4000-8000-0000000000c1"
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "A split where the clip starts",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "splitClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a03",
+            "at": 0,
+            "newClipId": "00000000-0000-4000-8000-0000000000c1"
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A split where the clip ends",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "splitClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a03",
+            "at": 90,
+            "newClipId": "00000000-0000-4000-8000-0000000000c1"
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A split at a fraction",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "splitClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a03",
+            "at": 30.5,
+            "newClipId": "00000000-0000-4000-8000-0000000000c1"
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A split with an id that is taken",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "splitClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a03",
+            "at": 30,
+            "newClipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a04"
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A split inside a transition",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "splitClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+            "at": 80,
+            "newClipId": "00000000-0000-4000-8000-0000000000c1"
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A split of a clip that is not there",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "splitClip",
+            "clipId": "00000000-0000-4000-8000-0000000000ff",
+            "at": 30,
+            "newClipId": "00000000-0000-4000-8000-0000000000c1"
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "The fastest a graphic can go, and silent",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "updateClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a03",
+            "speedPercent": 1000,
+            "volumePercent": 0
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "Two fades that meet",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "updateClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a03",
+            "fadeIn": 40,
+            "fadeOut": 50,
+            "fit": "contain"
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "Slower than 10%",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "updateClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a03",
+            "speedPercent": 9
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "Faster than 1000%",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "updateClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a03",
+            "speedPercent": 1001
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A speed with a fraction",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "updateClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a03",
+            "speedPercent": 99.5
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "Louder than 200%",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "updateClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a04",
+            "volumePercent": 201
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "Less than silent",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "updateClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a04",
+            "volumePercent": -1
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "Fades that overlap",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "updateClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a03",
+            "fadeIn": 79
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A fade with a fraction",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "updateClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a03",
+            "fadeIn": 1.5
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "Faster than the file lasts",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "updateClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+            "speedPercent": 117
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A fit nobody knows",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "updateClip",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a03",
+            "fit": "stretch"
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A transition where two clips touch",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addClip",
+            "trackId": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f02",
+            "clip": {
+              "id": "00000000-0000-4000-8000-0000000000c1",
+              "source": {
+                "type": "graphic",
+                "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01"
+              },
+              "start": 90,
+              "length": 30
+            }
+          },
+          {
+            "type": "setTransition",
+            "clipId": "00000000-0000-4000-8000-0000000000c1",
+            "transition": {
+              "matte": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d02",
+              "length": 30
+            }
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "A transition whose graphic is missing: the project says so, and opens",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setTransition",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a02",
+            "transition": {
+              "matte": "00000000-0000-4000-8000-0000000000ff",
+              "length": 15
+            }
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "A transition on a sound track",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addClip",
+            "trackId": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f03",
+            "clip": {
+              "id": "00000000-0000-4000-8000-0000000000c1",
+              "source": {
+                "type": "media",
+                "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c02"
+              },
+              "start": 150,
+              "length": 30
+            }
+          },
+          {
+            "type": "setTransition",
+            "clipId": "00000000-0000-4000-8000-0000000000c1",
+            "transition": {
+              "matte": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d02",
+              "length": 10
+            }
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A transition on the first clip",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setTransition",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a03",
+            "transition": {
+              "matte": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d02",
+              "length": 10
+            }
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A transition of no length",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addClip",
+            "trackId": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f02",
+            "clip": {
+              "id": "00000000-0000-4000-8000-0000000000c1",
+              "source": {
+                "type": "graphic",
+                "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01"
+              },
+              "start": 90,
+              "length": 30
+            }
+          },
+          {
+            "type": "setTransition",
+            "clipId": "00000000-0000-4000-8000-0000000000c1",
+            "transition": {
+              "matte": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d02",
+              "length": 0
+            }
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A transition longer than its clip",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addClip",
+            "trackId": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f02",
+            "clip": {
+              "id": "00000000-0000-4000-8000-0000000000c1",
+              "source": {
+                "type": "graphic",
+                "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01"
+              },
+              "start": 90,
+              "length": 30
+            }
+          },
+          {
+            "type": "setTransition",
+            "clipId": "00000000-0000-4000-8000-0000000000c1",
+            "transition": {
+              "matte": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d02",
+              "length": 31
+            }
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A transition with a fraction",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addClip",
+            "trackId": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f02",
+            "clip": {
+              "id": "00000000-0000-4000-8000-0000000000c1",
+              "source": {
+                "type": "graphic",
+                "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01"
+              },
+              "start": 90,
+              "length": 30
+            }
+          },
+          {
+            "type": "setTransition",
+            "clipId": "00000000-0000-4000-8000-0000000000c1",
+            "transition": {
+              "matte": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d02",
+              "length": 7.5
+            }
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A transition of another length than the overlap",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setTransition",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a02",
+            "transition": {
+              "matte": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d02",
+              "length": 14
+            }
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "Taking away the transition of clips that overlap",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setTransition",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a02",
+            "transition": null
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "Leaving the transition out",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "addClip",
+            "trackId": "2c7a1d63-4b1f-4e5c-8a68-1a5a4dab2f02",
+            "clip": {
+              "id": "00000000-0000-4000-8000-0000000000c1",
+              "source": {
+                "type": "graphic",
+                "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01"
+              },
+              "start": 90,
+              "length": 30
+            }
+          },
+          {
+            "type": "setTransition",
+            "clipId": "00000000-0000-4000-8000-0000000000c1"
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "Another graphic",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setClipGraphic",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a03",
+            "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d02"
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "A graphic that is missing: the project says so, and opens",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setClipGraphic",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a03",
+            "graphicId": "00000000-0000-4000-8000-0000000000ff"
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "A graphic for a clip of footage",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setClipGraphic",
+            "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+            "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01"
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "80 letters, each of which JavaScript counts as two",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setGraphicValue",
+            "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01",
+            "settingId": "headline",
+            "value": "🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬🎬"
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "A number that is no multiple of the step",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setGraphicValue",
+            "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01",
+            "settingId": "size",
+            "value": 60.5
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "A number with no limits",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setGraphicValue",
+            "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01",
+            "settingId": "spacing",
+            "value": -3
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "A colour that lets light through",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setGraphicValue",
+            "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01",
+            "settingId": "accent",
+            "value": "#ff660080"
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "A switch",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setGraphicValue",
+            "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01",
+            "settingId": "shadow",
+            "value": true
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "One of the choices",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setGraphicValue",
+            "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01",
+            "settingId": "align",
+            "value": "left"
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "Any font: one that is missing is reported",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setGraphicValue",
+            "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01",
+            "settingId": "font",
+            "value": "No Such Font"
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "A picture in the graphic's own folder",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setGraphicValue",
+            "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01",
+            "settingId": "logo",
+            "value": "pictures/logo.png"
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "No picture",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setGraphicValue",
+            "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01",
+            "settingId": "logo",
+            "value": ""
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "81 letters",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setGraphicValue",
+            "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01",
+            "settingId": "headline",
+            "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A number for text",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setGraphicValue",
+            "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01",
+            "settingId": "headline",
+            "value": 5
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A number below its smallest",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setGraphicValue",
+            "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01",
+            "settingId": "size",
+            "value": 23
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A number above its largest",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setGraphicValue",
+            "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01",
+            "settingId": "size",
+            "value": 201
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "Text for a number",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setGraphicValue",
+            "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01",
+            "settingId": "size",
+            "value": "96"
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A colour by its name",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setGraphicValue",
+            "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01",
+            "settingId": "accent",
+            "value": "red"
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A short colour",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setGraphicValue",
+            "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01",
+            "settingId": "accent",
+            "value": "#F60"
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A word for a switch",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setGraphicValue",
+            "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01",
+            "settingId": "shadow",
+            "value": "true"
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "Something that is not one of the choices",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setGraphicValue",
+            "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01",
+            "settingId": "align",
+            "value": "right"
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A switch for a font",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setGraphicValue",
+            "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01",
+            "settingId": "font",
+            "value": true
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A picture outside the project",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setGraphicValue",
+            "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01",
+            "settingId": "logo",
+            "value": "../logo.png"
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A picture at a full path",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setGraphicValue",
+            "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01",
+            "settingId": "logo",
+            "value": "C:/logo.png"
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "Nothing for a picture: that is written as empty text",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setGraphicValue",
+            "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01",
+            "settingId": "logo",
+            "value": null
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A setting that is not there",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setGraphicValue",
+            "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01",
+            "settingId": "subtitle",
+            "value": "Hello"
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "A value for a graphic that is not there",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "setGraphicValue",
+            "graphicId": "00000000-0000-4000-8000-0000000000ff",
+            "settingId": "headline",
+            "value": "Hello"
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "Back to the default",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "resetGraphicValue",
+            "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01",
+            "settingId": "headline"
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "Back to the default from the default",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "resetGraphicValue",
+            "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01",
+            "settingId": "accent"
+          }
+        ]
+      },
+      "accepted": true
+    },
+    {
+      "name": "The default of a setting that is not there",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "resetGraphicValue",
+            "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01",
+            "settingId": "subtitle"
+          }
+        ]
+      },
+      "accepted": false
+    },
+    {
+      "name": "The default of a graphic that is not there",
+      "request": {
+        "label": "Test",
+        "edits": [
+          {
+            "type": "resetGraphicValue",
+            "graphicId": "00000000-0000-4000-8000-0000000000ff",
+            "settingId": "headline"
+          }
+        ]
+      },
+      "accepted": false
+    }
+  ]
+}

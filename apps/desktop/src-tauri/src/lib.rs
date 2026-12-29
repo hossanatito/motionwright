@@ -12,7 +12,7 @@ use tauri::{App, Manager, RunEvent, Wry};
 use tauri_specta::{Event, collect_commands, collect_events};
 use tokio::sync::mpsc::UnboundedReceiver;
 
-use commands::{HelperStatus, HelperStatusChanged};
+use commands::app::{HelperStatus, HelperStatusChanged};
 use helper_host::HelperHost;
 
 /// How long the helper has to answer when it starts.
@@ -23,10 +23,10 @@ pub fn run() {
     let (host, changes) = HelperHost::new();
     let host = Arc::new(host);
     let closing_host = host.clone();
-    tauri::Builder::default()
+    commands::prepare(tauri::Builder::default())
         .invoke_handler(api.invoke_handler())
-        // State that commands use is added here, not in `setup`, because the window can call
-        // a command as soon as it exists.
+        // State that commands use is added here and in `commands::prepare`, not in `setup`,
+        // because the window can call a command as soon as it exists.
         .manage(host.clone())
         .setup(move |app| {
             api.mount_events(app)?;
@@ -46,10 +46,41 @@ pub fn run() {
 fn api() -> tauri_specta::Builder<Wry> {
     tauri_specta::Builder::new()
         .commands(collect_commands![
-            commands::app_status,
-            commands::retry_helper
+            commands::app::app_status,
+            commands::app::retry_helper,
+            commands::project::create_project,
+            commands::project::open_project,
+            commands::project::choose_project,
+            commands::project::close_project,
+            commands::project::recent_projects,
+            commands::edits::apply_edit,
+            commands::edits::undo,
+            commands::edits::redo,
+            commands::graphics::graphic_templates,
+            commands::graphics::add_graphic,
+            commands::graphics::copy_graphic,
+            commands::media::choose_media,
+            commands::media::import_media,
+            commands::media::media_view,
+            commands::media::sound_url,
+            commands::preview::prepare_graphic,
+            commands::export::start_export,
+            commands::export::cancel_export,
+            commands::export::show_export,
+            commands::setup::setup_status,
+            commands::setup::start_setup,
         ])
-        .events(collect_events![commands::HelperStatusChanged])
+        .events(collect_events![
+            commands::app::HelperStatusChanged,
+            commands::project::ProjectChanged,
+            commands::project::SaveChanged,
+            commands::media::ImportChanged,
+            commands::media::MediaViewChanged,
+            commands::preview::GraphicRendered,
+            commands::preview::GraphicFailed,
+            commands::export::ExportChanged,
+            commands::setup::SetupChanged,
+        ])
 }
 
 /// Starts the helper in the background and tells the window how it is doing.

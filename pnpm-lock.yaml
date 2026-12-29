@@ -70,6 +70,12 @@ importers:
         specifier: ^26.3.0
         version: 26.3.0
 
+  packages/engine-hyperframes:
+    devDependencies:
+      '@types/node':
+        specifier: ^22.20.8
+        version: 22.20.8
+
   packages/helper:
     devDependencies:
       '@types/node':
@@ -78,6 +84,14 @@ importers:
       esbuild:
         specifier: ^0.28.2
         version: 0.28.2
+
+  packages/preview-clock:
+    devDependencies:
+      jsdom:
+        specifier: ^31.3.0
+        version: 31.3.0
+
+  packages/timeline-ui: {}
 
 packages:
 

@@ -1,0 +1,96 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, expectTypeOf, test, vi } from "vitest";
+import type { App, Clip, ProjectState } from "../../../apps/desktop/src/real-app.ts";
+import { createStage, type PreviewSource, type Stage } from "./index.ts";
+
+const clip = (start: number, length: number) => ({ start, length }) as Clip;
+const state = (...clips: Clip[]) =>
+  ({
+    project: { frameRate: { num: 30, den: 1 }, tracks: [{ clips }] },
+  }) as unknown as ProjectState;
+
+let stage: Stage;
+beforeEach(() => {
+  vi.useFakeTimers();
+  stage = createStage(document.createElement("div"), {} as PreviewSource);
+  stage.setProject(state(clip(60, 30), clip(0, 45)));
+});
+afterEach(() => {
+  stage.close();
+  vi.useRealTimers();
+});
+
+test("takes the whole app as its source", () => {
+  expectTypeOf<App>().toExtend<PreviewSource>();
+});
+
+test("keeps time while it plays, and stops where the last clip ends", () => {
+  const frames = vi.fn();
+  const playing = vi.fn();
+  stage.on("frame", frames);
+  stage.on("playing", playing);
+  expect([stage.frame, stage.playing]).toEqual([0, false]);
+
+  stage.play();
+  stage.play();
+  expect(stage.playing).toBe(true);
+  vi.advanceTimersByTime(1000);
+  expect(stage.frame).toBeGreaterThanOrEqual(29);
+  expect(stage.frame).toBeLessThanOrEqual(30);
+
+  vi.advanceTimersByTime(3000);
+  expect([stage.frame, stage.playing]).toEqual([89, false]);
+  const heard = frames.mock.calls.map(([frame]) => frame);
+  expect(heard).toEqual([...new Set(heard)].sort((a, b) => a - b));
+  expect(heard.at(-1)).toBe(89);
+  expect(playing.mock.calls).toEqual([[true], [false]]);
+});
+
+test("pauses, and goes on from there", () => {
+  stage.play();
+  vi.advanceTimersByTime(500);
+  stage.pause();
+  const { frame } = stage;
+  vi.advanceTimersByTime(1000);
+  expect(stage.frame).toBe(frame);
+  stage.play();
+  vi.advanceTimersByTime(200);
+  expect(stage.frame).toBeGreaterThan(frame);
+  expect(stage.frame).toBeLessThan(frame + 10);
+});
+
+test("goes to a frame, also while it plays, but not before the start", () => {
+  stage.seek(50);
+  expect([stage.frame, stage.playing]).toEqual([50, false]);
+  stage.play();
+  stage.seek(10);
+  expect([stage.frame, stage.playing]).toEqual([10, true]);
+  vi.advanceTimersByTime(200);
+  expect(stage.frame).toBeLessThan(20);
+  stage.seek(-5);
+  expect(stage.frame).toBe(0);
+});
+
+test("plays from the start again when it is at the end", () => {
+  stage.seek(89);
+  stage.play();
+  expect([stage.frame, stage.playing]).toEqual([0, true]);
+});
+
+test("has nothing to play in an empty project", () => {
+  stage.setProject(state());
+  stage.play();
+  expect([stage.frame, stage.playing]).toEqual([0, false]);
+});
+
+test("tells a listener nothing once it has stopped listening, or the stage is closed", () => {
+  const stopped = vi.fn();
+  const closed = vi.fn();
+  stage.on("frame", stopped)();
+  stage.on("frame", closed);
+  stage.play();
+  stage.close();
+  vi.advanceTimersByTime(1000);
+  expect(stopped).not.toHaveBeenCalled();
+  expect(closed).not.toHaveBeenCalled();
+});

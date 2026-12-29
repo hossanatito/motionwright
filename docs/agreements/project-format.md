@@ -173,7 +173,7 @@ A graphic's folder is kept while the project or undo can reach it. Unused folder
 | `tracks` | list | The first track is at the back |
 | `media` | list | The imported files |
 
-A size has `id` (such as `"16x9"`), `width` and `height` in pixels. A new project offers `16x9` (1920×1080), `9x16` (1080×1920) and `1x1` (1080×1080).
+A size has `id` (such as `"16x9"`), `width` and `height` in pixels. A new project has one, the shape the user picks: `16x9` (1920×1080), `9x16` (1080×1920) or `1x1` (1080×1080). The format allows more, but the app of Phase 1 makes only projects with one.
 
 ### A track
 
@@ -222,6 +222,28 @@ Graphics tracks and footage tracks both hold graphics, videos and images; which 
 - The matte is retimed to the transition's `length`: at transition frame `i`, counted from 0 at the new clip's start, the frame used is matte frame `floor(i × matteLength / transitionLength)`, where `matteLength` is the matte graphic's `length`.
 - The two clips may **overlap** by exactly `length` frames. Their sounds then crossfade linearly: over an overlap of `n` frames, at frame `i`, counted from 0 at the later clip's start, the new clip's sound is at `i / n` and the old one's at `1 − i / n`, on top of their volumes and fades.
 - Or they may only **touch**, the earlier one ending on the frame where the later one starts. The old clip's last frame is then held under the matte, and the new clip's sound starts at once.
+
+### Cases to test against
+
+`docs/agreements/fixtures/timing.json` holds worked cases of "How a clip plays" and of a transition's sound. The preview and the export are both tested against it, so they cannot disagree. It is a list; each case has:
+
+| Field | Meaning |
+| --- | --- |
+| `about` | What the case shows |
+| `clip` | A clip, with every field written |
+| `timelineFrame` | A frame of the timeline inside the clip, counted from the timeline's start and not the clip's |
+| `sourceFrame` | The source frame by the sum above. It may lie past the end of a graphic |
+| `opacity` | What the fades leave of the picture, 0 to 1 |
+| `volume` | The clip's volume times its fades, 0 to 2 |
+
+These follow from the clip alone. Two kinds of case say more, because more than the clip is needed:
+
+| Field | Only when | Meaning |
+| --- | --- | --- |
+| `sourceLength`, `shownFrame` | The clip shows a graphic | The graphic's length, and the frame of it that is seen: `sourceFrame`, or the last frame once that is past the end |
+| `neighbour`, `mixedVolume` | The clip has a transition, or is under one | The other clip on the track, and `volume` once the crossfade is taken into account |
+
+Compare opacities and volumes with a small allowance, such as 0.000001, because decimals are not exact.
 
 ### A media item
 
@@ -384,6 +406,8 @@ The screens send edits in a request whose edits are undone and redone together. 
 }
 ```
 
+`docs/agreements/fixtures/edits.json` holds requests and whether each is accepted. Whatever applies edits is tested against it: Rust, and the stand-in for Rust that the screens are built with. `start` names the project that every case starts from. Each case has a `name`, a `request`, and `accepted`. A refused request changes nothing. Some are refused because Rust cannot even read them, such as one with a fraction of a frame.
+
 ### renameProject
 
 Gives the project a new name.
@@ -405,7 +429,7 @@ Replaces the whole list of sizes.
 
 ### addTrack
 
-Puts a track at position `index` in the list; 0 is the back.
+Puts a track at position `index` in the list; 0 is the back. An index past the end of the list is refused.
 
 ```json edit
 {
@@ -432,7 +456,7 @@ Removes a track and its clips.
 
 ### moveTrack
 
-Moves a track so that it ends up at position `index`.
+Moves a track so that it ends up at position `index`. An index with no track is refused.
 
 ```json edit
 { "type": "moveTrack", "trackId": "00000000-0000-4000-8000-0000000000a1", "index": 2 }
@@ -605,7 +629,7 @@ Records a value the user chose by hand: it goes into `values` and the setting's 
 
 ### resetGraphicValue
 
-Goes back to the default: removes the setting from `values` and from `editedByHand`.
+Goes back to the default: removes the setting from `values` and from `editedByHand`. A setting the graphic does not have is refused.
 
 ```json edit
 { "type": "resetGraphicValue", "graphicId": "00000000-0000-4000-8000-0000000000d1", "settingId": "headline" }

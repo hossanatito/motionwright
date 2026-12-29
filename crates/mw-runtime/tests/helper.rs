@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use mw_runtime::{Helper, HelperConfig, HelperError};
+use mw_runtime::{Helper, HelperConfig, HelperError, Job, Progress};
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
@@ -88,6 +88,25 @@ async fn missing_script_is_cannot_start() {
         matches!(&error, HelperError::CannotStart(why) if why.contains("no-such-script.mjs")),
         "{error:?}"
     );
+}
+
+/// The user cannot do anything with a path or with what the system says. Those are for the log.
+#[tokio::test]
+async fn cannot_start_is_told_in_plain_words() {
+    let mut no_node = config("good.mjs");
+    no_node.node = fixture("no-such-node");
+    for config in [no_node, config("no-such-script.mjs")] {
+        let error = start_error(config).await;
+        let HelperError::CannotStart(detail) = &error else {
+            panic!("expected another error than {error:?}");
+        };
+        assert!(detail.contains("no-such-"), "{detail}");
+        assert_eq!(
+            error.to_string(),
+            "The video engine could not be started. A file it needs is missing or cannot be used. \
+             Installing MotionWright again should fix this."
+        );
+    }
 }
 
 #[tokio::test]
@@ -247,6 +266,11 @@ async fn error_answers_become_errors() {
         matches!(gave_up, Err(HelperError::Cancelled)),
         "{gave_up:?}"
     );
+    let runs_on = ask(&helper, "never-stops", Value::Null).await;
+    assert!(
+        matches!(runs_on, Err(HelperError::NotStopped)),
+        "{runs_on:?}"
+    );
 }
 
 #[tokio::test]
@@ -263,6 +287,88 @@ async fn dropping_a_request_cancels_it() {
         ask(&helper, "cancelled-so-far", Value::Null).await.unwrap(),
         json!([3])
     );
+}
+
+async fn finish(job: Job) -> Result<Value, HelperError> {
+    timeout(PATIENCE, job.finished())
+        .await
+        .expect("the job should not hang")
+}
+
+#[tokio::test]
+async fn a_job_tells_its_progress_and_then_its_result() {
+    let helper = start(config("good.mjs")).await;
+    let mut job = helper.job("count", json!(3));
+    let mut heard = Vec::new();
+    // The progress ends when the job does.
+    while let Some(progress) = timeout(PATIENCE, job.progress().recv()).await.unwrap() {
+        heard.push((progress.done, progress.total));
+    }
+    assert_eq!(heard, [(1, 3), (2, 3), (3, 3)]);
+    assert_eq!(finish(job).await.unwrap(), json!("counted"));
+}
+
+#[tokio::test]
+async fn a_job_whose_progress_nobody_reads_still_ends() {
+    let helper = start(config("good.mjs")).await;
+    let job = helper.job("count", json!(10_000));
+    assert_eq!(finish(job).await.unwrap(), json!("counted"));
+}
+
+#[tokio::test]
+async fn a_cancelled_job_finishes_once_the_work_has_stopped() {
+    let helper = start(config("good.mjs")).await;
+    let mut job = helper.job("work", Value::Null);
+    let first = timeout(PATIENCE, job.progress().recv()).await.unwrap();
+    let message = Some("drawing".to_string());
+    assert_eq!(
+        first,
+        Some(Progress {
+            done: 1,
+            total: 9,
+            message
+        })
+    );
+
+    job.cancel();
+    job.cancel();
+    let outcome = finish(job).await;
+    assert!(
+        matches!(outcome, Err(HelperError::Cancelled)),
+        "{outcome:?}"
+    );
+    let stopped = ask(&helper, "has-stopped", Value::Null).await;
+    assert_eq!(stopped.unwrap(), json!(true));
+    // It was asked once. The job has id 2, after hello.
+    let asked = ask(&helper, "cancelled-so-far", Value::Null).await;
+    assert_eq!(asked.unwrap(), json!([2]));
+}
+
+#[tokio::test]
+async fn dropping_a_job_cancels_it() {
+    let helper = start(config("good.mjs")).await;
+    drop(helper.job("wait", Value::Null));
+    let asked = ask(&helper, "cancelled-so-far", Value::Null).await;
+    assert_eq!(asked.unwrap(), json!([2]));
+}
+
+#[tokio::test]
+async fn a_job_ends_with_its_helper() {
+    let helper = start(config("crash.mjs")).await;
+    let mut job = helper.job("wait", Value::Null);
+    let _ = ask(&helper, "crash", Value::Null).await;
+    let later = helper.job("wait", Value::Null);
+    assert_eq!(
+        timeout(PATIENCE, job.progress().recv()).await.unwrap(),
+        None
+    );
+    for job in [job, later] {
+        let outcome = finish(job).await;
+        assert!(
+            matches!(outcome, Err(HelperError::Stopped { code: Some(3), .. })),
+            "{outcome:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -330,6 +436,9 @@ async fn futures_can_move_between_threads() {
     }
     let helper = movable(Helper::start(config("good.mjs"))).await.unwrap();
     movable(helper.request("echo", Value::Null)).await.unwrap();
+    movable(helper.job("echo", Value::Null).finished())
+        .await
+        .unwrap();
     drop(movable(helper.stopped()));
     movable(helper.stop()).await;
 }

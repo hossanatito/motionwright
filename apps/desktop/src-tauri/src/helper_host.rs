@@ -9,7 +9,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{Notify, watch};
 use tokio::time::{sleep, timeout};
 
-use crate::commands::HelperStatus;
+use crate::commands::app::HelperStatus;
 
 /// How long closing the app may wait for the helper. A little longer than the 7 seconds
 /// `Helper::stop` gives the helper to leave before killing it, and short enough that everything
@@ -56,6 +56,8 @@ impl HelperHost {
     /// Starts the helper and looks after it until `stop` is called.
     pub async fn run(&self, config: HelperConfig) {
         while let Some(error) = self.run_until_it_fails(&config).await {
+            // This has the paths and what the system said, which the user is not shown.
+            eprintln!("The helper failed: {error:?}");
             let reason = reason(&error);
             self.set(HelperStatus::Failed { reason });
             tokio::select! {
@@ -200,7 +202,7 @@ mod tests {
     use tokio::time::timeout;
 
     use super::{HelperHost, reason};
-    use crate::commands::HelperStatus;
+    use crate::commands::app::HelperStatus;
 
     /// Says hello, then stops with an error if there is a file named `crash` beside it.
     /// It removes that file first when it is empty, so it stops only once.

@@ -1669,6 +1669,7 @@ dependencies = [
 name = "motionwright-desktop"
 version = "0.1.0"
 dependencies = [
+ "mw-project",
  "mw-runtime",
  "serde",
  "serde_json",
@@ -1705,6 +1706,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "mw-export"
+version = "0.1.0"
+
+[[package]]
+name = "mw-media"
+version = "0.1.0"
+
+[[package]]
 name = "mw-project"
 version = "0.1.0"
 dependencies = [
@@ -1724,6 +1733,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.27",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]

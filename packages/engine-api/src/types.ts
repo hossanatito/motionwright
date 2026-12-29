@@ -11,6 +11,17 @@ export interface EngineManifest {
   apiVersion: 1;
   /** The licence of the engine itself, as an SPDX expression where one exists. */
   license: string;
+  /** What people can start a graphic from, in the order they are shown. */
+  templates: EngineTemplate[];
+}
+
+export interface EngineTemplate {
+  /** What `create` takes. The same characters as a setting's id. */
+  id: string;
+  /** The name people see. */
+  name: string;
+  /** How long a graphic made from it is, above zero. */
+  seconds: number;
 }
 
 /** What the app lends an engine. */
@@ -20,6 +31,8 @@ export interface EngineContext {
   /** For engines that do not ship their own FFmpeg. */
   ffmpegPath: string;
   ffprobePath: string;
+  /** The folder of the fonts that the app ships. Nothing is written there. */
+  fontsDir: string;
   /**
    * An existing folder for temporary files and prepared previews. The app owns it, and may empty it
    * between runs. An engine deletes its temporary files when a call ends, but never a preview.
@@ -131,6 +144,11 @@ export interface GraphicTarget {
   projectFolder: string;
   values: Values;
   size: Size;
+  /**
+   * How many pixels a render or a still has for each one of `size`, across and down: 1 if this is
+   * left out. The layout stays that of `size`. A preview has no use for it.
+   */
+  scale?: 1 | 2;
   frameRate: FrameRate;
 }
 

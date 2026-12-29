@@ -7,7 +7,10 @@ use serde_json::Value;
 /// The protocol version this app speaks.
 pub const PROTOCOL_VERSION: u32 = 1;
 
+/// The job was cancelled, and its work has stopped.
 pub(crate) const CANCELLED: i64 = -32001;
+/// The job was cancelled, but its work had not stopped when the helper gave up waiting for it.
+pub(crate) const NOT_STOPPED: i64 = -32002;
 
 /// What the helper says about itself when it starts.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -48,8 +51,27 @@ pub(crate) struct Incoming {
     pub id: Option<u64>,
     pub method: Option<String>,
     #[serde(default)]
+    pub params: Value,
+    #[serde(default)]
     pub result: Value,
     pub error: Option<RemoteError>,
+}
+
+/// How far a job is, such as 12 of 90 frames.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Progress {
+    pub done: u64,
+    pub total: u64,
+    pub message: Option<String>,
+}
+
+/// The params of `job/progress`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct JobProgress {
+    pub request_id: u64,
+    #[serde(flatten)]
+    pub progress: Progress,
 }
 
 #[derive(Deserialize)]
