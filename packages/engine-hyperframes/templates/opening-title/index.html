@@ -1,0 +1,251 @@
+<!doctype html>
+<!--
+  Opening title. Headline and second line open away from the crease between them, one up and one
+  down. The headline lies on the footage itself, with a glow behind it that is dark for light words
+  and light for dark ones. The second line has a leaf of its own.
+-->
+<html
+  lang="en"
+  data-composition-variables='[
+    { "id": "headline", "label": "Headline", "type": "string", "default": "Morning crossing", "maxLength": 80 },
+    { "id": "second-line", "label": "Second line", "type": "string", "default": "Six o’clock, the first boat out", "maxLength": 80 },
+    { "id": "font", "label": "Font", "type": "font", "default": "Figtree" },
+    { "id": "text-colour", "label": "Text colour", "type": "color", "default": "#FFF4E0" },
+    { "id": "accent-colour", "label": "Accent colour", "type": "color", "default": "#FFD27D" },
+    {
+      "id": "position",
+      "label": "Position",
+      "type": "enum",
+      "default": "left",
+      "options": [
+        { "value": "left", "label": "Left" },
+        { "value": "centre", "label": "Centre" }
+      ]
+    }
+  ]'
+>
+  <head>
+    <meta charset="utf-8" />
+    <title>Opening title</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        overflow: hidden;
+      }
+      #stage {
+        /* A turn that starts heavily, goes a little past flat, and comes back to rest. */
+        --swing: linear(
+          0, 0.069, 0.223, 0.406, 0.582, 0.732, 0.848, 0.932, 0.987, 1.019, 1.034, 1.039, 1.036, 1.03,
+          1.023, 1.017, 1.011, 1.006, 1.003, 1.001, 1
+        );
+        position: relative;
+        width: 100vw;
+        height: 100vh;
+        overflow: hidden;
+        color: var(--text-colour);
+        font-family: var(--family), Figtree, "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif;
+        font-synthesis: none;
+      }
+      /* A leaf starts a little past edge-on, where it cannot be seen. */
+      .turns {
+        backface-visibility: hidden;
+      }
+      /* Words: --size is their full size, and the script sets --fit so that they fit into max-width. */
+      .fit {
+        width: max-content;
+        font-size: calc(var(--size) * var(--fit, 1));
+        line-height: 1.12;
+        white-space: nowrap;
+        /* The space around words is the same whichever font they are in. */
+        text-box: trim-both cap alphabetic;
+      }
+      .fit.wraps {
+        white-space: normal;
+        overflow-wrap: anywhere;
+        text-wrap: balance;
+      }
+      /* Emoji, capitals with marks and letters with two marks need more room than others. */
+      .fit.high {
+        line-height: 1.4;
+      }
+      /* Arabic letters reach higher and lower than the others do. */
+      .fit.arabic {
+        padding: 0.08em 0 0.14em;
+        line-height: 1.5;
+      }
+
+      #title {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        align-items: flex-start;
+        padding: 0 7vw;
+      }
+      #title.centre {
+        align-items: center;
+        text-align: center;
+      }
+      #card {
+        display: flex;
+        flex-direction: column;
+        align-items: inherit;
+        perspective: 150vmin;
+        perspective-origin: 50% 60%;
+      }
+      #headline {
+        --size: 17vmin;
+        --most: 0.6;
+        max-width: 86vw;
+        font-weight: 800;
+        letter-spacing: -0.015em;
+        transform-origin: 50% 100%;
+        animation: rise 0.8s var(--swing) 0.03s both;
+      }
+      #headline.arabic {
+        letter-spacing: 0;
+      }
+      #headline {
+        --near: rgb(from var(--glow) r g b / 0.9);
+        --far: rgb(from var(--glow) r g b / 0.5);
+        text-shadow:
+          0 0 0.02em var(--near),
+          0 0 0.05em var(--near),
+          0 0 0.05em var(--near),
+          0 0 0.1em var(--near),
+          0 0 0.16em var(--near);
+        /* A text-shadow as wide as this is drawn in squares that do not quite meet. A filter is not. */
+        filter: drop-shadow(0 0 0.2em var(--far));
+      }
+      #second {
+        margin-top: 5vmin;
+        padding: 2.9vmin 3.4vmin;
+        background: var(--accent-colour);
+        color: var(--ink);
+        transform-origin: 50% 0;
+        animation: drop 0.72s var(--swing) 0.24s both;
+      }
+      #second .fit {
+        --size: 5.6vmin;
+        --most: 0.2;
+        max-width: calc(86vw - 6.8vmin);
+        font-weight: 600;
+      }
+      @keyframes rise {
+        from {
+          transform: rotateX(100deg);
+        }
+      }
+      @keyframes drop {
+        from {
+          transform: rotateX(100deg);
+          filter: brightness(0.45);
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="stage" data-composition-id="graphic" data-start="0" data-duration="__SECONDS__" data-width="1920" data-height="1080">
+      <div id="title">
+        <div id="card">
+          <div id="headline" class="fit turns" data-var-text="headline" dir="auto"></div>
+          <div id="second" class="leaf turns">
+            <div class="fit" data-var-text="second-line" dir="auto"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <script>
+      const values = window.__hyperframes.getVariables();
+      const stage = document.querySelector("#stage");
+      document.querySelector("#title").classList.add(values.position);
+
+      /** How light a colour looks, from 0 to 1. */
+      const lightness = (colour) => {
+        const [r, g, b] = [1, 3, 5].map((at) => {
+          const value = Number.parseInt(colour.slice(at, at + 2), 16) / 255;
+          return value <= 0.04 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      // Above this, black stands out more than white does.
+      const needsDark = (colour) => lightness(colour) > 0.18;
+      stage.style.setProperty("--glow", needsDark(values["text-colour"]) ? "#000" : "#fff");
+      stage.style.setProperty("--ink", needsDark(values["accent-colour"]) ? "#0b1722" : "#fff");
+
+      // Shared from here: all four starter graphics have this same part. It makes words fit. They shrink
+      // down to half their size, and only then take more lines.
+      const fitWords = (words) => {
+        const style = getComputedStyle(words);
+        // These are not changed by an animation, as a box measured on the screen would be.
+        const width = () => Number.parseFloat(style.width);
+        const height = () => Number.parseFloat(style.height);
+        words.classList.remove("wraps");
+        words.classList.toggle("arabic", /\p{Script=Arabic}/u.test(words.textContent));
+        const high = /\p{Extended_Pictographic}|\p{Lu}\p{M}|\p{M}{2}/u;
+        words.classList.toggle("high", high.test(words.textContent.normalize("NFD")));
+        words.style.width = "";
+        words.style.maxWidth = "none";
+        words.style.setProperty("--fit", 1);
+        const natural = width();
+        words.style.maxWidth = "";
+        const room = Number.parseFloat(style.maxWidth);
+        let fit = Math.min(1, (room / natural) * 0.998);
+        if (fit < 0.5) {
+          fit = 0.5;
+          words.classList.add("wraps");
+        }
+        words.style.setProperty("--fit", fit);
+        if (fit > 0.5) return;
+        // Only the longest words in the widest fonts get here.
+        const most = innerHeight * Number.parseFloat(style.getPropertyValue("--most"));
+        while (words.offsetHeight > most && fit > 0.1) {
+          fit *= 0.94;
+          words.style.setProperty("--fit", fit);
+        }
+        // A box around several lines is as wide as it may be. This finds the width that they need.
+        const tall = height();
+        let [narrow, wide] = [0, width()];
+        while (wide - narrow > 1) {
+          const middle = (narrow + wide) / 2;
+          words.style.width = `${middle}px`;
+          if (height() > tall || words.scrollWidth > middle + 1) narrow = middle;
+          else wide = middle;
+        }
+        words.style.width = `${Math.ceil(wide)}px`;
+      };
+      // In quotes, a name may have any sign in it. Figtree stands in for a font that is not there.
+      const family = String(values.font).replace(/["\\\p{Cc}]/gu, (sign) => {
+        return `\\${sign.codePointAt(0).toString(16)} `;
+      });
+      stage.style.setProperty("--family", `"${family}"`);
+      const everyFit = document.querySelectorAll(".fit");
+      for (const words of everyFit) {
+        // Without its words, a leaf is not there either.
+        const empty = !String(values[words.dataset.varText]).trim();
+        if (empty) (words.closest(".leaf") ?? words).hidden = true;
+      }
+      let fitted = "";
+      // This runs for each frame that is drawn. Fonts and words may come later than this script.
+      const beforeFrame = () => {
+        // A letter and its accent may be typed as two signs. Fonts have more of the whole letters.
+        for (const words of everyFit) {
+          const whole = words.textContent.normalize("NFC");
+          if (whole !== words.textContent) words.textContent = whole;
+        }
+        const fonts = [...document.fonts].filter(({ status }) => status === "loaded").length;
+        const words = [...everyFit].map((e) => e.style.getPropertyValue("--most") + e.textContent);
+        const state = [fonts, innerWidth, innerHeight, ...words];
+        if (state.join("\n") !== fitted) {
+          fitted = state.join("\n");
+          everyFit.forEach(fitWords);
+        }
+        requestAnimationFrame(beforeFrame);
+      };
+      requestAnimationFrame(beforeFrame);
+      // to here.
+    </script>
+  </body>
+</html>
