@@ -515,11 +515,50 @@ mod tests {
         assert_eq!(std::fs::read_dir(programs).unwrap().count(), 2);
         if cfg!(windows) {
             let encoders = output_of(&tools.ffmpeg, &["-hide_banner", "-encoders"]).await;
-            for name in ["libx264", "libvpx-vp9", "prores_ks", "aac"] {
+            // The last line has those that `mw-media` uses.
+            let names = [
+                "libvpx-vp9",
+                "prores_ks",
+                "aac",
+                "libopus", //
+                "libx264",
+                "mjpeg",
+                "pcm_s16le",
+            ];
+            for name in names {
                 assert!(
                     encoders.contains(&format!(" {name} ")),
                     "no {name}: {encoders}"
                 );
+            }
+            // What `mw-media` uses. A list of names can stand for one entry, as in `mov,mp4`.
+            for (kind, names) in [
+                (
+                    "-filters",
+                    "aformat apad aresample atempo atrim bwdif format fps pan scale select \
+                     setparams setpts setsar settb tile tonemap tpad zscale",
+                ),
+                ("-muxers", "image2pipe mp4 wav"),
+                (
+                    "-demuxers",
+                    "mov matroska avi mpegts mpeg asf flv ogg wav w64 aiff caf mp3 aac flac amr \
+                     dv gif apng png_pipe jpeg_pipe webp_pipe bmp_pipe",
+                ),
+                (
+                    "-decoders",
+                    "h264 hevc av1 vp9 vp8 mpeg4 mpeg2video prores mjpeg png webp bmp gif aac \
+                     mp3float opus vorbis flac wmav2 pcm_s16le",
+                ),
+            ] {
+                let list = output_of(&tools.ffmpeg, &["-hide_banner", kind]).await;
+                let there: Vec<&str> = list
+                    .lines()
+                    .filter_map(|line| line.split_whitespace().nth(1))
+                    .flat_map(|names| names.split(','))
+                    .collect();
+                for name in names.split_whitespace() {
+                    assert!(there.contains(&name), "no {name} in {kind}: {list}");
+                }
             }
             let decoders = output_of(&tools.ffmpeg, &["-hide_banner", "-decoders"]).await;
             assert!(decoders.contains(" libvpx-vp9 "), "{decoders}");
