@@ -1,0 +1,843 @@
+import {
+  type PointerEvent,
+  type ReactNode,
+  type Ref,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { ClipView, faceOf, type Note } from "./clip-view.tsx";
+import {
+  closeGap,
+  endOf,
+  endOfProject,
+  findClip,
+  gapsOf,
+  moveClips,
+  nearestStart,
+  planMove,
+  preview,
+  snap,
+  snapPoints,
+  type Taken,
+  trimEnd,
+  trimStart,
+} from "./edits.ts";
+import { ticks, timecode } from "./time.ts";
+import type {
+  ClipId,
+  EditRequest,
+  MediaId,
+  MediaView,
+  Project,
+  ProjectState,
+  Track,
+  TrackId,
+} from "./types.ts";
+
+/** The clock that the timeline follows, and that it sets when the user clicks on the ruler. */
+export interface TimelineClock {
+  readonly frame: number;
+  readonly isPlaying: boolean;
+  onChange(listener: () => void): () => void;
+  seek(frame: number): void;
+}
+
+export interface TimelineProps {
+  state: ProjectState;
+  views: Readonly<Record<MediaId, MediaView>>;
+  notes: Readonly<Record<ClipId, Note>>;
+  selection: readonly ClipId[];
+  onSelect(clips: readonly ClipId[]): void;
+  /** Clips that are still being made, and the places that are kept for them. */
+  waiting: readonly (Taken & { id: string; name: string })[];
+  clock: TimelineClock;
+  /** Sends a change. The answer comes once the project has it, or has refused it. */
+  onEdit(make: (project: Project) => EditRequest | undefined): Promise<unknown>;
+  /** The user wants to change what a clip is like. */
+  onOpen(clip: ClipId): void;
+  /** Lets a screen reader say what has happened. */
+  onSay(text: string): void;
+  /** What stands beside a track's name. */
+  trackActions?(track: Track): ReactNode;
+  ref?: Ref<TimelineHandle>;
+}
+
+export type Direction = "left" | "right" | "up" | "down";
+
+/** What the rest of the window can ask of the timeline. */
+export interface TimelineHandle {
+  zoom(how: "in" | "out" | "fit"): void;
+  /** Selects the next clip or gap in a direction, and puts the focus on it. */
+  step(direction: Direction): void;
+  /** Moves the selected clips. Moves that follow each other quickly are sent as one. */
+  nudge(by: number, tracksUp?: number): void;
+  /** Sends a nudge that waits for more. */
+  settle(): void;
+  focus(clip: ClipId): void;
+  /** Puts the focus on what is nearest to a place: a gap that was just made, or a clip. */
+  focusNear(track: TrackId, frame: number): void;
+  /**
+   * Shows where something that is dragged over the timeline would land. The answer is that place,
+   * or nothing when it is not over the timeline.
+   */
+  hover(
+    thing: Dragged | undefined,
+    x: number,
+    y: number,
+  ): { trackId: TrackId; start: number } | undefined;
+}
+
+export interface Dragged {
+  name: string;
+  /** The kinds of track it can go on, the best one first. */
+  kinds: readonly Track["kind"][];
+  length: number;
+}
+
+/** The width of the track names, the ruler's height, and those of the tracks. */
+const HEAD = 112;
+const RULER = 26;
+const ROW = { graphics: 54, footage: 62, sound: 46 };
+/** What a clip leaves free of its row, above and below, with the line under it. */
+const ROW_FREE = 5;
+/** What is drawn changes only each time the timeline has been scrolled this far. */
+const STEP = 400;
+const NEAREST = 24;
+/** A new project shows this many seconds. */
+const SECONDS_AT_FIRST = 25;
+const DRAG_FROM = 3;
+const [EDGE_ZONE, EDGE_SPEED] = [36, 14];
+const QUIET = 400;
+
+/** A change that is shown before the project has it. */
+interface Held {
+  make(project: Project): EditRequest | undefined;
+  clips: readonly ClipId[];
+  /** Where a line is drawn, because an edge snaps there. */
+  guide?: number | undefined;
+}
+
+type Gesture =
+  | { type: "scrub" }
+  | {
+      type: "move" | "start" | "end";
+      clipId: ClipId;
+      clips: readonly ClipId[];
+      /** Where the pointer went down, in frames and in rows from the top. */
+      frame: number;
+      row: number;
+      x: number;
+      y: number;
+      hasMoved: boolean;
+      /** The clip was selected already, so a click selects it alone. */
+      wasSelected: boolean;
+      points: number[];
+      /** Worked out once for as long as the project stays the same. */
+      plan: { project: Project; move: ReturnType<typeof planMove> };
+    };
+
+/** A clip or a gap that the keyboard can go to. */
+type Stop = { trackId: TrackId; start: number; end: number; clip?: ClipId };
+const nameOfStop = (stop: Stop) => stop.clip ?? `gap:${stop.trackId}:${stop.start}`;
+
+function stopsOf(track: Track): Stop[] {
+  return [
+    ...track.clips.map((clip) => ({
+      ...{ trackId: track.id, start: clip.start, end: endOf(clip), clip: clip.id },
+    })),
+    ...gapsOf(track.clips).map((gap) => ({ trackId: track.id, ...gap })),
+  ].sort((a, b) => a.start - b.start);
+}
+
+export function Timeline(props: TimelineProps) {
+  const { state, views, notes, selection, waiting, clock, trackActions } = props;
+  const { project, graphics, folder } = state;
+  const rate = project.frameRate;
+
+  const scroller = useRef<HTMLDivElement>(null);
+  const head = useRef<HTMLDivElement>(null);
+  /** The part of the content in view, in pixels from frame 0. Kept so that nothing is measured. */
+  const seen = useRef({ left: 0, width: 1200 });
+  const [width, setWidth] = useState(1200);
+  const [range, setRange] = useState({ from: -STEP, to: 1200 + STEP });
+  const [zoom, setZoom] = useState<number>();
+  const [held, showHeld] = useState<Held>();
+  /** The same, for the end of a gesture that comes before it is drawn. */
+  const newest = useRef<Held>(undefined);
+  const setHeld = useCallback((next: Held | undefined) => {
+    newest.current = next;
+    showHeld(next);
+  }, []);
+  const [ghost, setGhost] = useState<(Taken & { name: string }) | undefined>();
+  const [stop, setStop] = useState<string>();
+  const gesture = useRef<Gesture>(undefined);
+  /** The newest props, for what happens outside of drawing. */
+  const latest = useRef(props);
+  latest.current = props;
+
+  // ---- What is shown ----
+
+  const end = endOfProject(project);
+  const fitting =
+    width / Math.max(end * (SECONDS_AT_FIRST / 24), (SECONDS_AT_FIRST * rate.num) / rate.den);
+  /** Until the user zooms, the whole video is in view. */
+  const pixelsPerFrame = zoom ?? fitting;
+  const scale = useRef(pixelsPerFrame);
+  scale.current = pixelsPerFrame;
+  // Another project starts in full view again.
+  const [shownFolder, setShownFolder] = useState(folder);
+  if (shownFolder !== folder) {
+    setShownFolder(folder);
+    setZoom(undefined);
+    setHeld(undefined);
+    setStop(undefined);
+  }
+
+  const shown = useMemo(() => {
+    const request = held?.make(project);
+    return request ? preview(project, request.edits) : project;
+  }, [project, held]);
+  const rows = useMemo(() => shown.tracks.toReversed(), [shown]);
+  const graphicsById = useMemo(() => new Map(graphics.map((one) => [one.id, one])), [graphics]);
+  const mediaById = useMemo(
+    () => new Map(project.media.map((one) => [one.id, one])),
+    [project.media],
+  );
+  const selected = useMemo(() => new Set(selection), [selection]);
+  const heldClips = useMemo(() => new Set(held?.clips), [held]);
+  const shownEnd = shown === project ? end : endOfProject(shown);
+  const contentWidth =
+    shownEnd * pixelsPerFrame <= width ? width : shownEnd * pixelsPerFrame + width / 4;
+  /** Where the Tab key stops: the clip that was used last, or else the first one there is. */
+  const tabStop = useMemo(() => {
+    const names = new Set(rows.flatMap((track) => stopsOf(track).map(nameOfStop)));
+    if (stop !== undefined && names.has(stop)) return stop;
+    return (
+      selection.find((id) => names.has(id)) ?? rows.find(({ clips }) => clips[0])?.clips[0]?.id
+    );
+  }, [rows, stop, selection]);
+
+  // ---- Scrolling and zooming ----
+
+  const look = useCallback(() => {
+    const element = scroller.current;
+    if (!element) return;
+    const next = { left: element.scrollLeft, width: Math.max(1, element.clientWidth - HEAD) };
+    seen.current = next;
+    setWidth((before) => (before === next.width ? before : next.width));
+    const from = Math.floor(next.left / STEP) * STEP - STEP;
+    const to = Math.ceil((next.left + next.width) / STEP) * STEP + STEP;
+    setRange((before) => (before.from === from && before.to === to ? before : { from, to }));
+  }, []);
+  useLayoutEffect(() => {
+    look();
+    if (typeof ResizeObserver === "undefined" || !scroller.current) return;
+    const observer = new ResizeObserver(look);
+    observer.observe(scroller.current);
+    return () => observer.disconnect();
+  }, [look]);
+
+  /** Where the timeline has to be scrolled to once it is drawn at its new zoom. */
+  const scrollAfter = useRef<number>(undefined);
+  const zoomTo = useCallback((next: number | undefined, anchor?: number) => {
+    const { left, width } = seen.current;
+    const before = scale.current;
+    if (next === undefined) {
+      scrollAfter.current = 0;
+      setZoom(undefined);
+      return;
+    }
+    const { state, clock } = latest.current;
+    const { project } = state;
+    const all =
+      width / Math.max(1, endOfProject(project), project.frameRate.num / project.frameRate.den);
+    const bounded = Math.max(Math.min(all / 2, before), Math.min(NEAREST, next));
+    const playhead = clock.frame * before - left;
+    // The place under the pointer stays where it is, or else the playhead, or else the middle.
+    const at = anchor ?? (playhead >= 0 && playhead <= width ? playhead : width / 2);
+    scrollAfter.current = Math.max(0, ((left + at) / before) * bounded - at);
+    scale.current = bounded;
+    seen.current = { left: scrollAfter.current, width };
+    setZoom(bounded);
+  }, []);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: it follows each change of the zoom
+  useLayoutEffect(() => {
+    if (scrollAfter.current !== undefined && scroller.current) {
+      scroller.current.scrollLeft = scrollAfter.current;
+      scrollAfter.current = undefined;
+    }
+    look();
+  }, [pixelsPerFrame, contentWidth, look]);
+
+  useEffect(() => {
+    const element = scroller.current;
+    if (!element) return;
+    // React listens to the wheel in a way that cannot keep the page from being zoomed.
+    const onWheel = (event: WheelEvent) => {
+      if (event.ctrlKey || event.metaKey) {
+        event.preventDefault();
+        const x = event.clientX - element.getBoundingClientRect().left - HEAD;
+        const by = Math.max(-100, Math.min(100, event.deltaY));
+        zoomTo(scale.current * 1.004 ** -by, Math.max(0, x));
+      } else if (event.shiftKey && event.deltaX === 0) {
+        event.preventDefault();
+        element.scrollLeft += event.deltaY;
+      }
+    };
+    element.addEventListener("wheel", onWheel, { passive: false });
+    return () => element.removeEventListener("wheel", onWheel);
+  }, [zoomTo]);
+
+  // ---- The playhead ----
+
+  useLayoutEffect(() => {
+    const follow = () => {
+      const x = clock.frame * scale.current;
+      if (head.current) head.current.style.transform = `translateX(${x}px)`;
+      const element = scroller.current;
+      const { left, width } = seen.current;
+      if (!element || gesture.current || (x >= left && x <= left + width)) return;
+      element.scrollLeft = Math.max(0, x - (x < left && !clock.isPlaying ? width / 2 : 40));
+      seen.current = { left: element.scrollLeft, width };
+    };
+    if (head.current) {
+      head.current.style.transform = `translateX(${clock.frame * pixelsPerFrame}px)`;
+    }
+    return clock.onChange(follow);
+  }, [clock, pixelsPerFrame]);
+
+  // ---- Focus and the keyboard ----
+
+  const wantsFocus = useRef(false);
+  const goTo = useCallback(
+    (next: Stop) => {
+      const name = nameOfStop(next);
+      wantsFocus.current = true;
+      setStop(name);
+      latest.current.onSelect(next.clip ? [next.clip] : []);
+      const element = scroller.current;
+      if (!element) return;
+      const { left, width } = seen.current;
+      const [from, to] = [next.start * scale.current, next.end * scale.current];
+      if (from < left || (to > left + width && from > left + width / 2)) {
+        element.scrollLeft = Math.max(0, from - 40);
+        look();
+      }
+    },
+    [look],
+  );
+  useEffect(() => {
+    if (!wantsFocus.current || stop === undefined) return;
+    const target = scroller.current?.querySelector<HTMLElement>(
+      `[data-clip="${CSS.escape(stop)}"], [data-gap="${CSS.escape(stop)}"]`,
+    );
+    if (!target) return;
+    wantsFocus.current = false;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  });
+
+  /** Sends a change, and shows it until the project has it. */
+  const send = useCallback(
+    async (change: Held) => {
+      const { state, onEdit, onSay } = latest.current;
+      const { project } = state;
+      const request = change.make(project);
+      if (!request) {
+        setHeld(undefined);
+        return;
+      }
+      const now = { ...change, guide: undefined };
+      setHeld(now);
+      await onEdit(change.make);
+      if (newest.current === now) setHeld(undefined);
+      const moved = findClip(latest.current.state.project, change.clips[0] ?? "");
+      if (moved) {
+        const from = timecode(moved.clip.start, project.frameRate);
+        const to = timecode(endOf(moved.clip), project.frameRate);
+        onSay(`${request.label}: ${from} to ${to}, ${moved.track.name}`);
+      }
+    },
+    [setHeld],
+  );
+
+  const nudged = useRef<{ clips: readonly ClipId[]; by: number; up: number; timer: number }>(
+    undefined,
+  );
+  const settle = useCallback(() => {
+    const nudge = nudged.current;
+    if (!nudge) return;
+    clearTimeout(nudge.timer);
+    nudged.current = undefined;
+    const { clips, by, up } = nudge;
+    void send({ clips, make: (now) => moveClips(now, clips, by, up) });
+  }, [send]);
+
+  useImperativeHandle(props.ref, (): TimelineHandle => {
+    const now = () => latest.current.state.project;
+    return {
+      zoom(how) {
+        if (how === "fit") zoomTo(undefined);
+        else zoomTo(scale.current * (how === "in" ? 1.5 : 1 / 1.5));
+      },
+      step(direction) {
+        const tracks = now()
+          .tracks.toReversed()
+          .filter(({ clips }) => clips.length > 0);
+        const all = tracks.map(stopsOf);
+        const { selection, clock } = latest.current;
+        const focused = document.activeElement?.closest<HTMLElement>("[data-clip], [data-gap]");
+        const name = focused?.dataset.gap ?? focused?.dataset.clip ?? selection.at(-1);
+        const row = all.findIndex((stops) => stops.some((one) => nameOfStop(one) === name));
+        const near = (stops: Stop[] | undefined, frame: number) =>
+          stops
+            ?.filter(({ clip }) => clip)
+            .toSorted((a, b) => away(a, frame) - away(b, frame))
+            .at(0);
+        const stops = all[row];
+        const at = stops?.findIndex((one) => nameOfStop(one) === name) ?? -1;
+        const current = stops?.[at];
+        let next: Stop | undefined;
+        if (!stops || !current) next = near(all[0], clock.frame);
+        else if (direction === "left") next = stops[at - 1];
+        else if (direction === "right") next = stops[at + 1];
+        else {
+          next = near(all[row + (direction === "up" ? -1 : 1)], (current.start + current.end) / 2);
+        }
+        if (next ?? current) goTo((next ?? current) as Stop);
+      },
+      nudge(by, tracksUp = 0) {
+        const { selection } = latest.current;
+        const before = nudged.current?.clips === selection ? nudged.current : undefined;
+        if (nudged.current && !before) settle();
+        clearTimeout(before?.timer);
+        const project = now();
+        const first = findClip(project, selection[0] ?? "");
+        if (!first) return;
+        const up = (before?.up ?? 0) + tracksUp;
+        const make = (now: Project) => moveClips(now, selection, (before?.by ?? 0) + by, up);
+        // Where the clips really go counts, so that pushing against another clip adds nothing.
+        const request = make(project);
+        const moved = findClip(preview(project, request?.edits ?? []), first.clip.id) ?? first;
+        const index = (one: typeof first) =>
+          project.tracks.findIndex(({ id }) => id === one.track.id);
+        nudged.current = {
+          clips: selection,
+          by: moved.clip.start - first.clip.start,
+          up: index(moved) - index(first),
+          timer: window.setTimeout(settle, QUIET),
+        };
+        const { by: whole, up: tracks } = nudged.current;
+        setHeld({ clips: selection, make: (now) => moveClips(now, selection, whole, tracks) });
+        setStop(first.clip.id);
+        if (tracksUp !== 0) wantsFocus.current = true;
+      },
+      settle,
+      focus(clip) {
+        const found = findClip(now(), clip);
+        if (found)
+          goTo({ trackId: found.track.id, start: found.clip.start, end: endOf(found.clip), clip });
+      },
+      focusNear(trackId, frame) {
+        const track = now().tracks.find(({ id }) => id === trackId);
+        const stops = track ? stopsOf(track) : [];
+        const next =
+          stops.find((one) => one.start <= frame && frame < one.end) ??
+          stops.toSorted((a, b) => away(a, frame) - away(b, frame))[0];
+        if (next) goTo(next);
+        else scroller.current?.focus({ preventScroll: true });
+      },
+      hover(thing, x, y) {
+        const element = scroller.current;
+        const box = element?.getBoundingClientRect();
+        const isOver = box && x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
+        if (!thing || !element || !isOver) {
+          setGhost(undefined);
+          return undefined;
+        }
+        const { waiting, clock } = latest.current;
+        const { tracks } = now();
+        const over = tracks[tracks.length - 1 - rowAt(tracks, y - box.top + element.scrollTop)];
+        const track =
+          over && thing.kinds.includes(over.kind)
+            ? over
+            : tracks.findLast(({ kind }) => kind === thing.kinds[0]);
+        if (!track) {
+          setGhost(undefined);
+          return undefined;
+        }
+        const wanted = Math.max(0, (x - box.left - HEAD + element.scrollLeft) / scale.current);
+        const points = snapPoints(now(), [], clock.frame);
+        const near = snap(
+          [Math.round(wanted), Math.round(wanted) + thing.length],
+          points,
+          scale.current,
+        );
+        const taken = [...track.clips, ...waiting.filter((one) => one.trackId === track.id)];
+        const start = nearestStart(taken, Math.round(wanted) + (near?.by ?? 0), thing.length);
+        setGhost({ trackId: track.id, start, length: thing.length, name: thing.name });
+        return { trackId: track.id, start };
+      },
+    };
+  }, [goTo, setHeld, settle, zoomTo]);
+
+  // ---- The pointer ----
+
+  /** The frame and the row under the pointer. */
+  const placeOf = useCallback((x: number, y: number) => {
+    const element = scroller.current;
+    const box = element?.getBoundingClientRect() ?? { left: 0, top: 0 };
+    const { tracks } = latest.current.state.project;
+    const frame = (x - box.left - HEAD + (element?.scrollLeft ?? 0)) / scale.current;
+    return { frame, row: rowAt(tracks, y - box.top + (element?.scrollTop ?? 0)) };
+  }, []);
+
+  const pointer = useRef({ x: 0, y: 0, isFree: false });
+  const follow = useCallback(() => {
+    const now = gesture.current;
+    if (!now) return;
+    const { x, y, isFree } = pointer.current;
+    const { frame, row } = placeOf(x, y);
+    const { clock, state } = latest.current;
+    if (now.type === "scrub") {
+      clock.seek(Math.max(0, Math.round(frame)));
+      return;
+    }
+    if (!now.hasMoved) {
+      if (Math.abs(x - now.x) < DRAG_FROM && Math.abs(y - now.y) < DRAG_FROM) return;
+      now.hasMoved = true;
+    }
+    if (now.plan.project !== state.project) {
+      now.plan = { project: state.project, move: planMove(state.project, now.clips) };
+      now.points = snapPoints(state.project, now.clips, clock.frame);
+    }
+    const found = findClip(state.project, now.clipId);
+    if (!found) return;
+    const by = Math.round(frame - now.frame);
+    const { clip } = found;
+    if (now.type === "move") {
+      const edges = [clip.start + by, endOf(clip) + by];
+      const near = isFree ? undefined : snap(edges, now.points, scale.current);
+      const [step, up] = [by + (near?.by ?? 0), now.row - row];
+      const landed = findClip(
+        preview(state.project, now.plan.move(step, up)?.edits ?? []),
+        clip.id,
+      )?.clip;
+      const guide = landed?.start === clip.start + step ? near?.at : undefined;
+      const { clips } = now;
+      setHeld({ clips, guide, make: (project) => moveClips(project, clips, step, up) });
+      return;
+    }
+    const isStart = now.type === "start";
+    const edge = (isStart ? clip.start : endOf(clip)) + by;
+    const near = isFree ? undefined : snap([edge], now.points, scale.current);
+    const at = near?.at ?? edge;
+    const trim = isStart ? trimStart : trimEnd;
+    const landed = findClip(
+      preview(state.project, trim(state.project, clip.id, at)?.edits ?? []),
+      clip.id,
+    );
+    const landedAt = landed && (isStart ? landed.clip.start : endOf(landed.clip));
+    setHeld({
+      clips: [clip.id],
+      guide: landedAt === near?.at ? near?.at : undefined,
+      make: (project) => trim(project, clip.id, at),
+    });
+  }, [placeOf, setHeld]);
+
+  /** Scrolls by itself while a clip is held near the left or right end. */
+  const scrolling = useRef(0);
+  const scrollOn = useCallback(() => {
+    scrolling.current = 0;
+    const element = scroller.current;
+    if (!gesture.current || !element) return;
+    const box = element.getBoundingClientRect();
+    const { x } = pointer.current;
+    const before = element.scrollLeft;
+    if (x > box.right - EDGE_ZONE) element.scrollLeft += EDGE_SPEED;
+    else if (x < box.left + HEAD + EDGE_ZONE / 2) element.scrollLeft -= EDGE_SPEED;
+    if (element.scrollLeft === before) return;
+    follow();
+    scrolling.current = requestAnimationFrame(scrollOn);
+  }, [follow]);
+
+  const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    const target = event.target as HTMLElement;
+    if (event.button !== 0 || target.closest("button, .tl-head, input")) return;
+    settle();
+    const { clientX: x, clientY: y } = event;
+    const { frame, row } = placeOf(x, y);
+    // A click on the scroll bar is not one on the timeline.
+    if (
+      event.currentTarget !== scroller.current ||
+      x > event.currentTarget.getBoundingClientRect().left + HEAD + seen.current.width
+    )
+      return;
+    pointer.current = { x, y, isFree: event.altKey };
+    const clipId = target.closest<HTMLElement>("[data-clip]")?.dataset.clip;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    if (!clipId) {
+      if (!target.closest(".tl-ruler")) props.onSelect([]);
+      gesture.current = { type: "scrub" };
+      follow();
+      return;
+    }
+    const isChosen = selected.has(clipId);
+    let clips = isChosen ? selection : [clipId];
+    if (event.ctrlKey || event.shiftKey || event.metaKey) {
+      clips = isChosen ? selection.filter((id) => id !== clipId) : [...selection, clipId];
+      props.onSelect(clips);
+      if (isChosen) return;
+    } else if (!isChosen) props.onSelect(clips);
+    setStop(clipId);
+    const edge = target.closest<HTMLElement>("[data-edge]")?.dataset.edge;
+    const type = edge === "start" || edge === "end" ? edge : "move";
+    const moving = type === "move" ? clips : [clipId];
+    gesture.current = {
+      ...{ type, clipId, clips: moving, frame, row, x, y, hasMoved: false },
+      wasSelected: isChosen,
+      points: snapPoints(project, moving, clock.frame),
+      plan: { project, move: planMove(project, moving) },
+    };
+  };
+  const onPointerMove = (event: PointerEvent) => {
+    if (!gesture.current) return;
+    pointer.current = { x: event.clientX, y: event.clientY, isFree: event.altKey };
+    follow();
+    if (!scrolling.current) scrolling.current = requestAnimationFrame(scrollOn);
+  };
+  const onPointerUp = () => {
+    const now = gesture.current;
+    gesture.current = undefined;
+    if (!now || now.type === "scrub") return;
+    if (now.hasMoved && newest.current) {
+      wantsFocus.current = true;
+      void send(newest.current);
+    } else if (now.wasSelected && selection.length > 1) props.onSelect([now.clipId]);
+  };
+  /** Ends a gesture without a change, for example when the user presses Escape. */
+  const giveUp = useCallback(() => {
+    if (!gesture.current) return false;
+    gesture.current = undefined;
+    setHeld(undefined);
+    return true;
+  }, [setHeld]);
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && giveUp()) event.stopPropagation();
+    };
+    window.addEventListener("keydown", onKey, { capture: true });
+    return () => window.removeEventListener("keydown", onKey, { capture: true });
+  }, [giveUp]);
+
+  // ---- Drawing ----
+
+  const marks = useMemo(
+    () => ticks(rate, pixelsPerFrame, Math.max(0, range.from), Math.min(range.to, contentWidth)),
+    [rate, pixelsPerFrame, range, contentWidth],
+  );
+  const isInRange = (start: number, end: number) =>
+    end * pixelsPerFrame >= range.from && start * pixelsPerFrame <= range.to;
+
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: every gesture here has keys of its own
+    <div
+      ref={scroller}
+      className={`tl${held ? " is-dragging" : ""}`}
+      tabIndex={-1}
+      onScroll={look}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={giveUp}
+      onDoubleClick={(event) => {
+        const clip = (event.target as HTMLElement).closest<HTMLElement>("[data-clip]");
+        if (clip?.dataset.clip) props.onOpen(clip.dataset.clip);
+      }}
+    >
+      <div className="tl-content" style={{ width: HEAD + contentWidth }}>
+        <div className="tl-top" style={{ height: RULER }} aria-hidden="true">
+          <div className="tl-head" />
+          <div className="tl-ruler">
+            {marks.map(({ frame, label }) => (
+              <span key={frame} style={{ left: frame * pixelsPerFrame }}>
+                {label}
+              </span>
+            ))}
+          </div>
+        </div>
+        {/* biome-ignore lint/a11y/useSemanticElements: a table cannot be laid out along a time line */}
+        <div role="grid" aria-label="Timeline" aria-multiselectable="true">
+          {rows.map((track) => (
+            // biome-ignore lint/a11y/useSemanticElements: as above
+            // biome-ignore lint/a11y/useFocusableInteractive: the clips in it take the focus
+            <div
+              key={track.id}
+              role="row"
+              className={`tl-row tl-row-${track.kind}${track.hidden || (track.kind === "sound" && track.muted) ? " is-off" : ""}`}
+              style={{ height: ROW[track.kind] }}
+            >
+              {/* biome-ignore lint/a11y/useSemanticElements: as above */}
+              {/* biome-ignore lint/a11y/useFocusableInteractive: as above */}
+              <div role="rowheader" className="tl-head">
+                <TrackIcon kind={track.kind} />
+                <span className="tl-track-name" title={track.name}>
+                  <bdi>{track.name}</bdi>
+                </span>
+                {trackActions?.(track)}
+              </div>
+              <div className="tl-lane" role="presentation">
+                {gapsOf(track.clips).map((gap) => {
+                  const name = nameOfStop({ trackId: track.id, ...gap });
+                  if (!isInRange(gap.start, gap.end) && name !== tabStop) return null;
+                  const size = (gap.end - gap.start) * pixelsPerFrame;
+                  const hasRoom = size >= 100;
+                  const from = timecode(gap.start, rate);
+                  return (
+                    // biome-ignore lint/a11y/useSemanticElements: as above
+                    // biome-ignore lint/a11y/useFocusableInteractive: the button in it takes the focus
+                    <div
+                      key={name}
+                      role="gridcell"
+                      className={`tl-gap${track.kind === "footage" && size >= 32 ? "" : " is-quiet"}`}
+                      style={{ left: gap.start * pixelsPerFrame, width: size }}
+                    >
+                      <button
+                        type="button"
+                        data-gap={name}
+                        tabIndex={name === tabStop ? 0 : -1}
+                        aria-label={`Close gap, ${from} to ${timecode(gap.end, rate)}, ${track.name}`}
+                        title="Close gap"
+                        onFocus={() => setStop(name)}
+                        onClick={() => {
+                          const next = track.clips.find(({ start }) => start === gap.end);
+                          void props
+                            .onEdit((now) => closeGap(now, track.id, gap.start))
+                            .then(() => props.onSay("Gap closed"));
+                          if (next)
+                            goTo({
+                              trackId: track.id,
+                              start: gap.start,
+                              end: gap.end,
+                              clip: next.id,
+                            });
+                        }}
+                      >
+                        <GapIcon />
+                        {hasRoom && <span>Close gap</span>}
+                      </button>
+                    </div>
+                  );
+                })}
+                {track.clips.map((clip) => {
+                  if (!isInRange(clip.start, endOf(clip)) && clip.id !== tabStop) return null;
+                  const { source } = clip;
+                  const media = source.type === "media" ? source.mediaId : "";
+                  const left = clip.start * pixelsPerFrame;
+                  const size = clip.length * pixelsPerFrame;
+                  return (
+                    <ClipView
+                      key={clip.id}
+                      clip={clip}
+                      face={faceOf(clip, graphicsById, mediaById)}
+                      trackName={track.name}
+                      trackKind={track.kind}
+                      height={ROW[track.kind] - ROW_FREE}
+                      rate={rate}
+                      mediaLength={mediaById.get(media)?.length}
+                      view={views[media]}
+                      note={notes[clip.id]}
+                      pixelsPerFrame={pixelsPerFrame}
+                      from={Math.min(size, Math.max(0, range.from - left))}
+                      to={Math.max(0, Math.min(size, range.to - left))}
+                      isSelected={selected.has(clip.id)}
+                      isHeld={heldClips.has(clip.id)}
+                      isStop={clip.id === tabStop}
+                    />
+                  );
+                })}
+                {[...waiting, ...(ghost ? [{ ...ghost, id: "" }] : [])]
+                  .filter(({ trackId }) => trackId === track.id)
+                  .map(({ id, start, length, name }) => (
+                    <div
+                      key={id}
+                      aria-hidden="true"
+                      className={`tl-waiting${id ? "" : " is-ghost"}`}
+                      style={{ left: start * pixelsPerFrame, width: length * pixelsPerFrame - 2 }}
+                    >
+                      <span>
+                        {id ? `Making ${name.charAt(0).toLowerCase()}${name.slice(1)}…` : name}
+                      </span>
+                    </div>
+                  ))}
+              </div>
+            </div>
+          ))}
+        </div>
+        <div className="tl-rest" aria-hidden="true">
+          <div className="tl-head" />
+        </div>
+        {held?.guide !== undefined && (
+          <div className="tl-guide" style={{ left: HEAD + held.guide * pixelsPerFrame }} />
+        )}
+        <div className="tl-playhead" ref={head} style={{ left: HEAD }} aria-hidden="true">
+          <i />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** How far a stop is from a frame. */
+const away = ({ start, end }: Stop, frame: number) =>
+  frame < start ? start - frame : Math.max(0, frame - end + 1);
+
+/** The row at a height, counted from the top, where the last track is. */
+function rowAt(tracks: readonly Track[], y: number): number {
+  let bottom = RULER;
+  const rows = tracks.toReversed();
+  const row = rows.findIndex(({ kind }) => {
+    bottom += ROW[kind];
+    return y < bottom;
+  });
+  return row < 0 ? rows.length - 1 : row;
+}
+
+const ICONS = {
+  graphics: <path d="M4 6V4.5h12V6M10 4.5v11M8 15.5h4" />,
+  footage: (
+    <>
+      <rect x="3" y="4.5" width="14" height="11" rx="1.5" />
+      <path d="M7 4.5v11M13 4.5v11" />
+    </>
+  ),
+  sound: <path d="M4 8v4M7 5.5v9M10 3.5v13M13 6.5v7M16 8.5v3" />,
+};
+
+const TrackIcon = ({ kind }: { kind: Track["kind"] }) => <Icon>{ICONS[kind]}</Icon>;
+const GapIcon = () => (
+  <Icon>
+    <path d="M3 5v10M17 5v10M8.5 10H5M11.5 10H15M6.5 8.5 5 10l1.5 1.5M13.5 8.5 15 10l-1.5 1.5" />
+  </Icon>
+);
+const Icon = ({ children }: { children: ReactNode }) => (
+  <svg
+    className="tl-icon"
+    aria-hidden="true"
+    width="18"
+    height="18"
+    viewBox="0 0 20 20"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.6"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+  >
+    {children}
+  </svg>
+);

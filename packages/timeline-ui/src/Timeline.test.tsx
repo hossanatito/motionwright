@@ -1,0 +1,340 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { type ComponentProps, createRef, useState } from "react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { preview } from "./edits.ts";
+import { Timeline, type TimelineHandle } from "./Timeline.tsx";
+import type { Clip, EditRequest, Graphic, Project, ProjectState, Track } from "./types.ts";
+
+// jsdom lays nothing out. The timeline is 1112 pixels wide here, of which 112 are for the names,
+// and a new project shows 25 seconds, so a frame is 4/3 pixel wide.
+const PX = 1000 / 750;
+const TOP = { graphics: 30, footage: 85, sound: 150 };
+
+const clip = (id: string, start: number, length: number, source: Clip["source"]): Clip => ({
+  ...{ id, source, start, length, trimStart: 0, speedPercent: 100, volumePercent: 100 },
+  ...{ fadeIn: 0, fadeOut: 0, fit: "cover", transitionIn: null },
+});
+const film = { type: "media", mediaId: "film" } as const;
+const track = (id: string, kind: Track["kind"], name: string, clips: Clip[]): Track => ({
+  ...{ id, kind, name, clips, muted: false, hidden: false },
+});
+
+const project = (): Project => ({
+  ...{ formatVersion: 1, id: "p", name: "First ferry", frameRate: { num: 30, den: 1 } },
+  sizes: [{ id: "16x9", width: 1920, height: 1080 }],
+  tracks: [
+    track("music", "sound", "Music", [clip("song", 0, 600, { type: "media", mediaId: "song" })]),
+    track("footage", "footage", "Footage", [
+      clip("one", 0, 150, film),
+      clip("two", 150, 150, film),
+      clip("three", 390, 90, film),
+    ]),
+    track("graphics", "graphics", "Graphics", [
+      clip("title", 0, 90, { type: "graphic", graphicId: "g" }),
+    ]),
+  ],
+  media: [
+    ...[{ id: "film", file: "media/<img>film.mp4", kind: "video", length: 900, hasAudio: true }],
+    ...[{ id: "song", file: "media/song.mp3", kind: "audio", length: 900, hasAudio: true }],
+  ] as Project["media"],
+});
+const graphic = {
+  ...{ formatVersion: 1, id: "g", name: "Opening title", length: 90, editedByHand: [] },
+  engine: { id: "e", version: "1" },
+  settings: [{ id: "h", label: "Headline", group: "text", type: "text", default: "Hello" }],
+  values: { h: "Morning crossing" },
+} as Graphic;
+
+const edits: EditRequest[] = [];
+const said: string[] = [];
+const timeline = createRef<TimelineHandle>();
+let now: Project;
+let selection: readonly string[];
+let frame: number;
+let clockListeners: Set<() => void>;
+
+function Bench(props: Partial<ComponentProps<typeof Timeline>> & { start: Project }) {
+  const { start, ...others } = props;
+  const [project, setProject] = useState(start);
+  const [selected, setSelected] = useState<readonly string[]>([]);
+  now = project;
+  selection = selected;
+  const state = { revision: 1, folder: "f", project, graphics: [graphic] } as ProjectState;
+  const [clock] = useState(() => ({
+    get frame() {
+      return frame;
+    },
+    isPlaying: false,
+    onChange(listener: () => void) {
+      clockListeners.add(listener);
+      return () => void clockListeners.delete(listener);
+    },
+    seek(to: number) {
+      frame = to;
+      for (const listener of clockListeners) listener();
+    },
+  }));
+  return (
+    <Timeline
+      ref={timeline}
+      state={state}
+      views={{}}
+      notes={{}}
+      selection={selected}
+      onSelect={setSelected}
+      waiting={[]}
+      clock={clock}
+      onEdit={async (make) => {
+        const request = make(project);
+        if (!request) return;
+        edits.push(request);
+        setProject(preview(project, request.edits));
+      }}
+      onOpen={() => {}}
+      onSay={(text) => said.push(text)}
+      {...others}
+    />
+  );
+}
+
+const show = (props: Partial<ComponentProps<typeof Timeline>> = {}, start = project()) =>
+  render(<Bench start={start} {...props} />);
+const clipNamed = (name: RegExp) => screen.getByRole("gridcell", { name });
+const startOf = (id: string) =>
+  now.tracks.flatMap(({ clips }) => clips).find((one) => one.id === id)?.start;
+const at = (frame: number, row: keyof typeof TOP) => ({
+  clientX: 112 + frame * PX,
+  clientY: TOP[row] + 10,
+});
+const down = (target: Element, frame: number, row: keyof typeof TOP, more = {}) =>
+  fireEvent.pointerDown(target, { button: 0, ...at(frame, row), ...more });
+const move = (target: Element, frame: number, row: keyof typeof TOP, more = {}) =>
+  fireEvent.pointerMove(target, { ...at(frame, row), ...more });
+const up = (target: Element) => act(async () => void fireEvent.pointerUp(target));
+
+beforeEach(() => {
+  edits.length = 0;
+  said.length = 0;
+  frame = 0;
+  clockListeners = new Set();
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1112);
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 1112, 300),
+  );
+  // There is no real pointer here that could be captured.
+  vi.spyOn(HTMLElement.prototype, "setPointerCapture").mockReturnValue(undefined);
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+});
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+test("names each clip for a screen reader, with its words, its place and its track", () => {
+  show();
+  const names = screen.getAllByRole("gridcell").map((cell) => cell.getAttribute("aria-label"));
+  expect(names).toContain("Morning crossing, Opening title, 0:00.00 to 0:03.00, Graphics");
+  expect(names).toContain("song.mp3, 0:00.00 to 0:20.00, Music");
+  expect(screen.getAllByRole("rowheader").map((head) => head.textContent)).toEqual([
+    ...["Graphics", "Footage", "Music"],
+  ]);
+});
+
+test("shows a graphic's words on its clip, and a file's name as text, never as HTML", () => {
+  const { container } = show();
+  expect(clipNamed(/^Morning/).querySelector("b")?.textContent).toBe("Morning crossing");
+  expect(clipNamed(/film.*0:05\.00 to/).textContent).toBe("<img>film.mp4");
+  expect(container.querySelectorAll("img")).toHaveLength(0);
+});
+
+test("says on a clip what is wrong with it", () => {
+  show({ notes: { one: { tone: "problem", text: "The file is missing" } } });
+  expect(clipNamed(/^<img>film.*Footage\. The file is missing$/).textContent).toContain(
+    "The file is missing",
+  );
+});
+
+test("dragging a clip sends one edit, when it ends", async () => {
+  show();
+  const three = clipNamed(/0:13\.00 to 0:16\.00/);
+  down(three, 400, "footage");
+  for (const to of [410, 440, 470, 500]) move(three, to, "footage");
+  // It is shown where it would land, but nothing has been sent.
+  expect(Number.parseFloat(three.style.left)).toBeCloseTo(490 * PX, 2);
+  expect(edits).toEqual([]);
+  await up(three);
+  expect(edits.map(({ label }) => label)).toEqual(["Move clip"]);
+  expect(startOf("three")).toBe(490);
+  expect(said.at(-1)).toBe("Move clip: 0:16.10 to 0:19.10, Footage");
+});
+
+test("an edge that comes near another snaps to it, unless Alt is held", async () => {
+  show();
+  const three = clipNamed(/0:13\.00 to 0:16\.00/);
+  down(three, 400, "footage");
+  move(three, 314, "footage");
+  expect(Number.parseFloat(three.style.left)).toBeCloseTo(300 * PX, 2);
+  expect(document.querySelector(".tl-guide")).not.toBeNull();
+  move(three, 314, "footage", { altKey: true });
+  expect(Number.parseFloat(three.style.left)).toBeCloseTo(304 * PX, 2);
+  expect(document.querySelector(".tl-guide")).toBeNull();
+});
+
+test("Escape ends a drag without a change", async () => {
+  show();
+  const three = clipNamed(/0:13\.00 to 0:16\.00/);
+  down(three, 400, "footage");
+  move(three, 600, "footage");
+  fireEvent.keyDown(window, { key: "Escape" });
+  await up(three);
+  expect(edits).toEqual([]);
+  expect(Number.parseFloat(three.style.left)).toBeCloseTo(390 * PX, 2);
+});
+
+test("a small tremble while clicking moves nothing", async () => {
+  show();
+  const three = clipNamed(/0:13\.00 to 0:16\.00/);
+  down(three, 400, "footage");
+  move(three, 401, "footage");
+  await up(three);
+  expect(edits).toEqual([]);
+  expect(selection).toEqual(["three"]);
+});
+
+test("dragging an edge trims, also when the pointer is quicker than the drawing", async () => {
+  show();
+  const three = clipNamed(/0:13\.00 to 0:16\.00/);
+  const edge = three.querySelector("[data-edge=end]") as Element;
+  await act(async () => {
+    down(edge, 479, "footage");
+    move(edge, 439, "footage");
+    fireEvent.pointerUp(edge);
+  });
+  expect(edits.map(({ label }) => label)).toEqual(["Trim clip"]);
+  expect(clipNamed(/0:13\.00 to 0:14\.20/)).toBeDefined();
+});
+
+test("clicks choose clips, with Ctrl or Shift several", async () => {
+  show();
+  const click = async (target: Element, frame: number, more = {}) => {
+    down(target, frame, "footage", more);
+    await up(target);
+  };
+  const [one, two] = [clipNamed(/0:00\.00 to 0:05\.00/), clipNamed(/0:05\.00 to 0:10\.00/)];
+  await click(one, 50);
+  await click(two, 200, { ctrlKey: true });
+  expect(selection).toEqual(["one", "two"]);
+  expect(one.getAttribute("aria-selected")).toBe("true");
+  await click(one, 50, { shiftKey: true });
+  expect(selection).toEqual(["two"]);
+  // An empty place chooses nothing, and puts the playhead there.
+  await click(screen.getByRole("grid"), 330);
+  expect(selection).toEqual([]);
+  expect(frame).toBe(330);
+});
+
+test("closes a gap with its button", async () => {
+  show();
+  const button = screen.getByRole("button", { name: "Close gap, 0:10.00 to 0:13.00, Footage" });
+  await act(async () => void fireEvent.click(button));
+  expect(edits.map(({ label }) => label)).toEqual(["Close gap"]);
+  expect(startOf("three")).toBe(300);
+  expect(document.activeElement).toBe(clipNamed(/0:10\.00 to 0:13\.00/));
+});
+
+test("steps from clip to clip and to gaps, with one Tab stop", () => {
+  show();
+  const step = (...directions: ("left" | "right" | "up" | "down")[]) => {
+    for (const direction of directions) act(() => timeline.current?.step(direction));
+    return document.activeElement?.getAttribute("aria-label");
+  };
+  expect(step("right")).toMatch(/^Morning crossing/);
+  expect(step("down")).toMatch(/0:00\.00 to 0:05\.00, Footage/);
+  expect(selection).toEqual(["one"]);
+  expect(step("right", "right")).toMatch(/^Close gap/);
+  expect(selection).toEqual([]);
+  expect(step("right")).toMatch(/0:13\.00 to 0:16\.00/);
+  expect(step("right")).toMatch(/0:13\.00 to 0:16\.00/);
+  expect(step("down")).toMatch(/^song/);
+  expect(document.querySelectorAll(".tl [tabindex='0']")).toHaveLength(1);
+});
+
+test("nudges that follow each other are one edit, and stop at a neighbour", async () => {
+  vi.useFakeTimers();
+  show();
+  act(() => timeline.current?.focus("three"));
+  for (const by of [-10, -10, 1]) act(() => timeline.current?.nudge(by));
+  expect(clipNamed(/0:12\.11 to/)).toBeDefined();
+  expect(edits).toEqual([]);
+  await act(() => vi.advanceTimersByTimeAsync(400));
+  expect(edits).toHaveLength(1);
+  expect(startOf("three")).toBe(371);
+  // Pushing on against the clip before adds nothing that has to be taken back again.
+  for (const by of [-60, -60, -60, 1]) act(() => timeline.current?.nudge(by));
+  await act(() => vi.advanceTimersByTimeAsync(400));
+  expect(startOf("three")).toBe(301);
+});
+
+test("the clips wait for a nudge no longer when something else is done", async () => {
+  vi.useFakeTimers();
+  show();
+  act(() => timeline.current?.focus("three"));
+  act(() => timeline.current?.nudge(5));
+  await act(async () => timeline.current?.settle());
+  expect(startOf("three")).toBe(395);
+});
+
+test("tells where something from outside would land", () => {
+  show();
+  const thing = { name: "Call-out", kinds: ["graphics"], length: 90 } as const;
+  const { clientX, clientY } = at(50, "footage");
+  let place: unknown;
+  // It is held over the footage, but can only go on the graphics. The nearest free place counts.
+  act(() => {
+    place = timeline.current?.hover(thing, clientX, clientY);
+  });
+  expect(place).toEqual({ trackId: "graphics", start: 90 });
+  expect(document.querySelector(".is-ghost")?.textContent).toBe("Call-out");
+  act(() => {
+    place = timeline.current?.hover(thing, 5000, clientY);
+  });
+  expect(place).toBeUndefined();
+  expect(document.querySelector(".is-ghost")).toBeNull();
+});
+
+test("draws only the clips in and near the view, and always the one with the focus", () => {
+  const long = project();
+  long.tracks.push(
+    track(
+      ...(["many", "footage", "More footage"] as const),
+      Array.from({ length: 500 }, (_, n) => clip(`many-${n}`, n * 60, 60, film)),
+    ),
+  );
+  show({}, long);
+  const drawn = () =>
+    within(screen.getAllByRole("row")[0] as HTMLElement).getAllByRole("gridcell").length;
+  expect(drawn()).toBe(500);
+  act(() => timeline.current?.focus("many-0"));
+  for (let n = 0; n < 12; n++) act(() => timeline.current?.zoom("in"));
+  expect(drawn()).toBeLessThan(30);
+  const scroller = document.querySelector(".tl") as HTMLElement;
+  act(() => {
+    scroller.scrollLeft = 90_000;
+    fireEvent.scroll(scroller);
+  });
+  expect(drawn()).toBeLessThan(30);
+  expect(document.activeElement?.getAttribute("data-clip")).toBe("many-0");
+});
+
+test("zooms around the playhead", () => {
+  show();
+  frame = 300;
+  act(() => timeline.current?.zoom("in"));
+  const scroller = document.querySelector(".tl") as HTMLElement;
+  // It was 400 pixels from the left, and still is.
+  expect(300 * PX * 1.5 - scroller.scrollLeft).toBeCloseTo(400);
+  act(() => timeline.current?.zoom("fit"));
+  expect(clipNamed(/0:13\.00 to/).style.left).toBe(`${390 * PX}px`);
+});
