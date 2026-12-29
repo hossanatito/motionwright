@@ -211,23 +211,28 @@ test.each(["finished", "cancelled"])(
     chrome.ignores = "close";
     const cancel = new AbortController();
     let lastFrame = 0;
-    const outcome = await plainEngine
-      .render(ctx, request, {
-        signal: cancel.signal,
-        progress: () => {
-          lastFrame = performance.now();
-          if (how === "cancelled") cancel.abort();
-        },
-      })
-      .then(
-        () => "finished",
-        (error) => (error.name === "RenderCancelled" ? "cancelled" : error),
-      );
+    const rendering = plainEngine.render(ctx, request, {
+      signal: cancel.signal,
+      progress: () => {
+        lastFrame = performance.now();
+        if (how === "cancelled") cancel.abort();
+      },
+    });
+    const error = await rendering.then(
+      () => undefined,
+      (error) => error,
+    );
     const took = performance.now() - lastFrame;
-    expect(outcome).toBe(how);
+    const cancelled = { name: "RenderCancelled", stopped: expect.any(Boolean) };
+    if (how === "cancelled") expect(error).toMatchObject(cancelled);
+    else expect(error).toBeUndefined();
     // Only a cancel has a limit of its own. The other has room for a computer that stands still.
     expect(took).toBeLessThan(how === "cancelled" ? 5000 : 50_000);
-    expect(chromeEnded()).toBe(true);
+    // An engine that says that all has stopped has to be right.
+    if (error?.stopped) expect(chromeEnded()).toBe(true);
+    // Otherwise 2 seconds were up first: a busy Windows can take that long to run the program that
+    // ends Chrome, and nothing else is heard meanwhile. It must not stay for all that.
+    await vi.waitUntil(chromeEnded, 20_000);
   },
 );
 

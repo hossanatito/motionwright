@@ -1,12 +1,13 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { EngineContext, RenderRequest } from "@motionwright/engine-api";
 import { launchChrome, openPreview } from "@motionwright/engine-api/conformance";
 import type { Browser } from "puppeteer-core";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { hyperframes } from "../src/index.ts";
+import { Loading } from "../src/loading.ts";
 import { LIMITS, Patience, type Waiting } from "../src/patience.ts";
 import { neverCancelled, newProject, readPixels, run } from "./tools.ts";
 
@@ -37,6 +38,8 @@ const { chrome, disk, ffmpeg } = vi.hoisted(() => ({
     asked: false,
     /** Whether it cannot tell how much of the processor its programs use. */
     cannotMeasure: false,
+    /** Is waited for before each picture of a page. */
+    beforePicture: async () => {},
   },
   /**
    * While `busy`, nothing can be deleted. The file `slow` takes a moment to begin to be written.
@@ -122,6 +125,16 @@ vi.mock("puppeteer-core", async (original) => {
     if (chrome.ignores === "everything") return new Promise(() => {});
     const immortal = chrome.ignores === "stop";
     const browser = await real.launch(immortal ? { ...options, signal: undefined } : options);
+    const newPage = browser.newPage.bind(browser);
+    browser.newPage = async () => {
+      const page = await newPage();
+      const screenshot = page.screenshot.bind(page) as (options: unknown) => Promise<never>;
+      page.screenshot = async (options: unknown) => {
+        await chrome.beforePicture();
+        return screenshot(options);
+      };
+      return page;
+    };
     if (chrome.ignores === "page" || immortal) browser.newPage = () => new Promise(() => {});
     if (chrome.ignores === "close") {
       const close = browser.close.bind(browser);
@@ -204,6 +217,7 @@ afterEach(() => {
   chrome.last = undefined;
   chrome.asked = false;
   chrome.cannotMeasure = false;
+  chrome.beforePicture = async () => {};
   disk.busy = false;
   disk.slow = "";
   disk.silent = "";
@@ -475,6 +489,43 @@ test("the log says how far a graphic got when one of its files never comes", asy
   expect(project.graphicLogged.join("\n")).toContain("slow.png");
 });
 
+describe("the log says how far Chrome got when it does not start", () => {
+  const started = async (context = ctx) => {
+    LIMITS.computer = 3000;
+    const { folder, frameRate } = request;
+    await expect(hyperframes.describe(context, { folder, frameRate })).rejects.toThrow(TOO_BUSY);
+    const log = project.logged.join("\n");
+    expect(log).toContain("while starting Chrome");
+    return log;
+  };
+
+  test("its program was not even started", async () => {
+    chrome.ignores = "start";
+    expect(await started()).toContain("Chrome's program had not been started");
+  });
+
+  // Windows cannot start a script as if it were a program.
+  test.skipIf(process.platform === "win32")("it started and said nothing", async () => {
+    const chromePath = join(project.root, "silent chrome");
+    await writeFile(chromePath, "#!/bin/sh\nexec sleep 600\n", { mode: 0o755 });
+    expect(await started({ ...ctx, chromePath })).toMatch(
+      /Chrome's program was started after \d+\.\d s and is still there\. It never said where it can be reached/,
+    );
+  });
+
+  test("it could be reached and did not answer", async () => {
+    const loading = new Loading(() => {});
+    const says = (channel: string, text: string) => loading.logger(channel)?.(text);
+    says("puppeteer:browsers:launcher", `Launched ${process.pid}`);
+    says("puppeteer:protocol:SEND ►", '{"method":"Browser.getVersion","id":1}');
+    const silent = await loading.report(undefined, "The story", 0);
+    expect(silent).toMatch(/It could be reached after 0\.\d s and has not answered/);
+    says("puppeteer:protocol:RECV ◀", '{"id":1,"result":{}}');
+    const answered = await loading.report(undefined, "The story", 0);
+    expect(answered).toMatch(/It could be reached after 0\.\d s and last answered after 0\.\d s/);
+  });
+});
+
 test("a page that gives odd answers does not change what the user is told", async () => {
   disk.silent = "slow.png";
   const odd = `Object.defineProperty(document, "readyState", { get() { const a = {}; a.a = a; return a } })`;
@@ -739,6 +790,168 @@ test.skipIf(process.platform === "win32")(
     expect(log).toContain("Chrome's network part does not answer");
   },
 );
+
+// Chrome starts another such program at once, but what was on a canvas is lost until it is drawn again.
+describe("when the program that draws for Chrome ends", () => {
+  const STOPPED = {
+    message:
+      "Chrome's drawing part stopped while this graphic was drawn. The graphic itself is probably all right. Try again.",
+  };
+  const FORMATS = { prores4444: "mov", "webm-alpha": "webm", "png-sequence": "pictures" } as const;
+  /** A bar on a canvas. `everyFrame` draws it again in each, `more` comes after that. */
+  const withCanvas = async (name: string, everyFrame: boolean, more = "") => {
+    const folder = await project.changedGraphic(name, (source) =>
+      source.replace(
+        "<body>",
+        `<body><canvas id="bar" width="160" height="90" style="position: fixed; inset: 0"></canvas>
+        <script>
+          const paint = bar.getContext("2d");
+          const draw = () => {
+            paint.clearRect(0, 0, 160, 90);
+            paint.fillStyle = "#0f0";
+            paint.fillRect(0, 0, 160, 20);
+          };
+          draw();
+          ${everyFrame ? 'addEventListener("hf-seek", draw);' : ""}
+        </script>${more}`,
+      ),
+    );
+    await writeFile(join(folder, "src", "more.js"), "window.more = true;");
+    return folder;
+  };
+  const endPainter = async () => {
+    const session = await chrome.last?.target().createCDPSession();
+    const { processInfo } = (await session?.send("SystemInfo.getProcessInfo")) ?? {};
+    const id = processInfo?.find(({ type }) => type === "GPU")?.id;
+    if (!id) throw new Error("Chrome has no program that draws");
+    process.kill(id, "SIGKILL");
+  };
+  /** How often `endBefore` has ended it. */
+  let ended = 0;
+  /** Ends it before the picture of each of these frames. */
+  const endBefore = (frames: number[]) => {
+    let hasBegun = false;
+    onStep = (during) => {
+      hasBegun ||= during === "drawing a frame";
+    };
+    let frame = 0;
+    ended = 0;
+    chrome.beforePicture = async () => {
+      if (!hasBegun || !frames.includes(frame++)) return;
+      await endPainter();
+      ended++;
+    };
+  };
+
+  test.each(Object.entries(FORMATS))(
+    "a render stops, and leaves nothing behind: %s",
+    async (format, ending) => {
+      const folder = await withCanvas(`canvas ${ending}`, true);
+      const output = join(project.root, `no drawing part.${ending}`);
+      const whole = { ...request, folder, output, format: format as keyof typeof FORMATS };
+      for (const frames of [[4], [9]]) {
+        project.logged.length = 0;
+        endBefore(frames);
+        await expect(hyperframes.render(ctx, whole, neverCancelled())).rejects.toMatchObject(
+          STOPPED,
+        );
+        expect(ended).toBe(1);
+        expect(existsSync(output)).toBe(false);
+        expect(project.logged.join("\n")).toContain(`noticed at frame ${frames[0]}`);
+      }
+    },
+  );
+
+  test("a still stops, and leaves nothing behind", async () => {
+    const folder = await withCanvas("canvas still", true);
+    const output = join(project.root, "no drawing part.png");
+    endBefore([0]);
+    const still = hyperframes.still(
+      ctx,
+      { ...request, folder, frame: 7, output },
+      neverCancelled(),
+    );
+    await expect(still).rejects.toMatchObject(STOPPED);
+    expect(existsSync(output)).toBe(false);
+    expect(project.logged.join("\n")).toContain("noticed at frame 7");
+  });
+
+  test("it is noticed if that was before the first frame, while the graphic loaded", async () => {
+    const folder = await withCanvas("canvas load", false, '<script src="more.js"></script>');
+    const output = join(project.root, "no drawing part.mov");
+    let ending: Promise<void> | undefined;
+    Object.assign(disk, { silent: "more.js", late: 1500, given: () => {} });
+    disk.held = () => {
+      ending = endPainter();
+    };
+    const render = hyperframes.render(ctx, { ...request, folder, output }, neverCancelled());
+    await expect(render).rejects.toMatchObject(STOPPED);
+    await ending;
+    expect(existsSync(output)).toBe(false);
+    expect(project.logged.join("\n")).toContain("noticed at frame 0");
+  });
+
+  test("the graphic is not blamed for what fails because of it", async () => {
+    const folder = await withCanvas("canvas lost", true);
+    const file = join(folder, "src", "index.html");
+    const fails = `<canvas id="lost" width="9" height="9"></canvas><script>
+      lost.getContext("webgl").clear(16384);
+      lost.addEventListener("webglcontextlost", () => { throw new Error("lost it"); });
+    </script>`;
+    const both = `${fails}<script src="more.js"></script></body>`;
+    await writeFile(file, (await readFile(file, "utf8")).replace("</body>", both));
+    const output = join(project.root, "no drawing part.mov");
+    const stops = async (noticed: string) => {
+      project.logged.length = 0;
+      const render = hyperframes.render(ctx, { ...request, folder, output }, neverCancelled());
+      await expect(render).rejects.toMatchObject(STOPPED);
+      expect(project.logged.join("\n")).toContain(`had ended, noticed ${noticed}`);
+    };
+    endBefore([4]);
+    await stops("at frame ");
+    // Here the picture itself fails.
+    endBefore([4]);
+    const end = chrome.beforePicture;
+    chrome.beforePicture = async () => {
+      await end();
+      if (ended > 0) throw new Error("no picture");
+    };
+    await stops("at frame 4");
+    // And here a script does, before there is a frame.
+    chrome.beforePicture = async () => {};
+    await writeFile(join(folder, "src", "more.js"), 'throw new Error("nothing to draw on");');
+    Object.assign(disk, { silent: "more.js", late: 1500, given: () => {}, held: endPainter });
+    await stops("while it loaded");
+  });
+
+  test("a picture that Chrome refuses while it runs is no reason to say so", async () => {
+    let pictures = 0;
+    chrome.beforePicture = async () => {
+      // The first one is of the empty page.
+      if (++pictures === 6) throw new Error("Unable to capture screenshot");
+    };
+    const output = join(project.root, "refused.mov");
+    const render = hyperframes.render(ctx, { ...request, output }, neverCancelled());
+    await expect(render).rejects.toThrow("The graphic could not be drawn. The log says more.");
+    expect(existsSync(output)).toBe(false);
+    expect(project.logged.join("\n")).toMatch(
+      /Chrome failed at frame 4, after \d+\.\d s\. Its drawing part is not known to have ended/,
+    );
+    expect(project.graphicLogged.join("\n")).toContain("Unable to capture screenshot");
+  });
+
+  test("an ordinary render with a canvas is not stopped", async () => {
+    const folder = await withCanvas("canvas well", true);
+    const output = join(project.root, "canvas well");
+    const range = { ...request, folder, format: "png-sequence", output } as const;
+    await expect(hyperframes.render(ctx, range, neverCancelled())).resolves.toEqual({ frames: 10 });
+    for (const name of await readdir(output)) {
+      const pixels = await readPixels(ctx, join(output, name), request.size.width);
+      expect(pixels.at(80, 10)).toEqual([0, 255, 0, 255]);
+    }
+    expect(project.logged).toEqual([]);
+  });
+});
 
 /** Lets a program that was stopped with `SIGSTOP` go on, if it has not ended since. */
 function goOn(program: number): void {

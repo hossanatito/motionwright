@@ -45,6 +45,11 @@ export class Loading {
   readonly #began = performance.now();
   #lastAt = this.#began;
   #openedAt = this.#began;
+  /** Chrome's own program, from when it was started. */
+  #program?: { id: number; at: number };
+  /** When it was first asked something, which takes its address, and when it last answered. */
+  #reachedAt?: number;
+  #answeredAt?: number;
 
   /** `complain` gets what goes wrong inside Puppeteer meanwhile. */
   constructor(complain: (text: string) => void) {
@@ -56,8 +61,23 @@ export class Loading {
           complain(said.map(String).join(" "));
         };
       }
+      if (channel === "puppeteer:browsers:launcher") {
+        return (said) => {
+          const id = Number(String(said).match(/^Launched (\d+)$/)?.[1]);
+          if (id > 0) this.#program = { id, at: performance.now() };
+        };
+      }
+      if (channel.startsWith("puppeteer:protocol:SEND")) {
+        return () => {
+          this.#reachedAt ??= performance.now();
+        };
+      }
       if (!channel.startsWith("puppeteer:protocol:RECV")) return undefined;
-      return (said) => void (this.#isOver || this.#hear(String(said)));
+      return (said) => {
+        if (this.#isOver) return;
+        this.#answeredAt = performance.now();
+        this.#hear(String(said));
+      };
     };
   }
 
@@ -138,15 +158,16 @@ export class Loading {
 
   /**
    * What the page was waiting for, in the plugin's own words. `story` says what was being done, and
-   * `failed` how many scripts are known to have failed. Before there is a page, there is less to say.
+   * `failed` how many scripts are known to have failed. Before there is a page, it says how far
+   * Chrome got.
    */
   async report(page: Page | undefined, story: string, failed: number): Promise<string> {
-    if (!page) return story;
+    const seconds = (time: number) => `${((time - this.#began) / 1000).toFixed(1)} s`;
+    if (!page) return `${story}. ${this.#start(seconds)}`;
     const files = [...this.#files.values()];
     const count = (step: keyof Asked["times"], least = 1) =>
       files.filter(({ times }) => times[step] >= least).length;
     const asked = files.filter(({ askedAt }) => askedAt !== undefined).length;
-    const seconds = (time: number) => `${((time - this.#began) / 1000).toFixed(1)} s`;
     const [navigated, parsed, complete] = MARKS.map((mark) =>
       this.#marks.has(mark) ? "" : "not ",
     );
@@ -174,6 +195,26 @@ export class Loading {
     return [...said, ...(await Promise.all([pageOf(page), networkOf(page), versionOf(page)]))].join(
       ". ",
     );
+  }
+
+  #start(seconds: (time: number) => string): string {
+    if (!this.#program) return "Chrome's program had not been started";
+    const { id, at } = this.#program;
+    const program = `Chrome's program was started after ${seconds(at)} and ${isThere(id) ? "is still there" : "has ended"}`;
+    if (this.#reachedAt === undefined) return `${program}. It never said where it can be reached`;
+    const answered =
+      this.#answeredAt === undefined
+        ? "has not answered"
+        : `last answered after ${seconds(this.#answeredAt)}`;
+    return `${program}. It could be reached after ${seconds(this.#reachedAt)} and ${answered}`;
+  }
+}
+
+function isThere(program: number): boolean {
+  try {
+    return process.kill(program, 0);
+  } catch {
+    return false;
   }
 }
 
