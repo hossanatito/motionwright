@@ -71,6 +71,9 @@ input.on("line", (text) => {
   } else if (method === "get-stuck") {
     // Never comes back, as a loop without an end does not.
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+  } else if (method === "log") {
+    process.stderr.write(`${params}\n`);
+    send({ id, result: null });
   } else if (method === "leave") {
     process.exit(1);
   } else if (method === "noisy") {

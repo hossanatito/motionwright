@@ -214,6 +214,10 @@ impl Helper {
         self.line.job(method, params)
     }
 
+    pub fn has_stopped(&self) -> bool {
+        *self.ended.borrow()
+    }
+
     /// Resolves when the process has ended.
     pub async fn stopped(&self) {
         // An error means the watching task is gone, and the process with it.
@@ -390,7 +394,34 @@ async fn read_answers(stdout: impl AsyncRead + Unpin, state: Shared, broken: Arc
 }
 
 async fn read_log(stderr: impl AsyncRead + Unpin, log: Arc<Mutex<VecDeque<String>>>) {
-    for_each_line(stderr, |line| keep_line(&mut lock(&log), line)).await;
+    let mut graphic_speaks = false;
+    for_each_line(stderr, |line| {
+        keep_line(&mut lock(&log), line);
+        pass_on(&String::from_utf8_lossy(line), &mut graphic_speaks);
+    })
+    .await;
+}
+
+/// Passes a line on to the app's log file, but not what a graphic's page wrote to its console:
+/// that can be the user's own text, such as a headline, and the file must not hold any.
+/// HyperFrames marks how such a message begins. It ends where the next line with a mark begins.
+fn pass_on(line: &str, graphic_speaks: &mut bool) {
+    let mark = line
+        .find(']')
+        .filter(|_| line.starts_with('['))
+        .map(|end| &line[..=end]);
+    match mark {
+        Some("[Browser]" | "[HyperFrames]" | "[non-blocking]") => *graphic_speaks = true,
+        Some(mark) => *graphic_speaks = mark.starts_with("[Browser:"),
+        None => {}
+    }
+    match (mark, *graphic_speaks) {
+        (_, false) => log::info!(target: "helper", "{line}"),
+        (Some(mark), true) => {
+            log::info!(target: "helper", "{mark} (not logged, because a graphic said it)");
+        }
+        (None, true) => {}
+    }
 }
 
 /// Adds a line to a log that keeps only the last few.

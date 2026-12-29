@@ -490,6 +490,75 @@ async fn a_helper_without_work_is_left_alone() {
     assert!(pings.as_u64() <= Some(1), "{pings}");
 }
 
+/// Collects what is logged for the user's log file, from every test in this program.
+struct Collected(std::sync::Mutex<Vec<String>>);
+
+impl log::Log for Collected {
+    fn enabled(&self, _: &log::Metadata) -> bool {
+        true
+    }
+
+    fn log(&self, record: &log::Record) {
+        if record.target() == "helper" {
+            self.0.lock().unwrap().push(record.args().to_string());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+static COLLECTED: Collected = Collected(std::sync::Mutex::new(Vec::new()));
+
+/// What a graphic writes can hold the user's own text, which the log file must not.
+#[tokio::test]
+async fn the_helpers_log_is_passed_on_without_what_a_graphic_said() {
+    log::set_logger(&COLLECTED).unwrap();
+    log::set_max_level(log::LevelFilter::Trace);
+    let helper = start(config("good.mjs")).await;
+    let lines = [
+        "[FrameCapture] first of these lines",
+        "[Browser:ERROR] secret headline",
+        "secret second line",
+        "",
+        "    secret third line",
+        "[FrameCapture] rendering",
+        "[Browser] secret",
+        "[HyperFrames] secret",
+        "[non-blocking] secret",
+        "[BrowserManager] last of these lines",
+    ];
+    ask(&helper, "log", json!(lines.join("\n"))).await.unwrap();
+
+    let has_come = async {
+        loop {
+            let logged = COLLECTED.0.lock().unwrap().clone();
+            let first = logged.iter().position(|line| line.contains("first of"));
+            let last = logged.iter().position(|line| line.contains("last of"));
+            if let (Some(first), Some(last)) = (first, last) {
+                return logged[first..=last].to_vec();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let logged = timeout(PATIENCE, has_come).await.unwrap();
+    // The tests run side by side, and others log too.
+    let ours = logged.iter().filter(|line| line.starts_with('['));
+    assert_eq!(
+        Vec::from_iter(ours),
+        [
+            "[FrameCapture] first of these lines",
+            "[Browser:ERROR] (not logged, because a graphic said it)",
+            "[FrameCapture] rendering",
+            "[Browser] (not logged, because a graphic said it)",
+            "[HyperFrames] (not logged, because a graphic said it)",
+            "[non-blocking] (not logged, because a graphic said it)",
+            "[BrowserManager] last of these lines",
+        ]
+    );
+    let all = COLLECTED.0.lock().unwrap().join("\n");
+    assert!(!all.contains("secret"), "{all}");
+}
+
 /// The app runs these on any thread. This fails to compile if that stops being possible.
 #[tokio::test]
 async fn futures_can_move_between_threads() {
