@@ -1,11 +1,11 @@
 // A graphic that plays live: its own page, in a frame that may run scripts and nothing else.
 import { connectPreview } from "@motionwright/engine-api/follow-host";
+import { ownSentence } from "@motionwright/engine-api/problems";
 
 /** A page that has not said by then that it can draw will not. */
 const START_LIMIT_MS = 20_000;
 /** Nor one that has not drawn a frame by then. */
 const DRAW_LIMIT_MS = 5000;
-const LONGEST_MESSAGE = 200;
 
 export class GraphicPage {
   readonly element = document.createElement("iframe");
@@ -17,7 +17,7 @@ export class GraphicPage {
   /** When the frame that it has not shown yet was asked for. */
   #waitingSince: number | undefined;
   #shown: number | undefined;
-  /** What the page itself said, until it says that it is ready again. */
+  /** What is wrong, by what the page said, until it says that it is ready again. */
   #said: string | undefined;
   #tooLate: string | undefined;
 
@@ -50,9 +50,8 @@ export class GraphicPage {
         if (isFirst || shown === this.#wanted) onChange();
       },
       onProblem: (message) => {
-        const short = message.trim().slice(0, LONGEST_MESSAGE);
-        this.#said =
-          short === "" ? "This graphic has a problem." : `This graphic has a problem: ${short}`;
+        // The page's own words would look as if the app had said them.
+        this.#said = ownSentence(message);
         onChange();
       },
     });

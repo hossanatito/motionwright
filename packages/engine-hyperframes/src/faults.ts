@@ -14,8 +14,8 @@ const CATCH_LIMIT = 250;
  * start together and are awaited in turn, so it counts if nothing has caught it by the end.
  */
 export class ScriptFaults {
-  /** What the page is doing now, as a sentence on a script that fails meanwhile. */
-  during = "One of the graphic's scripts failed as it started.";
+  /** What a script that fails now has stopped, as a sentence. Nothing while the page starts. */
+  during: string | undefined;
   readonly #session: CDPSession;
   readonly #thrown: Fault[] = [];
   /** By the number Chrome gives each. */
@@ -81,8 +81,8 @@ export class ScriptFaults {
 
 export interface Fault {
   problem: PageProblem;
-  /** What the page was doing. */
-  during: string;
+  /** What it stopped, as a sentence. */
+  during: string | undefined;
 }
 
 /**

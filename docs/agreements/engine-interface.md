@@ -46,6 +46,8 @@ The app keeps a small log file, which must hold no text from a user's project. S
 
 Whatever an engine rejects with is shown to the user, so its message is a plain sentence, also when the disk is full. Paths and a tool's own words go to the log.
 
+The same goes for what a graphic says: a script's error, what its page answers, and names that it chose itself. The user reads "One of this graphic's scripts has an error (src/title.js, line 3)." The place is left out unless that file is in the graphic's folder and has a plain name, without spaces, as a name can be a sentence too. What the script said is in the problems of `describe`, for whoever mends the graphic, and in `ctx.logGraphic`. The app shows neither.
+
 ### Templates
 
 `templates` in the manifest lists what people can start a graphic from, in the order they are shown. Each has the `id` that `create` takes, a `name` for people, and its length in `seconds`; the app turns that into frames and gives it to `create`. A template that is only for tests is not listed.
@@ -64,7 +66,7 @@ An engine gives up on a graphic whose script never ends, or the work would never
 | The computer's time | the program that draws starts, the page or a file that it asked for has not come, or a picture is being taken | 90 seconds for all of the loading, and again for each frame |
 
 - When the graphic's time is up, the graphic has a fault, and the message says so. `describe` lists it as a problem.
-- When the computer's time is up, the call rejects, `describe` too. The message says that the computer was too busy, that the graphic itself is probably all right, and that it is worth trying again. It is never among a graphic's problems, as the app would show those as faults of the graphic.
+- When the computer's time is up, the call rejects, `describe` too. The message says that the computer was too busy, that the graphic itself is probably all right, and that it is worth trying again. It is never among a graphic's problems, as those are faults of the graphic.
 - A graphic must not win time by asking for one file after another. A file that comes at once is not waited for.
 - A page takes no files while one of its scripts runs, so a missing file does not always mean a slow computer. If the page does not answer and its program uses the processor, a script is running. If it uses none, or if the browser itself does not answer either, it waits for the computer.
 - All the frames of one render share 5 minutes for what the computer takes over 15 seconds in a frame. A long render of large pictures is slow in every frame, and good, so what is under 15 seconds does not count.
@@ -148,6 +150,7 @@ The page follows; it never leads. It does not play by itself. The editor's clock
 - If several `show` messages arrive while a frame is being drawn, only the newest is drawn next. The others get no answer.
 - A frame past the end shows the last frame, and `shown` names the frame that was drawn. Asking a 90-frame graphic for frame 200 is answered with `shown` 89.
 - If drawing a frame fails, the page sends `problem` in place of `shown`, and later frames still work.
+- **The words of a graphic are never shown as the app's.** A graphic can come from anybody, and its scripts can send any `problem` they like. The editor shows the `message` only if it is, to the letter, one of the sentences in `PAGE_PROBLEMS` of `@motionwright/engine-api/problems`; `ownSentence` decides it. Everything else is shown as "This graphic has a problem." So an engine has its page send one of those sentences, without names, numbers or what a script said. A new sentence is added to that list.
 - A page may send `problem` right after `ready`: a script failed as the page loaded, but frames can be drawn. A render of that graphic fails, so the editor goes on showing the problem until the next `ready`.
 - A frame looks the same whichever frame was shown before it.
 - Each side ignores messages it cannot read. The page listens only to its parent window, and the editor only to the window of its own preview frame. The editor must check the window and not the origin: every isolated page has the origin `"null"`.
@@ -174,7 +177,7 @@ try {
 }
 ```
 
-`followHost` reports a `showFrame` that fails. `reportProblem` is for whatever goes wrong before that.
+`followHost` reports a `showFrame` that fails. `reportProblem` is for whatever goes wrong before that. Both send the message of the error, so throw one of `PAGE_PROBLEMS` where it says more than "This graphic has a problem."
 
 In the editor, connect before setting the frame's address:
 

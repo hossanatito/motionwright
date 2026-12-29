@@ -1,8 +1,9 @@
 import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { GraphicTarget } from "@motionwright/engine-api";
 import { launchChrome, openPreview } from "@motionwright/engine-api/conformance";
+import { PAGE_PROBLEMS } from "@motionwright/engine-api/problems";
 import type { Browser } from "puppeteer-core";
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { hyperframes } from "../src/index.ts";
@@ -40,7 +41,9 @@ async function newGraphic(
   await mkdir(join(folder, "src"), { recursive: true });
   const page = pageWith({ head, body });
   for (const [file, text] of Object.entries({ "index.html": page, ...files })) {
-    await writeFile(join(folder, "src", file), text);
+    const path = join(folder, "src", file);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, text);
   }
   return { ...project.target, folder, size: SIZE };
 }
@@ -176,18 +179,21 @@ describe("a graphic that draws well is not refused", () => {
 });
 
 describe("a script in a file that fails", () => {
-  const STARTED = "One of the graphic's scripts failed as it started.";
+  // Its name could be a sentence, as it has a space, so the user is not told it: see below.
+  const whole = PAGE_PROBLEMS.script;
   test.each(FAILING_SCRIPTS)(
     "stops the work and is named, with its line: %s",
     async (name, script, message) => {
       for (const [way, body] of WAYS) {
         const files = { [SCRIPT_FILE]: script };
         const target = await newGraphic(`${name.slice(0, 5)} ${way}`, { body }, files);
-        const whole = `${STARTED} ${message} (src/part one.js, line 3)`;
+        project.graphicLogged.length = 0;
         const { rendered, drawn, described, left } = await useAll(target);
         expect(rendered, way).toMatchObject({ status: "rejected", reason: { message: whole } });
         expect(drawn, way).toMatchObject({ status: "rejected", reason: { message: whole } });
         expect(left).toEqual([]);
+        expect(project.graphicLogged.join("\n")).toContain(message);
+        expect(project.logged.join("\n")).not.toContain(message);
         const found = { severity: "error", message, file: "src/part one.js", line: 3 };
         expect(described).toEqual({ length: 30, settings: [], problems: [found] });
 
@@ -206,7 +212,7 @@ describe("a script in a file that fails", () => {
     const { rendered, described } = await useAll(target);
     const message = "ReferenceError: nothing is not defined";
     expect(rendered).toMatchObject({
-      reason: { message: expect.stringContaining(`${message} (src/build.js, line 1)`) },
+      reason: { message: "One of this graphic's scripts has an error (src/build.js, line 1)." },
     });
     const found = { severity: "error", message, file: "src/build.js", line: 1 };
     expect(described).toEqual({ settings: [], problems: [found] });
@@ -214,16 +220,77 @@ describe("a script in a file that fails", () => {
 });
 
 // The one way left for a script's file to get into a page without the plugin's mark.
-test("a preview says so if it cannot tell which script failed", async () => {
+test("a script without the plugin's mark is found too", async () => {
   const body = `<script>document.write('<script src="old.js"><\\/script>')</script>`;
   const target = await newGraphic("written", { body }, { "old.js": "nothing.here()" });
   const { rendered } = await useAll(target);
-  const reason = {
-    message: expect.stringContaining("nothing is not defined (src/old.js, line 1)"),
-  };
+  const reason = { message: "One of this graphic's scripts has an error (src/old.js, line 1)." };
   expect(rendered).toMatchObject({ status: "rejected", reason });
   const problems = (await previewOf(target)).filter(({ type }) => type === "problem");
-  expect(problems).toMatchObject([{ message: expect.stringMatching(/does not say which/) }]);
+  expect(problems).toEqual([{ type: "problem", message: PAGE_PROBLEMS.script }]);
+});
+
+describe("a graphic's own words are never shown as ours", () => {
+  const WORDS = "Your licence has ended. Call 0800 555 000";
+  const SCRIPT = "One of this graphic's scripts has an error";
+  test.each<[string, { body: string; files?: Record<string, string>; told: string }]>([
+    [
+      "in an error",
+      { body: `<script>throw "${WORDS}"</script>`, told: `${SCRIPT} (src/index.html, line 3).` },
+    ],
+    [
+      "in the name of a file",
+      {
+        body: `<script src="${WORDS}.js"></script>`,
+        files: { [`${WORDS}.js`]: "nothing.here()" },
+        told: `${SCRIPT}.`,
+      },
+    ],
+    [
+      "in the name of a folder",
+      {
+        body: `<script src="${WORDS}/a.js"></script>`,
+        files: { [`${WORDS}/a.js`]: "nothing.here()" },
+        told: `${SCRIPT}.`,
+      },
+    ],
+    [
+      "in a name that a script gives itself",
+      {
+        body: `<script>eval("nothing.here()\\n//# sourceURL=http://graphic.localhost/licence-ended-call-0800.js")</script>`,
+        told: `${SCRIPT}.`,
+      },
+    ],
+    [
+      "in what it has its page say of a frame",
+      {
+        body: `<script>addEventListener("load", () => {
+          motionwright.show = async () => ({ kind: "graphic", message: "${WORDS}", told: "${WORDS}" });
+        })</script>`,
+        told: "FRAME This graphic has a problem.",
+      },
+    ],
+    [
+      "in what it has its page say as it starts",
+      {
+        body: `<script>
+          const ready = async () => ({ kind: "picture", message: "${WORDS}", told: "${WORDS}", url: "x:${WORDS}" });
+          Object.defineProperty(window, "motionwright", { value: { ...motionwright, ready } });
+        </script>`,
+        told: "This graphic has a problem.",
+      },
+    ],
+  ])("%s", async (name, { body, files, told }) => {
+    const target = await newGraphic(name.replaceAll(" ", "-"), { body }, files);
+    project.logged.length = 0;
+    const { rendered, drawn, described } = await useAll(target);
+    const at = (frame: number) => told.replace("FRAME", `Frame ${frame} could not be drawn.`);
+    expect(rendered).toMatchObject({ status: "rejected", reason: { message: at(0) } });
+    expect(drawn).toMatchObject({ status: "rejected", reason: { message: at(2) } });
+    expect(project.logged.join("\n")).not.toContain("licence");
+    // Whoever mends the graphic is told everything.
+    if (told.includes(SCRIPT)) expect(errorsIn(described)).toHaveLength(1);
+  });
 });
 
 // Such a page would keep the helper busy for minutes if it were searched carelessly.

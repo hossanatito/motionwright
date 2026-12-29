@@ -1,6 +1,6 @@
 // Graphics with a script in a file of its own, for scripts.test.ts and hunt.ts.
 
-/** What is in the file, and what the user is told of it. Each fails on line 3. */
+/** What is in the file, and what a description of the graphic says of it. Each fails on line 3. */
 export const FAILING_SCRIPTS = [
   ["at once", "\n\nnothing.here();", "ReferenceError: nothing is not defined"],
   ["in a promise", "\n\nPromise.reject(new Error('no data'));", "Error: no data"],

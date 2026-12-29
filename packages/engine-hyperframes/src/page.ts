@@ -1,18 +1,10 @@
-import {
-  copyFile,
-  cp,
-  lstat,
-  mkdir,
-  readdir,
-  readFile,
-  realpath,
-  stat,
-  writeFile,
-} from "node:fs/promises";
-import { extname, join, relative, resolve, sep } from "node:path";
+import { copyFile, cp, lstat, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { extname, join, relative, sep } from "node:path";
 import type { EngineContext, GraphicTarget } from "@motionwright/engine-api";
+import { PAGE_PROBLEMS } from "@motionwright/engine-api/problems";
 import { readAsset } from "./assets.ts";
-import { GraphicFault } from "./problems.ts";
+import { fileInside } from "./files.ts";
+import { faultOfOurs, GraphicFault, isPlainName } from "./problems.ts";
 
 /** The page to open in a folder filled by `buildPage`. */
 export const ENTRY = "index.html";
@@ -37,8 +29,7 @@ export async function buildPage(
 ): Promise<void> {
   await copySource(target.folder, root);
   if (!(await fileInside(root, ENTRY))) {
-    const message = "The graphic's page, src/index.html, is missing.";
-    throw new GraphicFault({ kind: "graphic", message });
+    throw faultOfOurs("The graphic's page, src/index.html, is missing.");
   }
   const added = join(root, ADDED);
   await mkdir(added, { recursive: true });
@@ -47,7 +38,7 @@ export async function buildPage(
   const pictures = await copyPictures(target, added);
   await writeFile(
     join(added, "target.js"),
-    `window.motionwright = ${JSON.stringify({ values, pictures, size, frameRate })};`,
+    `window.motionwright = ${JSON.stringify({ values, pictures, size, frameRate, says: PAGE_PROBLEMS })};`,
   );
   const scripts = ["target.js", "start.js", "hyperframes.js"];
   const tags = scripts.map((name) => `<script src="${ADDED}/${name}"></script>`);
@@ -111,8 +102,11 @@ async function copySource(folder: string, root: string): Promise<void> {
       // On Windows this is also true of a junction.
       if (!(await lstat(path)).isSymbolicLink()) return true;
       const name = relative(folder, path).split(sep).join("/");
-      const message = `"${name}" is a link to another place on the disk. Put a copy of it there instead.`;
-      throw new GraphicFault({ kind: "graphic", message }, name);
+      const say = (what: string) =>
+        `${what} is a link to another place on the disk. Put a copy of it there instead.`;
+      const problem = { severity: "error", message: say(`"${name}"`), file: name } as const;
+      const told = isPlainName(name) ? problem.message : say("A file of this graphic");
+      throw new GraphicFault(told, problem);
     },
   });
 }
@@ -142,17 +136,4 @@ async function copyPictures(
     pictures[id] = `${ADDED}/${copy}`;
   }
   return pictures;
-}
-
-/**
- * The real path of an existing file, or nothing if there is none or it is outside `base`. Real, so
- * that no link leads out of it.
- */
-export async function fileInside(base: string, path: string): Promise<string | undefined> {
-  try {
-    const [folder, file] = [await realpath(base), await realpath(resolve(base, path))];
-    return file.startsWith(folder + sep) && (await stat(file)).isFile() ? file : undefined;
-  } catch {
-    return undefined;
-  }
 }

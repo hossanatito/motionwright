@@ -1,6 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { EngineContext, GraphicProblem } from "@motionwright/engine-api";
+import { ownSentence, PAGE_PROBLEMS } from "@motionwright/engine-api/problems";
+import { fileInside } from "./files.ts";
 
 /** Where pages seem to come from. Nothing listens there: browser.ts gives Chrome the files. */
 export const ADDRESS = "http://graphic.localhost/";
@@ -19,10 +21,13 @@ export function pathOf(url: string): string {
   return path.slice(1);
 }
 
-/** What page/start.js reports. */
+/** What page/start.js reports. A graphic can change it, so none of it is fit for the user. */
 export interface PageProblem {
   kind: "script" | "file" | "timer" | "picture" | "graphic";
+  /** For whoever mends the graphic, and for its log. */
   message: string;
+  /** The one of our own sentences that the user is told instead. Scripts have theirs. */
+  told?: string;
   url?: string;
   line?: number;
 }
@@ -49,18 +54,50 @@ export function inPlainWords(
   return new PlainError(isFull ? "The disk is full. Make some room on it." : failed);
 }
 
-/** The graphic itself is what stopped the work, rather than Chrome or the machine. */
+/**
+ * The graphic itself is what stopped the work, rather than Chrome or the machine. The message is for
+ * the user and holds no word of the graphic's. `problem` can, and is what `describe` answers with.
+ */
 export class GraphicFault extends PlainError {
   readonly problem: GraphicProblem;
 
-  /** `file` is where in the graphic's folder it is, if the page did not say. */
-  constructor(problem: PageProblem, file?: string) {
-    const found = toGraphicProblem(problem);
-    const line = found.line ? `, line ${found.line}` : "";
-    // The message goes to the user by itself.
-    super(found.file ? `${found.message} (${found.file}${line})` : found.message);
-    this.problem = file ? { ...found, file } : found;
+  constructor(told: string, problem: GraphicProblem) {
+    super(told);
+    this.problem = problem;
   }
+}
+
+/** A fault that the plugin has found itself, so the user is told the same. */
+export function faultOfOurs(message: string): GraphicFault {
+  return new GraphicFault(message, { severity: "error", message });
+}
+
+/**
+ * A fault that the page or Chrome told of. `during` is what the page was doing, in the plugin's own
+ * words, and `root` its folder. The user is told the place of a script that failed, unless its name
+ * could be a sentence too.
+ */
+export async function faultOfPage(
+  problem: PageProblem,
+  root: string,
+  during?: string,
+): Promise<GraphicFault> {
+  const found = toGraphicProblem(problem);
+  const { file, line } = found;
+  let told: string = problem.kind === "script" ? PAGE_PROBLEMS.script : ownSentence(problem.told);
+  if (told === PAGE_PROBLEMS.script && file && isPlainName(file)) {
+    // A script can also give itself the name of a file that is not there.
+    if (await fileInside(root, file.slice("src/".length))) {
+      const place = Number.isSafeInteger(line) ? `${file}, line ${line}` : file;
+      told = told.replace(/\.$/, ` (${place}).`);
+    }
+  }
+  return new GraphicFault(during ? `${during} ${told}` : told, found);
+}
+
+/** Whether a path has only names without spaces, such as `src/title-2.js`, and is not long. */
+export function isPlainName(path: string): boolean {
+  return path.length <= 60 && path.split("/").every((name) => /^\w[\w.-]*$/.test(name));
 }
 
 /** Says where a problem is in the graphic's own source, if it is there. */

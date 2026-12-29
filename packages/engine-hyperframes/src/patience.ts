@@ -1,9 +1,10 @@
 import type { EngineContext } from "@motionwright/engine-api";
+import { PAGE_PROBLEMS } from "@motionwright/engine-api/problems";
 import type { CDPSession, Page } from "puppeteer-core";
 import type { GraphicPage } from "./browser.ts";
 import type { ScriptFaults } from "./faults.ts";
 import type { Loading } from "./loading.ts";
-import { GraphicFault, type PageProblem, PlainError } from "./problems.ts";
+import { faultOfOurs, faultOfPage, type PageProblem, PlainError } from "./problems.ts";
 
 /**
  * How long to wait, in milliseconds. A graphic has its time for each thing it does. The computer
@@ -49,6 +50,8 @@ export class Patience {
   readonly #ctx: EngineContext;
   readonly #signal: AbortSignal;
   readonly #loading: Loading;
+  /** The page's folder. */
+  readonly #root: string;
   #page?: Page;
   #faults?: ScriptFaults;
   #doing: "load" | "draw" = "load";
@@ -64,10 +67,11 @@ export class Patience {
   #measuringSince?: number;
   #chrome?: CDPSession;
 
-  constructor(ctx: EngineContext, signal: AbortSignal, loading: Loading) {
+  constructor(ctx: EngineContext, signal: AbortSignal, loading: Loading, root: string) {
     this.#ctx = ctx;
     this.#signal = signal;
     this.#loading = loading;
+    this.#root = root;
   }
 
   /** From here on there is a page that can be stuck. */
@@ -115,24 +119,22 @@ export class Patience {
         const said = await this.#lastWords(step);
         if (said) return said.result;
       }
-      throw this.#failure(first, waiting);
+      throw await this.#failure(first, waiting);
     } finally {
       stop();
       this.#signal.removeEventListener("abort", stop);
     }
   }
 
-  #failure(whose: "graphic" | "computer", { late }: Waiting): PlainError {
+  async #failure(whose: "graphic" | "computer", { late }: Waiting): Promise<PlainError> {
     const [fault] = this.#faults?.known ?? [];
     if (whose === "graphic" && late) {
       const said = late();
-      return new GraphicFault(typeof said === "string" ? { kind: "graphic", message: said } : said);
+      return typeof said === "string" ? faultOfOurs(said) : faultOfPage(said, this.#root);
     }
     // One of its scripts has failed all the same, and that is of more use to know.
-    if (fault) return new GraphicFault(fault.problem);
-    return new PlainError(
-      `The computer was too busy to ${this.#doing} the graphic in time. The graphic itself is probably all right. Try again when fewer programs are running.`,
-    );
+    if (fault) return faultOfPage(fault.problem, this.#root);
+    return new PlainError(PAGE_PROBLEMS.tooBusy.replace("load", this.#doing));
   }
 
   async #log(during: string, graphic: number): Promise<void> {
