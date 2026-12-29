@@ -5,10 +5,11 @@
 //   node packages/preview-clock/safety/window.ts <program> --devtools-port <port>
 //
 // The port has to be opened from outside before this runs, as for apps/desktop/scripts/smoke.mjs,
-// which says how. It adds a project named "Safety test" to the user's MotionWright folder, so it
+// which says how. MW_CHROME_PATH has to name a real Chrome, because the app looks at a new graphic
+// with it. It adds a project named "Safety test" to the user's MotionWright folder, so it
 // belongs on a test computer.
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
@@ -24,9 +25,9 @@ import {
   HOSTILE_PAGE,
   LAST_WAY_OUT,
   listen,
+  missingSwitches,
   openFrames,
   PICTURE,
-  switchesFor,
   WAYS_OUT,
   whatGotThrough,
 } from "./kit.ts";
@@ -42,6 +43,12 @@ const { positionals, values } = parseArgs({
 });
 const [program, port] = [positionals[0], values["devtools-port"]];
 if (!program || !port) throw new Error("Name the program to test, and --devtools-port.");
+const chrome = process.env.MW_CHROME_PATH;
+if (!chrome || !existsSync(chrome)) {
+  throw new Error(
+    "Set MW_CHROME_PATH to a real Chrome, because the app needs it for new graphics.",
+  );
+}
 const data = join(process.env.LOCALAPPDATA ?? "", "org.motionwright.desktop");
 
 /** Tries until `attempt` returns something. */
@@ -76,16 +83,15 @@ function commandLines(): string[] {
   return stdout.split(/\r?\n/).filter((line) => line.includes(data) && !line.includes("--type="));
 }
 
-/** Stops the test unless the browser was started with every switch. */
+/** Stops the test unless every switch reached the browser. */
 function checkSwitches(): void {
-  const expected = switchesFor(Number(readFileSync(join(data, "preview-port"), "utf8")));
-  const lines = commandLines().map((line) => line.replaceAll('"', ""));
+  const lines = commandLines();
   if (lines.length === 0) throw new Error("The window's browser was not found.");
-  const missing = expected.filter((text) => !lines.some((line) => line.includes(text)));
+  const missing = missingSwitches(lines, Number(readFileSync(join(data, "preview-port"), "utf8")));
   if (missing.length === 0) return;
   throw new Error(
-    `The window's browser was started without ${missing.join(" and ")}. If the setting that opens ` +
-      "the debugging port takes the place of the app's own arguments, add these to that setting.",
+    `The window's browser was started without ${missing.join(" and ")}. ` +
+      `This is there:\n${lines.join("\n")}`,
   );
 }
 
@@ -175,6 +181,7 @@ async function test(page: Page): Promise<void> {
   const recent = await command<RecentProject[]>(page, "recent_projects");
   if (recent.some(({ name }) => name === TAKEN_OVER)) through.push("a command to the app");
   if (through.length > 0) throw new Error(`These got through: ${through.join(", ")}`);
+  if (answers.length === 0) throw new Error("The window loaded none of the graphics.");
   const tried = new Set(answers.map(({ attempt }) => attempt));
   // Any page can do these, so they tell whether the attempts were made at all.
   for (const name of ["fetch", "webRtcUdp", "preconnect", "command", "mediaByFetch"]) {
@@ -185,8 +192,8 @@ async function test(page: Page): Promise<void> {
 }
 
 function start(): ChildProcess {
-  // Nothing is rendered here, so any program will do where the app was not given the real one.
-  const names = ["MW_CHROME_PATH", "MW_FFMPEG_PATH", "MW_FFPROBE_PATH"];
+  // No render has to work here, so any program will do for FFmpeg. The app takes all three or none.
+  const names = ["MW_FFMPEG_PATH", "MW_FFPROBE_PATH"];
   const named = Object.fromEntries(
     names.map((name) => [name, process.env[name] ?? process.execPath]),
   );

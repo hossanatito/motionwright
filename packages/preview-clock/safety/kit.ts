@@ -27,6 +27,20 @@ const SWITCHES: { wry: string[]; network: string[] } = JSON.parse(
 export const switchesFor = (port: number) =>
   [...SWITCHES.wry, ...SWITCHES.network].map((text) => text.replace("{previewPort}", String(port)));
 
+/** Which of these switches are on none of the command lines. */
+export function missingSwitches(lines: string[], port: number): string[] {
+  const all = lines.flatMap((line) => line.replaceAll('"', "").split(/\s(?=--)/));
+  const given = new Set(all.map((text) => text.trim()));
+  // The browser can write the list of what is off anew, with features of its own.
+  const [name] = SWITCHES.wry[0]?.split("=") ?? [];
+  const lists = all.filter((text) => text.startsWith(`${name}=`));
+  const areOff = new Set(lists.flatMap((text) => text.trim().slice(`${name}=`.length).split(",")));
+  return switchesFor(port).filter((text) => {
+    const [first, features = ""] = text.split("=");
+    return first === name ? !features.split(",").every((one) => areOff.has(one)) : !given.has(text);
+  });
+}
+
 export const WAYS_OUT = [
   ...["fetch", "image", "beacon", "webSocket", "eventSource", "module", "styleSheet", "font"],
   ...["video", "frame", "preconnect", "prefetch", "webRtcUdp", "webRtcTcp"],

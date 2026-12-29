@@ -1,8 +1,10 @@
 // A graphic that means harm, in Chrome, with the policy and the switches that the app uses. The same
 // graphic is tried in the app's own window by window.ts.
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { fileURLToPath } from "node:url";
 import { testContext } from "@motionwright/engine-api/test-tools";
 import puppeteer, { type Browser } from "puppeteer-core";
 import { afterEach, expect, test } from "vitest";
@@ -11,6 +13,7 @@ import {
   HOSTILE_PAGE,
   LAST_WAY_OUT,
   listen,
+  missingSwitches,
   openFrames,
   PICTURE,
   switchesFor,
@@ -133,4 +136,34 @@ test("without protection the same graphic gets everywhere", { timeout: 60_000 },
   const { all, through, commands } = await open(false);
   expect(through.sort()).toEqual(all.sort());
   expect(commands).not.toEqual([]);
+});
+
+test("the test for Windows sees which switches did not reach the browser", () => {
+  const all = switchesFor(50123);
+  const [features = "", ...others] = all;
+  // A browser adds features of its own, and Windows puts quotes around what has spaces.
+  const quoted = others.map((text) => text.replace(/=(.* .*)$/, '="$1"'));
+  const line = `"C:\\a b\\msedgewebview2.exe" ${features},another ${quoted.join(" ")} --lang=en`;
+  expect(missingSwitches([line], 50123)).toEqual([]);
+  expect(missingSwitches([], 50123)).toEqual(all);
+  expect(missingSwitches([line], 50124)).toEqual([
+    "--proxy-bypass-list=<-loopback>;127.0.0.1:50124",
+  ]);
+  const without = line.replace(",LocalNetworkAccessChecks", "");
+  expect(missingSwitches([without], 50123)).toEqual([features]);
+  // Half a switch is none.
+  expect(missingSwitches([line.replace("proxy-server=http://127.0.0.1:9", "$&9")], 50123)).toEqual([
+    "--proxy-server=http://127.0.0.1:9",
+  ]);
+});
+
+test("the test for Windows asks for a real Chrome before anything else", () => {
+  const script = fileURLToPath(new URL("./window.ts", import.meta.url));
+  for (const path of [undefined, "/there/is/no/chrome"]) {
+    const env = { ...process.env, MW_CHROME_PATH: path };
+    const args = [script, "MotionWright.exe", "--devtools-port", "9222"];
+    const { status, stderr } = spawnSync(process.execPath, args, { env, encoding: "utf8" });
+    expect(status).toBe(1);
+    expect(stderr).toContain("Set MW_CHROME_PATH to a real Chrome");
+  }
 });
