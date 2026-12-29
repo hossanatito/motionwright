@@ -262,6 +262,45 @@ for (const share of [0.6, 0.95]) {
   });
 }
 
+for (const way of ["leaving the project", "closing the app"]) {
+  test(`${way} keeps what is done while a slow change is waited for`, async ({ page, open }) => {
+    await page.clock.install();
+    await open();
+    await openFirst(page);
+    const title = clip(page, /^Morning crossing/);
+    await title.click();
+    const nameBefore = await title.getAttribute("aria-label");
+    await page.evaluate(() => {
+      const real = window.app.applyEdit;
+      window.app.applyEdit = async (request) => {
+        await new Promise((resolve) => setTimeout(resolve, 700));
+        return real(request);
+      };
+    });
+    await stopClock(page);
+    // Leaving sends the first change, which has no answer for 700 ms.
+    await page.getByRole("textbox", { name: "Headline" }).fill("Slow words");
+    if (way === "leaving the project") {
+      await page.getByRole("button", { name: /^Project / }).click();
+      await page.getByRole("menuitem", { name: "All projects" }).click();
+    } else await page.evaluate(() => window.app.send("closing", { attempt: 1 }));
+    await page.clock.runFor(690);
+    await clip(page, /^Slow words/).focus();
+    await page.keyboard.press("Alt+ArrowRight");
+    await expect(clip(page, /^Slow words/)).not.toHaveAccessibleName(nameBefore ?? "");
+    await page.clock.runFor(2000);
+    const names = (await page.evaluate(() => window.calls.map(({ name }) => name))).filter((name) =>
+      ["applyEdit", "closeProject", "readyToClose"].includes(name),
+    );
+    const last = way === "leaving the project" ? "closeProject" : "readyToClose";
+    expect(names).toEqual(["applyEdit", "applyEdit", last]);
+    const kinds = (await callsOf(page, "applyEdit")).map(
+      ([request]) => (request as { edits: { type: string }[] }).edits[0]?.type,
+    );
+    expect(kinds).toEqual(["setGraphicValue", "moveClip"]);
+  });
+}
+
 test("shows odd names and words as they are, never as HTML", async ({ page, open }) => {
   await open("sample=odd");
   await openFirst(page);
