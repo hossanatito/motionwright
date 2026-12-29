@@ -422,7 +422,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "it downloads 128 MB; the CI workflow runs it"]
+    #[ignore = "it downloads 129 MB; the CI workflow runs it"]
     async fn the_real_chrome_arrives_and_draws() {
         let mut pins = pins();
         pins.ffmpeg.download.version = "0".into();
@@ -443,15 +443,19 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "it downloads 100 MB; the CI workflow runs it"]
+    #[ignore = "it downloads 115 MB; the CI workflow runs it"]
     async fn the_real_ffmpeg_arrives_and_has_what_we_need() {
         let mut pins = pins();
-        let url = &pins.ffmpeg.download.url;
-        assert!(!url.is_empty(), "FFmpeg is not finished in tools.json");
         pins.chrome.download.version = "0".into();
         pins.chrome.program = "chrome.exe".into();
         let folder = tempfile::tempdir().unwrap();
         let tools = really_fetch(pins, &["chrome-0/chrome.exe"], folder.path()).await;
+        // The licence has to stay with the programs. The player is left out.
+        let programs = tools.ffmpeg.parent().unwrap();
+        for file in ["LICENSE", "README.txt"] {
+            assert!(programs.parent().unwrap().join(file).is_file(), "{file}");
+        }
+        assert_eq!(std::fs::read_dir(programs).unwrap().count(), 2);
         if cfg!(windows) {
             let encoders = output_of(&tools.ffmpeg, &["-hide_banner", "-encoders"]).await;
             for name in ["libx264", "libvpx-vp9", "prores_ks", "aac"] {
