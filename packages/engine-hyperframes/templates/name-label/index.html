@@ -148,6 +148,8 @@
       }
       @keyframes unfold {
         from {
+          /* Until it drops, it is on a door that is turned away as well, and would face the viewer. */
+          visibility: hidden;
           transform: rotateX(-100deg);
           filter: brightness(0.4);
         }

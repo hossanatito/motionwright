@@ -167,6 +167,18 @@ describe.each(STARTERS)("$id, as the engine tests ask", ({ id, seconds }) => {
     });
   });
 
+  test("has nothing on its first frame but what is about to turn into view", async () => {
+    for (const shape of ["wide", "tall"] as const) {
+      await stage.withStarter({ id, shape }, async ({ page, show, picture }) => {
+        await show(0);
+        const png = Buffer.from(await picture()).toString("base64");
+        // The end card has its edge in view from the start, along the bottom.
+        const most = id === "end-card" ? 0.1 : 0;
+        expect(await page.evaluate(shareDrawn, png), shape).toBeLessThanOrEqual(most);
+      });
+    }
+  });
+
   test("has the same layout at twice the size, in a still of the plugin's own", async () => {
     const { ctx, folderOf, root } = stage;
     const shape = id === "name-label" ? "tall" : "wide";
@@ -471,6 +483,20 @@ test.each(STARTERS)("$id has nothing that differs from one drawing to the next",
   const wrong = /Math\.random|Date\b|performance\.|setTimeout|setInterval|transition|https?:|gsap/i;
   expect((await sourceOf(id)).match(wrong)?.[0]).toBeUndefined();
 });
+
+/** Runs in the page. How much of a picture is not see-through, from 0 to 1. */
+async function shareDrawn(png: string): Promise<number> {
+  const picture = await createImageBitmap(
+    await (await fetch(`data:image/png;base64,${png}`)).blob(),
+  );
+  const canvas = new OffscreenCanvas(picture.width, picture.height);
+  const context = canvas.getContext("2d") as OffscreenCanvasRenderingContext2D;
+  context.drawImage(picture, 0, 0);
+  const { data } = context.getImageData(0, 0, picture.width, picture.height);
+  let drawn = 0;
+  for (let at = 3; at < data.length; at += 4) if (data[at]) drawn++;
+  return drawn / (data.length / 4);
+}
 
 test("the part that all four share is the same in each", async () => {
   const shared = await Promise.all(
