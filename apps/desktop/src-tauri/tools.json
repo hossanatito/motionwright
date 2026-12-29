@@ -1,0 +1,20 @@
+{
+  "chrome": {
+    "name": "Chrome",
+    "version": "158.0.8127.107",
+    "url": "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.107/win64/chrome-headless-shell-win64.zip",
+    "bytes": 129064493,
+    "sha256": "8d16d67cab7cd6a45a90af8cb56446c02afad7e5d6f2e3741f026054607b7de8",
+    "program": "chrome-headless-shell-win64/chrome-headless-shell.exe"
+  },
+  "ffmpeg": {
+    "name": "FFmpeg",
+    "version": "9.0.2",
+    "url": "https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/ffmpeg-9.0.2-essentials_build.zip",
+    "bytes": 114768076,
+    "sha256": "60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba",
+    "leaveOut": ["ffmpeg-9.0.2-essentials_build/bin/ffplay.exe"],
+    "ffmpeg": "ffmpeg-9.0.2-essentials_build/bin/ffmpeg.exe",
+    "ffprobe": "ffmpeg-9.0.2-essentials_build/bin/ffprobe.exe"
+  }
+}

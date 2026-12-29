@@ -102,7 +102,7 @@ If a step fails, or `describe` reports an error, Rust deletes the folder. Copyin
 - What it takes and answers with are plain types that derive `specta::Type`. Field names are camelCase in TypeScript.
 - State it needs is added with `.manage()` in its group's `prepare`, which `lib.rs` calls before the window exists, because the window can call a command as soon as it does. A plugin or an address scheme that only one group needs is added there too, so that groups do not all change `lib.rs`.
 - A long job answers at once and reports through an event. Never make the window wait for a render.
-- A failure is written for the user, in plain words. Technical detail goes to the log.
+- A failure is written for the user, in plain words. Technical detail goes to the log, with `log::error!`. The log is a file on the user's computer, so it must hold nothing of a project but the names of files.
 
 On the screens' side, `apps/desktop/src/App.tsx` shows the three rules that are easy to miss:
 
