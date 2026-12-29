@@ -7,7 +7,7 @@ Asked and answered on 29 December 2026. The owner took the suggestion for all fo
 | Which ready-made graphics come with Phase 1? | An opening title, a name label, a text call-out, and an end card with the user's logo |
 | What happens when a clip is deleted? | The gap stays, so that titles and music do not move, and one click closes it |
 | What about footage that Windows does not play smoothly, such as some from iPhones? | The app makes a lighter copy for editing. The export always uses the original |
-| How does it look? | A dark, quiet editor. The owner picks from pictures of two or three versions before any screen is built |
+| How does it look? | Dark and quiet. From three pictures the owner chose the grey one, with each graphic's words written on its clip. [The picture to match](../design/editor-look.png) |
 
 The owner was also told of these and did not object:
 
