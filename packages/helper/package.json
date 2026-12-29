@@ -12,5 +12,9 @@
   "devDependencies": {
     "@types/node": "^22.20.8",
     "esbuild": "^0.28.2"
+  },
+  "dependencies": {
+    "@motionwright/engine-api": "workspace:*",
+    "@motionwright/engine-hyperframes": "workspace:*"
   }
 }

@@ -96,6 +96,13 @@ importers:
         version: 0.28.2
 
   packages/helper:
+    dependencies:
+      '@motionwright/engine-api':
+        specifier: workspace:*
+        version: link:../engine-api
+      '@motionwright/engine-hyperframes':
+        specifier: workspace:*
+        version: link:../engine-hyperframes
     devDependencies:
       '@types/node':
         specifier: ^22.20.8
