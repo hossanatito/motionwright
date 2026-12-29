@@ -86,7 +86,11 @@ function render(id, { engine, ctx, request }) {
     }, 50);
     jobs.set(id, () => {
       clearInterval(work);
-      if (look.kind === "stuck") return fail(-32002, "The work may still be running.");
+      if (look.kind === "stuck") {
+        // The real helper waits so long before it gives up.
+        setTimeout(() => fail(-32002, "The work may still be running."), 6000);
+        return;
+      }
       child.kill();
       rmSync(request.output);
       fail(-32001, "cancelled");

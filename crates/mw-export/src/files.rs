@@ -7,27 +7,53 @@ use std::time::{Duration, Instant};
 
 const PAUSE: Duration = Duration::from_millis(100);
 
+/// How long to wait for a file that another program holds before that counts as trouble. A virus
+/// scan can keep a computer busy for 40 seconds, and no work may be lost for that.
+pub const HELD: Duration = Duration::from_secs(90);
+
 /// Tries again while the system refuses because a file is in use, as Windows does while antivirus
 /// software reads a new file. It gives up after `most`, or once `stop` says so. This is for a
 /// thread that may wait.
-pub fn patiently(
+pub fn patiently<T>(
     most: Duration,
     stop: impl Fn() -> bool,
-    mut work: impl FnMut() -> io::Result<()>,
-) -> io::Result<()> {
+    mut work: impl FnMut() -> io::Result<T>,
+) -> io::Result<T> {
     let until = Instant::now() + most;
     loop {
         match work() {
-            Err(error) if is_in_use(&error) && !stop() && Instant::now() < until => sleep(PAUSE),
+            Err(error) if may_be_in_use(&error) && !stop() && Instant::now() < until => {
+                sleep(PAUSE)
+            }
             done => return done,
         }
     }
 }
 
+/// Windows has two ways to say that a file is in use, and uses the second also for what is not
+/// allowed at all.
+fn may_be_in_use(error: &io::Error) -> bool {
+    is_in_use(error) || (cfg!(windows) && error.kind() == ErrorKind::PermissionDenied)
+}
+
+/// Whether another program has the file open, for sure.
 pub fn is_in_use(error: &io::Error) -> bool {
     const ERROR_SHARING_VIOLATION: i32 = 32;
-    error.kind() == ErrorKind::PermissionDenied
-        || (cfg!(windows) && error.raw_os_error() == Some(ERROR_SHARING_VIOLATION))
+    const ERROR_LOCK_VIOLATION: i32 = 33;
+    let codes = [ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION];
+    let code = error.raw_os_error();
+    error.kind() == ErrorKind::ResourceBusy
+        || (cfg!(windows) && code.is_some_and(|code| codes.contains(&code)))
+}
+
+/// Whether a place is not there any more, such as a stick that was pulled out.
+pub fn is_gone(error: &io::Error) -> bool {
+    // Windows has many words for it: the drive is not there, not ready or not connected, and the
+    // same for a folder on the network.
+    const CODES: [i32; 10] = [15, 21, 53, 55, 59, 64, 67, 433, 1167, 1231];
+    let code = error.raw_os_error();
+    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+        || (cfg!(windows) && code.is_some_and(|code| CODES.contains(&code)))
 }
 
 /// Deletes a file, or a folder with all that is in it, if it is there.
@@ -49,25 +75,23 @@ pub fn remove(path: &Path, most: Duration) -> io::Result<()> {
     }
 }
 
-/// Whether a file could be replaced now. Windows refuses that while a program such as a player has
-/// it open and does not allow it.
+/// Tries whether a file could be replaced now. Windows refuses that while a program such as a
+/// player has it open and does not allow it.
 #[cfg(windows)]
-pub fn can_be_replaced(file: &Path) -> bool {
+pub fn try_replacing(file: &Path) -> io::Result<()> {
     use std::os::windows::fs::OpenOptionsExt;
 
-    use windows_sys::Win32::Foundation::GENERIC_READ;
     use windows_sys::Win32::Storage::FileSystem::DELETE;
 
-    let mut options = std::fs::OpenOptions::new();
-    let opened = options.access_mode(GENERIC_READ | DELETE).open(file);
     // The usual sharing is asked for, so only another program's refusal is found.
-    !opened.is_err_and(|error| is_in_use(&error))
+    let mut options = std::fs::OpenOptions::new();
+    options.access_mode(DELETE).open(file).map(drop)
 }
 
 /// Elsewhere a file can be replaced while it is open.
 #[cfg(not(windows))]
-pub fn can_be_replaced(_: &Path) -> bool {
-    true
+pub fn try_replacing(_: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 #[cfg(test)]
@@ -86,7 +110,7 @@ mod tests {
                 tried.set(tried.get() + 1);
                 match tried.get() > times {
                     true => Ok(()),
-                    false => Err(io::Error::from(ErrorKind::PermissionDenied)),
+                    false => Err(io::Error::from(ErrorKind::ResourceBusy)),
                 }
             }
         };

@@ -4,6 +4,7 @@ use std::io;
 
 use mw_runtime::ToolError;
 
+use crate::files::is_gone;
 use crate::media::MediaError;
 
 /// The messages are shown to users. They can hold the names of files and graphics, so log
@@ -52,10 +53,19 @@ pub enum ExportError {
     )]
     ProjectFolder(io::ErrorKind),
     #[error(
-        "The video could not be saved there. Check that the folder is still there and that you \
-         may change it, or choose another."
+        "The folder you are saving to is not there any more. If it is on a stick or on the \
+         network, connect it again, or choose another place."
     )]
+    TargetGone(io::ErrorKind),
+    #[error("You are not allowed to save in that folder. Choose another place for the video.")]
+    TargetNotAllowed(io::ErrorKind),
+    /// Anything else, such as a disk that is broken.
+    #[error("The video could not be saved there. Choose another place for it.")]
     TargetFolder(io::ErrorKind),
+    #[error("“{name}” is a folder. Choose another name for the video.")]
+    TargetIsFolder { name: String },
+    #[error("“{name}” is write-protected. Take the protection off, or choose another name.")]
+    TargetProtected { name: String },
     #[error(
         "MotionWright keeps its own files in that folder. Choose a place outside the project's \
          folder."
@@ -69,7 +79,7 @@ pub enum ExportError {
     /// Holds the program's path and what the system said, for the log.
     #[error("A program MotionWright needs is missing or cannot be run.")]
     CannotStart(String),
-    #[error("The video could not be put together. One of the files in it may be damaged.")]
+    #[error("The video could not be put together. Try to export it again.")]
     Failed { code: Option<i32> },
 }
 
@@ -82,7 +92,12 @@ impl ExportError {
             Self::Media { reason, .. } => format!("A file could not be used: {}", reason.for_log()),
             Self::Graphic { .. } => "A graphic could not be rendered.".into(),
             Self::TargetInUse { .. } => "The file to replace is in use.".into(),
-            Self::ProjectFolder(kind) | Self::TargetFolder(kind) => format!("{self} ({kind:?})"),
+            Self::TargetIsFolder { .. } => "The file to replace is a folder.".into(),
+            Self::TargetProtected { .. } => "The file to replace is write-protected.".into(),
+            Self::ProjectFolder(kind)
+            | Self::TargetGone(kind)
+            | Self::TargetNotAllowed(kind)
+            | Self::TargetFolder(kind) => format!("{self} ({kind:?})"),
             Self::CannotStart(why) => format!("{self} {why}"),
             Self::Failed { code } => format!("{self} (exit code {code:?})"),
             _ => self.to_string(),
@@ -101,6 +116,10 @@ impl ExportError {
     pub(crate) fn in_target(error: io::Error) -> Self {
         match error.kind() {
             io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => Self::TargetDiskFull,
+            kind if is_gone(&error) => Self::TargetGone(kind),
+            kind @ (io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) => {
+                Self::TargetNotAllowed(kind)
+            }
             kind => Self::TargetFolder(kind),
         }
     }
@@ -152,6 +171,12 @@ mod tests {
                 reason: "secret".into(),
             },
             ExportError::TargetInUse {
+                name: "secret".into(),
+            },
+            ExportError::TargetIsFolder {
+                name: "secret".into(),
+            },
+            ExportError::TargetProtected {
                 name: "secret".into(),
             },
         ] {

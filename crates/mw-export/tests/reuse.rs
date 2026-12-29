@@ -238,3 +238,29 @@ async fn half_a_render_never_counts() {
     assert_eq!(Pictures::of(&made).number(6, 1), 6);
     assert_eq!(fs::read_dir(&cache).unwrap().count(), 1);
 }
+
+/// A disk can lose what was written, and somebody can cut a file short.
+#[tokio::test]
+async fn a_damaged_graphic_is_rendered_again() {
+    let mut film = Film::new();
+    let title = film.drawn(number(1), 10);
+    film.track(TrackKind::Graphics, vec![clip(title, 0, 10)]);
+    let mut studio = Studio::new(film).await;
+    assert_eq!(studio.renders(1).await.len(), 1);
+    let cache = studio.film.folder().join(".motionwright/cache/export");
+    let kept = || {
+        let entries = Vec::from_iter(fs::read_dir(&cache).unwrap());
+        assert_eq!(entries.len(), 1);
+        entries[0].as_ref().unwrap().path()
+    };
+    let whole = fs::read(kept()).unwrap();
+    let mut holed = whole.clone();
+    let middle = whole.len() / 2;
+    holed[middle..middle + 512].fill(0);
+    for damaged in [&whole[..middle], &holed, &[]] {
+        fs::write(kept(), damaged).unwrap();
+        assert_eq!(studio.renders(1).await.len(), 1);
+        assert_eq!(Pictures::of(&studio.film.target()).number(6, 1), 6);
+        assert_eq!(studio.renders(1).await.len(), 0);
+    }
+}

@@ -1,8 +1,9 @@
 //! What exports keep in the project: the rendered graphics, in `.motionwright/cache/export/`. All
 //! of it can be deleted at any time.
 //!
-//! A rendered graphic has a name made from everything that changes its look, so one that is there
-//! is always the right one. Half a file never gets such a name.
+//! A rendered graphic has a name made of two parts. The first comes from everything that changes
+//! its look, so one that is there is always the right one. The second comes from the file itself,
+//! so one that was damaged is noticed. Half a file never gets such a name.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -16,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::ExportError;
-use crate::files::{patiently, remove};
+use crate::files::{HELD, patiently, remove};
 use crate::plan::Size;
 
 /// Goes up when graphics have to be rendered again although nothing that `Recipe` names changed.
@@ -64,20 +65,42 @@ impl Cache {
         Ok(Cache { folder })
     }
 
-    /// Where a rendered graphic is kept.
-    pub fn rendered(&self, name: &str) -> PathBuf {
-        self.folder.join(format!("{name}.mov"))
+    /// Finds a graphic that has been rendered. What is not as it was when it was kept is deleted.
+    /// The whole file is read for that, which takes far less time than what is done with it next.
+    pub fn rendered(&self, name: &str, cancel: &CancellationToken) -> io::Result<Option<PathBuf>> {
+        for entry in fs::read_dir(&self.folder)? {
+            let file = entry?.path();
+            let found = file.file_stem().and_then(|stem| stem.to_str());
+            let Some((of, content)) = found.and_then(|found| found.split_once('-')) else {
+                continue;
+            };
+            if of != name {
+                continue;
+            }
+            match digest_of(&file, cancel) {
+                Ok(digest) if digest == content => return Ok(Some(file)),
+                _ if cancel.is_cancelled() => return Err(io::ErrorKind::Interrupted.into()),
+                _ => {
+                    log::warn!("A graphic in the cache is damaged, so it is rendered again.");
+                    // If it stays, it is still not used.
+                    let _ = remove(&file, A_MOMENT);
+                }
+            }
+        }
+        Ok(None)
     }
 
-    /// Keeps a graphic that has been rendered whole.
-    pub fn keep(&self, made: &Path, name: &str, cancel: &CancellationToken) -> io::Result<()> {
-        sync(made)?;
-        let to = self.rendered(name);
+    /// Keeps a graphic that has been rendered whole, and tells where.
+    pub fn keep(&self, made: &Path, name: &str, cancel: &CancellationToken) -> io::Result<PathBuf> {
         let stop = || cancel.is_cancelled();
-        patiently(Duration::from_secs(10), stop, || fs::rename(made, &to))
+        sync(made, stop)?;
+        let content = digest_of(made, cancel)?;
+        let to = self.folder.join(format!("{name}-{content}.mov"));
+        patiently(HELD, stop, || fs::rename(made, &to))?;
+        Ok(to)
     }
 
-    /// `to` is where the MP4 will be.
+    /// `to` is where the MP4 will be. Nothing is there yet: see `Work::begin`.
     pub fn work(&self, to: &Path) -> io::Result<Work> {
         let id = Uuid::new_v4().simple();
         let part = to.with_file_name(format!("{}{id}{}", PART.0, PART.1));
@@ -95,9 +118,31 @@ impl Cache {
 }
 
 /// Whatever is written to a file is on the disk after this.
-pub fn sync(file: &Path) -> io::Result<()> {
+pub fn sync(file: &Path, stop: impl Fn() -> bool) -> io::Result<()> {
     // Windows wants to be allowed to write for it.
-    File::options().write(true).open(file)?.sync_all()
+    patiently(HELD, stop, || File::options().write(true).open(file))?.sync_all()
+}
+
+/// Half of a digest is more than enough to tell files apart, and Windows likes short names.
+fn hex(digest: &[u8]) -> String {
+    let half = &digest[..16];
+    half.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn digest_of(file: &Path, cancel: &CancellationToken) -> io::Result<String> {
+    let mut file = patiently(HELD, || cancel.is_cancelled(), || File::open(file))?;
+    let mut digest = Sha256::new();
+    let mut buffer = vec![0; 1 << 18];
+    loop {
+        if cancel.is_cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            return Ok(hex(&digest.finalize()));
+        }
+        digest.update(&buffer[..read]);
+    }
 }
 
 /// Names the unfinished MP4, in the folder of the export that makes it.
@@ -122,6 +167,12 @@ pub struct Work {
 }
 
 impl Work {
+    /// Makes the empty MP4 beside its final name, so that a place where that cannot be is found
+    /// before any work is done.
+    pub fn begin(&self) -> io::Result<()> {
+        File::create_new(&self.part).map(drop)
+    }
+
     /// Deletes everything. It may wait a moment for files that are still held.
     pub fn clear(&self) {
         self.clear_within(A_MOMENT);
@@ -200,15 +251,14 @@ pub fn copy_graphic(
             && picture.starts_with("media/")
         {
             // If it is not there, the engine says so.
-            if let Ok(mut file) = File::open(project.join(&picture)) {
+            if let Ok(mut file) = copying.open(&project.join(&picture)) {
                 let digest = copying.file(&mut file, &mut io::sink())?;
                 add(&mut copying.all, picture.as_bytes());
                 add(&mut copying.all, &digest);
             }
         }
     }
-    let digest = copying.all.finalize();
-    Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(hex(&copying.all.finalize()))
 }
 
 const GRAPHIC: &str = "graphic.json";
@@ -242,7 +292,7 @@ impl Copying<'_> {
                 fs::create_dir(&to).map_err(ExportError::in_project)?;
                 self.folder(&from, &to, &path)?;
             } else if kind.is_file() && path != format!("/{GRAPHIC}") {
-                let mut from = File::open(&from).map_err(|_| self.unreadable())?;
+                let mut from = self.open(&from).map_err(|_| self.unreadable())?;
                 let mut to = File::create(&to).map_err(ExportError::in_project)?;
                 let digest = self.file(&mut from, &mut to)?;
                 add(&mut self.all, path.as_bytes());
@@ -250,6 +300,10 @@ impl Copying<'_> {
             }
         }
         Ok(())
+    }
+
+    fn open(&self, file: &Path) -> io::Result<File> {
+        patiently(HELD, || self.cancel.is_cancelled(), || File::open(file))
     }
 
     /// Copies a file, and gives the digest of what is in it.

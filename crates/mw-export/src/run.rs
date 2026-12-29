@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::fs;
+use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -18,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use crate::ExportError;
 use crate::awake::Awake;
 use crate::cache::{Cache, Recipe, Work, copy_graphic, sync};
-use crate::files::{can_be_replaced, is_in_use, patiently};
+use crate::files::{HELD, is_in_use, patiently, try_replacing};
 use crate::graph::{Material, Need, RUN_UP, Reached, draw, stretches};
 use crate::media::{self, MediaError, original, sound_at_speed};
 use crate::plan::{ExportPlan, Size, Source};
@@ -93,6 +94,7 @@ pub async fn export(
         check_target(&project, &to)?;
         let cache = Cache::open(&project).map_err(ExportError::in_project)?;
         let work = cache.work(&to).map_err(ExportError::in_project)?;
+        work.begin().map_err(ExportError::in_target)?;
         Ok((cache, Arc::new(work)))
     })
     .await?;
@@ -129,7 +131,7 @@ async fn blocking<T: Send + 'static>(
 /// Finds out before the work begins whether the MP4 can be put there.
 fn check_target(project: &Path, to: &Path) -> Result<(), ExportError> {
     let folder = to.parent().filter(|_| to.file_name().is_some());
-    let folder = folder.ok_or(ExportError::TargetFolder(std::io::ErrorKind::NotFound))?;
+    let folder = folder.ok_or(ExportError::TargetFolder(io::ErrorKind::InvalidFilename))?;
     let folder = fs::canonicalize(folder).map_err(ExportError::in_target)?;
     for own in [".motionwright", "graphics", "media"] {
         if let Ok(own) = fs::canonicalize(project.join(own))
@@ -138,20 +140,40 @@ fn check_target(project: &Path, to: &Path) -> Result<(), ExportError> {
             return Err(ExportError::TargetInProject);
         }
     }
-    if to.is_dir() {
-        return Err(ExportError::TargetFolder(std::io::ErrorKind::IsADirectory));
-    }
-    if to.exists() && !can_be_replaced(to) {
-        return Err(in_use(to));
-    }
-    Ok(())
+    check_replacing(to, A_LOOK)
 }
 
-fn in_use(to: &Path) -> ExportError {
-    let name = to.file_name().unwrap_or_default();
-    ExportError::TargetInUse {
-        name: name.to_string_lossy().into_owned(),
+/// What has the MP4's name may be no folder, and not write-protected. Only Windows keeps such a
+/// file from being replaced, but it is meant everywhere.
+fn check_protection(to: &Path) -> Result<(), ExportError> {
+    let name = name_at(to);
+    match fs::metadata(to) {
+        Ok(there) if there.is_dir() => Err(ExportError::TargetIsFolder { name }),
+        Ok(there) if there.permissions().readonly() => Err(ExportError::TargetProtected { name }),
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(ExportError::in_target(error)),
+        _ => Ok(()),
     }
+}
+
+fn name_at(path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default();
+    name.to_string_lossy().into_owned()
+}
+
+/// How long a file may be held by another program when an export starts. Nothing is lost if this
+/// is too short, and nobody wants to wait long to hear that a player has the file open.
+const A_LOOK: Duration = Duration::from_secs(5);
+
+/// Finds out whether what has the MP4's name can be replaced, if anything has it.
+fn check_replacing(to: &Path, most: Duration) -> Result<(), ExportError> {
+    check_protection(to)?;
+    if !to.exists() {
+        return Ok(());
+    }
+    patiently(most, || false, || try_replacing(to)).map_err(|error| match is_in_use(&error) {
+        true => ExportError::TargetInUse { name: name_at(to) },
+        false => ExportError::in_target(error),
+    })
 }
 
 /// Passes on how far the work is, but not more often than somebody can look.
@@ -275,32 +297,49 @@ impl<P: FnMut(Progress) + Send> Export<'_, P> {
         &mut self,
         copied: Vec<Copied>,
     ) -> Result<Vec<(GraphicId, PathBuf)>, ExportError> {
-        let files = copied
-            .iter()
-            .map(|copied| (copied.graphic.id, self.cache.rendered(&copied.name)));
-        let files = Vec::from_iter(files);
-        let is_new = |copied: &Copied| !self.cache.rendered(&copied.name).is_file();
-        let new = Vec::from_iter(copied.into_iter().filter(is_new));
+        let (cache, cancel) = (self.cache.clone(), self.cancel.clone());
+        // Two graphics can be the same in everything, and then have the same name.
+        let looked = blocking(move || {
+            let mut files = HashMap::new();
+            for copied in &copied {
+                if files.contains_key(&copied.name) {
+                    continue;
+                }
+                let found = cache.rendered(&copied.name, &cancel);
+                if cancel.is_cancelled() {
+                    return Err(ExportError::Cancelled);
+                }
+                if let Some(file) = found.map_err(ExportError::in_project)? {
+                    files.insert(copied.name.clone(), file);
+                }
+            }
+            Ok((copied, files))
+        });
+        let (copied, mut files) = looked.await?;
+        let is_new = |copied: &&Copied| !files.contains_key(&copied.name);
+        let new = Vec::from_iter(copied.iter().filter(is_new));
         let total: u64 = new.iter().map(|new| u64::from(new.graphic.length)).sum();
         let mut before = 0;
-        for new in &new {
-            // Two graphics can be the same in everything.
-            if !self.cache.rendered(&new.name).is_file() {
-                self.render_one(new, before, total).await?;
+        for new in new {
+            if !files.contains_key(&new.name) {
+                let file = self.render_one(new, before, total).await?;
+                files.insert(new.name.clone(), file);
             }
             before += u64::from(new.graphic.length);
             let share = before as f64 / total as f64;
             self.teller.tell(Progress::Rendering(share));
         }
-        Ok(files)
+        let place = |copied: &Copied| (copied.graphic.id, files[&copied.name].clone());
+        Ok(copied.iter().map(place).collect())
     }
 
+    /// Answers with the file in the cache.
     async fn render_one(
         &mut self,
         new: &Copied,
         before: u64,
         total: u64,
-    ) -> Result<(), ExportError> {
+    ) -> Result<PathBuf, ExportError> {
         let graphic = &new.graphic;
         let refused = |reason: String| ExportError::Graphic {
             name: graphic.name.clone(),
@@ -370,7 +409,10 @@ impl<P: FnMut(Progress) + Send> Export<'_, P> {
         let (cache, name, cancel) = (self.cache.clone(), new.name.clone(), self.cancel.clone());
         blocking(move || {
             let kept = cache.keep(&output, &name, &cancel);
-            kept.map_err(ExportError::in_project)
+            kept.map_err(|error| match cancel.is_cancelled() {
+                true => ExportError::Cancelled,
+                false => ExportError::in_project(error),
+            })
         })
         .await
     }
@@ -532,7 +574,10 @@ impl<P: FnMut(Progress) + Send> Export<'_, P> {
                 }
             };
             let full = ExportError::ProjectDiskFull;
-            ffmpeg(self.tools, &arguments, &self.cancel, full, hear).await?;
+            let drew = ffmpeg(self.tools, &arguments, &self.cancel, full, hear).await;
+            if let Err(error) = drew {
+                return Err(self.why_not_drawn(error).await);
+            }
             for (input, need) in drawing.needs.iter().enumerate() {
                 self.check_source(need, reached.inputs.get(&input), materials)?;
             }
@@ -624,10 +669,11 @@ impl<P: FnMut(Progress) + Send> Export<'_, P> {
         arguments
     }
 
-    /// Each frame's time is then a whole number.
+    /// Each frame's time is then a whole number. The unit is as fine as FFmpeg makes it by itself.
     fn track_times(&self) -> Vec<OsString> {
-        let rate = self.plan.frame_rate.num.to_string();
-        args(["-video_track_timescale", &rate])
+        let rate = self.plan.frame_rate.num;
+        let units = if rate < 1000 { rate * 1000 } else { rate };
+        args(["-video_track_timescale", &units.to_string()])
     }
 
     /// Joins the stretches as they are, and adds the sound.
@@ -640,9 +686,9 @@ impl<P: FnMut(Progress) + Send> Export<'_, P> {
         for (stretch, file) in stretches {
             let at = |frame: Frames| micros_at(frame.into(), self.plan.frame_rate);
             let micros = at(stretch.end) - at(stretch.start);
-            let file = file.to_str().ok_or(ExportError::ProjectFolder(
-                std::io::ErrorKind::InvalidFilename,
-            ))?;
+            let file = file
+                .to_str()
+                .ok_or(ExportError::ProjectFolder(io::ErrorKind::InvalidFilename))?;
             list += &format!(
                 "file 'file:{}'\nduration {}.{:06}\n",
                 file.replace('\'', r"'\''"),
@@ -683,8 +729,55 @@ impl<P: FnMut(Progress) + Send> Export<'_, P> {
             }
         };
         let full = ExportError::TargetDiskFull;
-        ffmpeg(self.tools, &arguments, &self.cancel, full, hear).await?;
-        check_frames(self.frames_in_part().await?, length)
+        let joined = ffmpeg(self.tools, &arguments, &self.cancel, full, hear).await;
+        let frames = match joined {
+            Ok(()) => self.frames_in_part().await,
+            Err(error) => Err(error),
+        };
+        match frames {
+            Ok(frames) => check_frames(frames, length),
+            Err(error) => Err(self.why_not_saved(error).await),
+        }
+    }
+
+    /// FFmpeg only says that something went wrong. If a file is gone, that is why.
+    async fn why_not_drawn(&self, error: ExportError) -> ExportError {
+        if !matches!(error, ExportError::Failed { .. }) {
+            return error;
+        }
+        let (plan, project, work) = (
+            self.plan.clone(),
+            self.places.project.clone(),
+            self.work.clone(),
+        );
+        let looked = blocking(move || {
+            fs::read_dir(&work.folder).map_err(ExportError::in_project)?;
+            let mut media = plan.media.iter();
+            let gone = media.find(|item| !original(&project, item).is_file());
+            gone.map_or(Err(error), |item| {
+                Err(ExportError::FileMissing {
+                    name: name_of(item),
+                })
+            })
+        });
+        let looked: Result<(), _> = looked.await;
+        looked.err().unwrap_or(ExportError::Failed { code: None })
+    }
+
+    /// The same for the place where the MP4 is written.
+    async fn why_not_saved(&self, error: ExportError) -> ExportError {
+        if !matches!(error, ExportError::Failed { .. }) {
+            return error;
+        }
+        let work = self.work.clone();
+        let looked = blocking(move || {
+            fs::read_dir(&work.folder).map_err(ExportError::in_project)?;
+            let part = fs::File::options().write(true).open(&work.part);
+            part.map_err(ExportError::in_target)?;
+            Err(error)
+        });
+        let looked: Result<(), _> = looked.await;
+        looked.err().unwrap_or(ExportError::Failed { code: None })
     }
 
     /// How many frames the unfinished MP4 says it has.
@@ -712,21 +805,22 @@ impl<P: FnMut(Progress) + Send> Export<'_, P> {
             self.cancel.clone(),
         );
         blocking(move || {
-            sync(&work.part).map_err(ExportError::in_target)?;
+            let stop = || cancel.is_cancelled();
+            let trouble = |error| match cancel.is_cancelled() {
+                true => ExportError::Cancelled,
+                false => ExportError::in_target(error),
+            };
+            sync(&work.part, stop).map_err(trouble)?;
             if cancel.is_cancelled() {
                 return Err(ExportError::Cancelled);
             }
-            let stop = || cancel.is_cancelled();
-            let renamed = patiently(Duration::from_secs(10), stop, || {
-                fs::rename(&work.part, &to)
-            });
+            check_protection(&to)?;
+            let renamed = patiently(HELD, stop, || fs::rename(&work.part, &to));
             renamed.map_err(|error| {
-                if cancel.is_cancelled() {
-                    ExportError::Cancelled
-                } else if is_in_use(&error) && to.exists() {
-                    in_use(&to)
-                } else {
-                    ExportError::in_target(error)
+                // What has the name can say more than the rename.
+                match check_replacing(&to, Duration::ZERO) {
+                    Err(why) if !cancel.is_cancelled() => why,
+                    _ => trouble(error),
                 }
             })
         })
@@ -757,8 +851,8 @@ async fn run_up(file: &Path) -> u64 {
     let file = file.to_owned();
     let begins = spawn_blocking(move || {
         let mut start = Vec::new();
-        let read = fs::File::open(file).map(|file| std::io::Read::take(file, 12));
-        read.and_then(|mut file| std::io::Read::read_to_end(&mut file, &mut start))
+        let read = fs::File::open(file).map(|file| io::Read::take(file, 12));
+        read.and_then(|mut file| io::Read::read_to_end(&mut file, &mut start))
             .map(|_| start)
     });
     let start = begins.await.ok().and_then(Result::ok).unwrap_or_default();

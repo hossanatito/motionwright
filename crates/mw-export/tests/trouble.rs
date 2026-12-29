@@ -47,7 +47,7 @@ fn assert_clean(film: &mut Film, saved: &[&str]) {
         .iter()
         .filter_map(|n| n.strip_prefix(".motionwright/cache/export/"));
     for name in cache {
-        let is_whole = name.len() == 68 && name.ends_with(".mov");
+        let is_whole = name.len() == 69 && name.ends_with(".mov");
         assert!(is_whole, "{left:?}");
     }
 }
@@ -70,6 +70,52 @@ fn is_running(process: u32) -> bool {
 /// Whether an export has come to where it is to be cancelled.
 type Stage = fn(Progress) -> bool;
 
+/// Finds out for how long the computer stood still, as during a virus scan. It writes a small file
+/// again and again, which takes next to no time otherwise.
+struct Stalls {
+    since: Instant,
+    lost: std::sync::mpsc::Receiver<Duration>,
+    is_over: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Stalls {
+    fn watch() -> Stalls {
+        let (tell, lost) = std::sync::mpsc::channel();
+        let is_over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = is_over.clone();
+        std::thread::spawn(move || {
+            let mut lost = Duration::ZERO;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let begun = Instant::now();
+                let file = tempfile::NamedTempFile::new().unwrap();
+                fs::write(file.path(), "a few words").unwrap();
+                fs::File::options()
+                    .write(true)
+                    .open(file.path())
+                    .and_then(|file| file.sync_all())
+                    .unwrap();
+                drop(file);
+                std::thread::sleep(Duration::from_millis(20));
+                lost += begun.elapsed().saturating_sub(Duration::from_millis(200));
+            }
+            let _ = tell.send(lost);
+        });
+        Stalls {
+            since: Instant::now(),
+            lost,
+            is_over,
+        }
+    }
+
+    /// The time since it began to watch, without that in which nothing moved.
+    fn elapsed(self) -> Duration {
+        let all = self.since.elapsed();
+        self.is_over
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        all.saturating_sub(self.lost.recv().unwrap())
+    }
+}
+
 /// Cancels when `at` says so, and gives back how long the answer took.
 async fn cancelled(film: &mut Film, helper: &mw_runtime::Helper, at: Stage) -> Duration {
     let cancel = CancellationToken::new();
@@ -77,7 +123,7 @@ async fn cancelled(film: &mut Film, helper: &mw_runtime::Helper, at: Stage) -> D
     let answer = film
         .export_as(1, helper, cancel.clone(), |now| {
             if asked.is_none() && at(now) {
-                asked = Some(Instant::now());
+                asked = Some(Stalls::watch());
                 cancel.cancel();
             }
         })
@@ -250,23 +296,102 @@ async fn the_mp4_goes_only_where_it_can_be() {
     let folder = film.folder();
     fs::create_dir(folder.join("a folder")).unwrap();
     let helper = helper(&[]).await;
+    let protected = folder.join("saved/protected.mp4");
+    fs::write(&protected, "an earlier film").unwrap();
+    protect(&protected, true);
     let mut refusal = async |to: PathBuf| {
         let mut places = film.places();
         places.to = to;
         let plan = mw_export::plan(&film.document, 1);
         let tools = tools();
         let cancel = CancellationToken::new();
-        mw_export::export(plan, places, &tools, &helper, cancel, |_| {})
-            .await
-            .unwrap_err()
+        // It is found out before any work is done.
+        let told = |now| panic!("{now:?}");
+        let export = mw_export::export(plan, places, &tools, &helper, cancel, told);
+        export.await.unwrap_err().to_string()
     };
-    for own in ["media/new.mp4", "media/a.mp4"] {
-        let error = refusal(folder.join(own)).await;
-        assert!(matches!(error, ExportError::TargetInProject), "{error:?}");
+    let own = "MotionWright keeps its own files in that folder. Choose a place outside the \
+               project's folder.";
+    let mut cases = vec![
+        (folder.join("media/new.mp4"), own),
+        (folder.join("media/a.mp4"), own),
+        (folder.join("not there/new.mp4"), GONE),
+        (
+            folder.join("a folder"),
+            "“a folder” is a folder. Choose another name for the video.",
+        ),
+        (protected.clone(), PROTECTED),
+    ];
+    if cfg!(target_os = "linux") {
+        // Nobody can make a file here, not even the administrator.
+        let place = PathBuf::from("/sys/new.mp4");
+        cases.push((
+            place,
+            "You are not allowed to save in that folder. Choose another place for the video.",
+        ));
     }
-    for wrong in ["not there/new.mp4", "a folder"] {
-        let error = refusal(folder.join(wrong)).await;
-        assert!(matches!(error, ExportError::TargetFolder(_)), "{error:?}");
+    for (to, expected) in cases {
+        assert_eq!(refusal(to.clone()).await, expected, "{}", to.display());
+    }
+    assert_eq!(fs::read(&protected).unwrap(), b"an earlier film");
+    protect(&protected, false);
+    assert_clean(&mut film, &["protected.mp4"]);
+}
+
+const GONE: &str = "The folder you are saving to is not there any more. If it is on a stick or on \
+                    the network, connect it again, or choose another place.";
+const PROTECTED: &str = "“protected.mp4” is write-protected. Take the protection off, or choose \
+                         another name.";
+
+fn protect(file: &std::path::Path, is_protected: bool) {
+    let mut permissions = fs::metadata(file).unwrap().permissions();
+    #[allow(
+        clippy::permissions_set_readonly_false,
+        reason = "it is deleted after the test"
+    )]
+    permissions.set_readonly(is_protected);
+    fs::set_permissions(file, permissions).unwrap();
+}
+
+/// As when a stick is pulled out, or when somebody protects the file meanwhile.
+#[tokio::test]
+async fn a_place_that_changes_during_the_export_is_told_as_it_is() {
+    let helper = helper(&[]).await;
+    for (expected, late) in [(GONE, false), (GONE, true), (PROTECTED, true)] {
+        let mut film = long_film();
+        film.document.project.tracks[0].clips.truncate(4);
+        let elsewhere = tempfile::tempdir().unwrap();
+        let place = elsewhere.path().join("place");
+        fs::create_dir(&place).unwrap();
+        let mut places = film.places();
+        places.to = place.join("protected.mp4");
+        fs::write(&places.to, "an earlier film").unwrap();
+        let to = places.to.clone();
+        let plan = mw_export::plan(&film.document, 1);
+        let (tools, cancel) = (tools(), CancellationToken::new());
+        let mut is_done = false;
+        let export = mw_export::export(plan, places, &tools, &helper, cancel, |now| {
+            let is_time = match now {
+                Progress::Rendering(_) => !late,
+                Progress::Combining(share) => share > 0.1,
+            };
+            if is_time && !is_done {
+                is_done = true;
+                match expected {
+                    GONE => fs::remove_dir_all(&place).unwrap(),
+                    _ => protect(&to, true),
+                }
+            }
+        });
+        let error = export.await.unwrap_err();
+        assert_eq!(error.to_string(), expected);
+        assert!(!error.for_log().contains("protected.mp4"));
+        if expected == PROTECTED {
+            assert_eq!(fs::read(&to).unwrap(), b"an earlier film");
+            protect(&to, false);
+            assert_eq!(fs::read_dir(&place).unwrap().count(), 1);
+        }
+        assert_clean(&mut film, &[]);
     }
 }
 
@@ -316,23 +441,76 @@ async fn a_file_that_is_open_in_a_player_is_named_and_left_alone() {
     assert_clean(&mut film, &["My film.mp4"]);
 }
 
-/// A program that says what FFmpeg says when the disk is full, once it is asked to write a file
-/// whose name has this in it. Anything else is left to FFmpeg.
+/// A program that does something of its own once it is asked to write a file whose name has this in
+/// it. Anything else is left to FFmpeg.
 #[cfg(unix)]
-fn ffmpeg_on_a_full_disk(folder: &Path, name: &str) -> PathBuf {
+fn ffmpeg_that(folder: &Path, name: &str, does: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
 
-    let program = folder.join("ffmpeg-on-a-full-disk");
+    let program = folder.join(format!("not-quite-ffmpeg{name}"));
     let script = format!(
-        "#!/bin/sh\nfor last; do :; done\ncase \"$last\" in *{name}*)\n\
-         echo half > \"${{last#file:}}\"\n\
-         echo \"Error writing trailer of $last: No space left on device\" >&2; exit 228;;\nesac\n\
+        "#!/bin/sh\nfor last; do :; done\ncase \"$last\" in *{name}*)\n{does};;\nesac\n\
          exec \"{}\" \"$@\"\n",
         tools().ffmpeg.display()
     );
     fs::write(&program, script).unwrap();
     fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
     program
+}
+
+/// Says what FFmpeg says when the disk is full.
+#[cfg(unix)]
+const FULL: &str = "echo half > \"${last#file:}\"\n\
+                    echo \"Error writing trailer of $last: No space left on device\" >&2; exit 228";
+
+/// What went wrong is not known, so nothing is said of damaged files.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_ffmpeg_that_was_killed_is_not_blamed_on_the_files() {
+    let mut film = Film::new();
+    let source = film.numbered("a.mp4", 40, RATE, X264);
+    film.track(TrackKind::Footage, vec![clip(source, 0, 40)]);
+    let programs = tempfile::tempdir().unwrap();
+    let helper = helper(&[]).await;
+    for name in ["0.mp4", ".part"] {
+        let mut tools = tools();
+        tools.ffmpeg = ffmpeg_that(programs.path(), name, "kill -9 $$");
+        let plan = mw_export::plan(&film.document, 1);
+        let cancel = CancellationToken::new();
+        let export = mw_export::export(plan, film.places(), &tools, &helper, cancel, |_| {});
+        let error = export.await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "The video could not be put together. Try to export it again."
+        );
+        assert_clean(&mut film, &[]);
+    }
+}
+
+/// The user can delete a file while it is being exported.
+#[tokio::test]
+async fn a_file_that_goes_away_during_the_export_is_named() {
+    let mut film = Film::new();
+    let first = film.numbered("a.mp4", 40, RATE, X264);
+    let second = film.numbered("b.mp4", 40, RATE, X264);
+    let clips = (0..12).map(|n| clip(first, n * 5, 5));
+    let mut clips = Vec::from_iter(clips);
+    clips.push(clip(second, 60, 40));
+    film.track(TrackKind::Footage, clips);
+    let file = film.folder().join("media/b.mp4");
+    let helper = helper(&[]).await;
+    let cancel = CancellationToken::new();
+    let error = film.export_as(1, &helper, cancel, |now| {
+        if now == Progress::Combining(0.0) {
+            fs::remove_file(&file).unwrap();
+        }
+    });
+    let error = error.await.unwrap_err();
+    assert!(
+        matches!(&error, ExportError::FileMissing { name } if name == "b.mp4"),
+        "{error:?}"
+    );
+    assert_clean(&mut film, &[]);
 }
 
 #[cfg(unix)]
@@ -350,7 +528,7 @@ async fn a_full_disk_is_told_apart_and_leaves_nothing() {
         (".part", "The disk you are saving to is full."),
     ] {
         let mut tools = tools();
-        tools.ffmpeg = ffmpeg_on_a_full_disk(programs.path(), name);
+        tools.ffmpeg = ffmpeg_that(programs.path(), name, FULL);
         let plan = mw_export::plan(&film.document, 1);
         let cancel = CancellationToken::new();
         let export = mw_export::export(plan, film.places(), &tools, &helper, cancel, |_| {});

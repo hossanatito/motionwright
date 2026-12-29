@@ -128,7 +128,7 @@ async fn every_frame_shows_what_the_plan_says() {
         &made,
         "v:0",
         "stream=codec_name,profile,pix_fmt,color_range,color_space,color_transfer,\
-         color_primaries,nb_frames,r_frame_rate,start_time:format=duration",
+         color_primaries,nb_frames,r_frame_rate,start_time,time_base:format=duration",
     );
     for (name, expected) in [
         ("codec_name", "h264"),
@@ -141,6 +141,8 @@ async fn every_frame_shows_what_the_plan_says() {
         ("nb_frames", "250"),
         ("r_frame_rate", "30/1"),
         ("start_time", "0.000000"),
+        // As fine as FFmpeg's own choice, which every player knows.
+        ("time_base", "1/30000"),
         ("duration", "8.333333"),
     ] {
         assert_eq!(video[name], expected, "{name}");
@@ -478,7 +480,7 @@ async fn a_tone_is_whole_across_cuts() {
         };
         for (from, to) in [(5, start), (start + 5, start + 14)] {
             let whole = &heard[at(from)..at(to)];
-            for (n, part) in whole.chunks_exact(WAVE).enumerate() {
+            for (n, part) in whole.as_chunks::<WAVE>().0.iter().enumerate() {
                 let found = loudness(part);
                 // At its ends the sound begins and stops at once, which coding makes softer.
                 let is_end = n < 2 || n + 3 > whole.len() / WAVE;
