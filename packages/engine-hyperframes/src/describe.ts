@@ -1,0 +1,43 @@
+import type {
+  DescribeRequest,
+  EngineContext,
+  GraphicDescription,
+  GraphicProblem,
+} from "@motionwright/engine-api";
+import { type GraphicPage, withGraphic } from "./browser.ts";
+import { runJob } from "./job.ts";
+import { buildPage } from "./page.ts";
+import { GraphicFault, toGraphicProblem } from "./problems.ts";
+import { readSettings } from "./settings.ts";
+
+/** Opens the graphic in Chrome and asks it, as only running its scripts tells how long it is. */
+export async function describe(
+  ctx: EngineContext,
+  { folder, frameRate }: DescribeRequest,
+): Promise<GraphicDescription> {
+  const target = { folder, frameRate, values: {}, size: { width: 1920, height: 1080 } };
+  return runJob(ctx, {}, async (job) => {
+    try {
+      const root = await buildPage(ctx, job.folder, target);
+      const found = await withGraphic(ctx, job, root, target, (page) =>
+        page.evaluate(() => {
+          const { motionwright } = globalThis as unknown as GraphicPage;
+          const { problems, length, variables } = motionwright;
+          return { problems, length: length(), variables: variables() };
+        }),
+      );
+      const { settings, problems } = readSettings(found.variables);
+      problems.push(...found.problems.map(toGraphicProblem));
+      if (found.length >= 1) return { length: found.length, settings, problems };
+      const message = "The graphic does not say how long it is. Does its timeline move anything?";
+      return { settings, problems: [...problems, inPage(message)] };
+    } catch (failure) {
+      if (failure instanceof GraphicFault) return { settings: [], problems: [failure.problem] };
+      throw failure;
+    }
+  });
+}
+
+function inPage(message: string): GraphicProblem {
+  return { severity: "error", message, file: "src/index.html" };
+}

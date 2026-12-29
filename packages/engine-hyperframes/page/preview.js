@@ -1,0 +1,12 @@
+// Added to preview pages, which follow the editor's clock.
+import { followHost, reportProblem } from "./follow-page.js";
+
+const READY_LIMIT = 15_000;
+const { ready, length, show } = window.motionwright;
+
+const problem = await ready(READY_LIMIT);
+if (problem) {
+  reportProblem(problem.message);
+} else {
+  followHost({ length: Math.max(1, length()), showFrame: show });
+}
