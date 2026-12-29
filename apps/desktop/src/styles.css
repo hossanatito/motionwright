@@ -366,7 +366,9 @@ kbd {
 }
 /* ---- High contrast ----
    Windows sets its own few colours here, and takes all backgrounds and shadows away. What only they
-   had shown gets a line instead. Each style sheet of the window says the same for its own parts. */
+   had shown gets a line instead. Each style sheet of the window says the same for its own parts.
+   A user can choose any colours. Only CanvasText on Canvas, and ButtonText on ButtonFace, are sure
+   to be clear. Highlight can look like either of its neighbours, so no mark is made of it alone. */
 @media (forced-colors: active) {
   .button,
   .input {
@@ -395,10 +397,17 @@ kbd {
   progress::-webkit-progress-value {
     forced-color-adjust: none;
     border-radius: 0;
-    background: Highlight;
+    background: CanvasText;
   }
   progress:indeterminate {
     forced-color-adjust: none;
-    background: linear-gradient(90deg, Canvas 30%, Highlight 50%, Canvas 70%) 0 0 / 200% 100%;
+    background: linear-gradient(90deg, Canvas 30%, CanvasText 50%, Canvas 70%) 0 0 / 200% 100%;
+  }
+  /* Without a system colour here, Chrome would draw these lines in Highlight. */
+  :focus-visible,
+  .input:focus,
+  .menu button:hover,
+  .menu button:focus-visible {
+    outline-color: CanvasText;
   }
 }

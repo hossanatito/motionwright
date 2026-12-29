@@ -156,6 +156,9 @@ const NoteText = ({ note }: { note: Note }) => (
 /** The waves on a sound, below its name. */
 const [WAVE_TOP, WAVE_BOTTOM] = [19, 3];
 const WAVE_COLOUR = "#9cc4ab";
+/** In high contrast, a colour of our own might not show on the system's background. */
+const waveColour = () =>
+  globalThis.matchMedia?.("(forced-colors: active)").matches ? "CanvasText" : WAVE_COLOUR;
 const [BAR, BAR_WITH_SPACE] = [1.5, 2.4];
 
 function Drawing(props: ClipViewProps) {
@@ -227,7 +230,7 @@ function Drawing(props: ClipViewProps) {
         const room = height - WAVE_TOP - WAVE_BOTTOM;
         const first = Math.floor(from / BAR_WITH_SPACE);
         draw((context) => {
-          context.fillStyle = WAVE_COLOUR;
+          context.fillStyle = waveColour();
           for (const [n, bar] of bars.entries()) {
             const tall = Math.max(1, bar * room);
             context.fillRect((first + n) * BAR_WITH_SPACE, WAVE_TOP + (room - tall) / 2, BAR, tall);
