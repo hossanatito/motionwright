@@ -8,12 +8,13 @@
 // which says how. MW_CHROME_PATH has to name a real Chrome, because the app looks at a new graphic
 // with it. It adds a project named "Safety test" to the user's MotionWright folder, so it
 // belongs on a test computer.
-import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import puppeteer, { type Browser, type Page } from "puppeteer-core";
+import { APP_DATA, type StartedApp, startApp } from "../../../apps/desktop/scripts/started-app.ts";
 import type {
   GraphicPreview,
   GraphicTemplate,
@@ -49,9 +50,8 @@ if (!chrome || !existsSync(chrome)) {
     "Set MW_CHROME_PATH to a real Chrome, because the app needs it for new graphics.",
   );
 }
-const data = join(process.env.LOCALAPPDATA ?? "", "org.motionwright.desktop");
 
-/** Tries until `attempt` returns something. */
+/** Tries until `attempt` returns something, or the app has ended. */
 async function until<T>(
   what: string,
   attempt: () => T | Promise<T>,
@@ -60,6 +60,7 @@ async function until<T>(
   const end = Date.now() + limit;
   let reason: unknown;
   while (Date.now() < end) {
+    app.checkRunning();
     try {
       const result = await attempt();
       if (result) return result;
@@ -80,14 +81,19 @@ function commandLines(): string[] {
     encoding: "utf8",
   });
   // Only the first program of a browser has no type.
-  return stdout.split(/\r?\n/).filter((line) => line.includes(data) && !line.includes("--type="));
+  return stdout
+    .split(/\r?\n/)
+    .filter((line) => line.includes(APP_DATA) && !line.includes("--type="));
 }
 
 /** Stops the test unless every switch reached the browser. */
 function checkSwitches(): void {
   const lines = commandLines();
   if (lines.length === 0) throw new Error("The window's browser was not found.");
-  const missing = missingSwitches(lines, Number(readFileSync(join(data, "preview-port"), "utf8")));
+  const missing = missingSwitches(
+    lines,
+    Number(readFileSync(join(APP_DATA, "preview-port"), "utf8")),
+  );
   if (missing.length === 0) return;
   throw new Error(
     `The window's browser was started without ${missing.join(" and ")}. ` +
@@ -140,7 +146,7 @@ async function twoPreviews(page: Page) {
 /** Puts the hostile page in the place of the pages that the app serves. */
 async function turnHostile(addresses: string[]): Promise<void> {
   const name = basename(new URL(addresses[0] ?? "").pathname);
-  const work = join(data, "work");
+  const work = join(APP_DATA, "work");
   const files = readdirSync(work, { recursive: true, encoding: "utf8" });
   const pages = files.filter((file) => basename(file) === name);
   for (const file of pages) writeFileSync(join(work, file), HOSTILE_PAGE);
@@ -191,13 +197,13 @@ async function test(page: Page): Promise<void> {
   console.log([...tried].join(", "));
 }
 
-function start(): ChildProcess {
+function start(): StartedApp {
   // No render has to work here, so any program will do for FFmpeg. The app takes all three or none.
   const names = ["MW_FFMPEG_PATH", "MW_FFPROBE_PATH"];
   const named = Object.fromEntries(
     names.map((name) => [name, process.env[name] ?? process.execPath]),
   );
-  return spawn(resolve(program ?? ""), [], { stdio: "ignore", env: { ...process.env, ...named } });
+  return startApp(resolve(program ?? ""), named);
 }
 
 if (process.platform !== "win32") throw new Error("This test is for Windows.");
@@ -215,8 +221,10 @@ try {
   });
   await until("The app", () => page.evaluate("'__TAURI_INTERNALS__' in window"));
   await test(page);
+} catch (error) {
+  console.error(await app.words());
+  throw error;
 } finally {
   await browser?.disconnect();
-  // WebView2 and the helper are separate programs that the app started.
-  spawnSync("taskkill", ["/PID", String(app.pid), "/T", "/F"], { stdio: "ignore" });
+  app.stop();
 }
