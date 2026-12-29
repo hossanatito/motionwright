@@ -383,6 +383,24 @@ impl OpenProject {
         self.shared.change(|state| Ok(state.history.redo()))
     }
 
+    /// Makes an empty folder in `graphics/` for a new graphic. It is called as the graphic is,
+    /// as near as Windows allows, with a number if that name is taken. The answer is its full
+    /// path.
+    pub fn new_graphic_folder(&self, name: &str) -> io::Result<PathBuf> {
+        let graphics = self.shared.folder.join("graphics");
+        fs::create_dir_all(&graphics)?;
+        if !is_there(&self.shared.folder, "graphics") {
+            // A link, which could lead out of the project.
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        make_free_folder(&graphics, &safe_name(name).unwrap_or("Graphic".into()))
+    }
+
+    /// Whether the project was closed. Then every change is refused.
+    pub fn is_closed(&self) -> bool {
+        self.shared.state().held.is_none()
+    }
+
     /// Adds the graphic in the folder of this name in `graphics/`, whose `graphic.json` is
     /// written already.
     ///

@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use mw_project::{
     Document, EditError, EditRequest, Graphic, GraphicId, OpenError, OpenProject, OutputSize,
-    Problem, Project, RecentProjects,
+    Problem, Project, RecentProjects, Snapshot,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -154,10 +154,23 @@ pub struct CurrentProject {
     /// Held while a project is opened or closed, so that there is one at a time.
     switching: Mutex<()>,
     open: Mutex<Option<ProjectHandle>>,
-    /// The highest that any state has had. Held while the window is told, so that it hears of
-    /// the changes in their order.
-    revision: Arc<Mutex<u64>>,
+    revisions: Arc<Revisions>,
+    look: Look,
 }
+
+/// The revisions of all the projects that were open since the app started. Neither lock is held
+/// while anything waits for the disk.
+#[derive(Default)]
+struct Revisions {
+    /// The highest that any state has.
+    given: Mutex<u64>,
+    /// The highest that the window has heard of. Held while the window is told, so that it never
+    /// hears of an older state after a newer one.
+    told: Mutex<u64>,
+}
+
+/// Finds the problems of a project. Tests put one in its place that takes long.
+type Look = Arc<dyn Fn(&Snapshot) -> Vec<Problem> + Send + Sync>;
 
 impl CurrentProject {
     fn new(window: impl Window + 'static, projects: PathBuf, recent: PathBuf) -> Self {
@@ -167,7 +180,8 @@ impl CurrentProject {
             recent: RecentProjects::new(recent),
             switching: Mutex::default(),
             open: Mutex::default(),
-            revision: Arc::default(),
+            revisions: Arc::default(),
+            look: Arc::new(Snapshot::problems),
         }
     }
 
@@ -177,11 +191,30 @@ impl CurrentProject {
         lock(&self.open).clone().ok_or("No project is open.".into())
     }
 
+    /// Closes the open project, then makes the new one. If it cannot be made, the first is
+    /// opened again, without its undo steps.
     fn create(&self, name: &str, shape: Shape) -> Result<ProjectState, String> {
         let _switching = lock(&self.switching);
-        self.switch_to(|on_save| OpenProject::create(&self.projects, name, shape.size(), on_save))
+        let before = self.get().ok();
+        self.close_open()?;
+        let made =
+            self.load(|on_save| OpenProject::create(&self.projects, name, shape.size(), on_save));
+        match made {
+            Ok(loaded) => Ok(self.show(loaded)),
+            Err(refusal) => {
+                if let Some(before) = before
+                    // Why this one cannot be opened is in the log.
+                    && let Ok(loaded) = self.load(|on_save| OpenProject::open(before.folder(), on_save))
+                {
+                    self.show(loaded);
+                }
+                Err(refusal)
+            }
+        }
     }
 
+    /// Opens a project in the place of the one that is open. If either cannot be done, the open
+    /// one stays.
     fn open(&self, folder: &Path) -> Result<ProjectState, String> {
         let _switching = lock(&self.switching);
         if let Ok(open) = self.get()
@@ -190,34 +223,46 @@ impl CurrentProject {
             self.remember(&open);
             return Ok(open.changed());
         }
-        self.switch_to(|on_save| OpenProject::open(folder, on_save))
+        let loaded = self.load(|on_save| OpenProject::open(folder, on_save))?;
+        self.close_open()?;
+        Ok(self.show(loaded))
     }
 
-    /// Opens a project in the place of the one that is open. If either cannot be done, the open
-    /// one stays.
-    fn switch_to(
+    /// Gets a project from the disk that the window does not show yet.
+    fn load(
         &self,
         open: impl FnOnce(
             Box<dyn Fn(mw_project::SaveStatus) + Send + Sync>,
         ) -> Result<OpenProject, OpenError>,
-    ) -> Result<ProjectState, String> {
+    ) -> Result<(OpenProject, Arc<Saving>), String> {
         let saving = Arc::new(Saving::default());
         let (heard, window) = (saving.clone(), self.window.clone());
         let on_save = move |status: mw_project::SaveStatus| heard.changed(&*window, status.into());
         let project = open(Box::new(on_save)).map_err(for_the_user)?;
-        self.close_open()?;
+        Ok((project, saving))
+    }
+
+    fn show(&self, (project, saving): (OpenProject, Arc<Saving>)) -> ProjectState {
         let handle = ProjectHandle(Arc::new(Opened {
             project,
             closed: CancellationToken::new(),
             window: self.window.clone(),
-            highest: self.revision.clone(),
+            look: self.look.clone(),
+            saving,
+            revisions: self.revisions.clone(),
             revision: AtomicU64::new(0),
         }));
+        let opened = Arc::downgrade(&handle.0);
+        handle.0.project.when_problems_change(move || {
+            if let Some(opened) = opened.upgrade() {
+                ProjectHandle(opened).changed();
+            }
+        });
         *lock(&self.open) = Some(handle.clone());
         let state = handle.changed();
-        saving.show(&*self.window);
+        handle.0.saving.show(&*self.window);
         self.remember(&handle);
-        Ok(state)
+        state
     }
 
     fn close(&self) -> Result<(), String> {
@@ -228,16 +273,22 @@ impl CurrentProject {
     fn close_open(&self) -> Result<(), String> {
         let Ok(open) = self.get() else { return Ok(()) };
         open.0.project.close().map_err(for_the_user)?;
+        self.let_go(&open);
+        Ok(())
+    }
+
+    /// Forgets a project that has been closed.
+    fn let_go(&self, open: &ProjectHandle) {
         {
             // From here on the window hears no more of it.
-            let _telling = lock(&self.revision);
+            let _telling = lock(&self.revisions.told);
             open.0.closed.cancel();
         }
-        *lock(&self.open) = None;
+        open.0.saving.hide();
+        lock(&self.open).take_if(|current| Arc::ptr_eq(&current.0, &open.0));
         // It may have been renamed since it was opened.
         let name = &open.document().project.name;
         log_failure(self.recent.renamed(open.folder(), name));
-        Ok(())
     }
 
     fn remember(&self, open: &ProjectHandle) {
@@ -301,6 +352,10 @@ impl Saving {
             window.save_changed(status);
         }
     }
+
+    fn hide(&self) {
+        lock(&self.0).is_shown = false;
+    }
 }
 
 /// A project that is open, or was when the handle was given out.
@@ -311,8 +366,9 @@ struct Opened {
     project: OpenProject,
     closed: CancellationToken,
     window: Arc<dyn Window>,
-    /// The highest revision of any project.
-    highest: Arc<Mutex<u64>>,
+    look: Look,
+    saving: Arc<Saving>,
+    revisions: Arc<Revisions>,
     /// The revision of this project's last change.
     revision: AtomicU64,
 }
@@ -328,11 +384,16 @@ impl ProjectHandle {
     }
 
     /// The timeline and the graphics as they are now. Later changes do not show in it.
+    ///
+    /// The files on the disk can be older than this, by a second or so, or for as long as they
+    /// cannot be saved. So whoever copies a graphic's folder writes the copy's `graphic.json`
+    /// from the graphic in here, and not from the file in the folder.
     pub fn document(&self) -> Arc<Document> {
         self.0.project.document()
     }
 
-    /// The full path of a graphic's folder.
+    /// The full path of a graphic's folder. The `graphic.json` in it can be older than
+    /// `document`.
     pub fn graphic_folder(&self, id: GraphicId) -> Option<PathBuf> {
         self.0.project.graphic_folder(id)
     }
@@ -356,18 +417,21 @@ impl ProjectHandle {
         self.after(self.0.project.redo())
     }
 
-    /// Adds the graphic in `graphics/<folder>`, whose files are all written, `graphic.json`
-    /// too. With a request, the graphic and the edits are one undo step. Without one it is no
-    /// undo step, as `copy_graphic` needs it. `Err` means that nothing has changed; the folder
-    /// is then the caller's to delete.
-    pub fn add_graphic(
-        &self,
-        folder: &str,
-        request: Option<&EditRequest>,
-    ) -> Result<ProjectState, String> {
-        let added = self.0.project.add_graphic_folder(folder, request);
-        added.map_err(for_the_user)?;
-        Ok(self.changed())
+    /// Makes a folder for a new graphic, called as the graphic is.
+    pub fn new_graphic(&self, name: &str) -> Result<NewGraphic, String> {
+        if self.0.project.is_closed() {
+            return Err(EditError::Closed.to_string());
+        }
+        let folder = self.0.project.new_graphic_folder(name);
+        let folder = folder.map_err(|error| {
+            eprintln!("No folder for a graphic could be made: {error}");
+            "The graphic's folder could not be made."
+        })?;
+        Ok(NewGraphic {
+            project: self.clone(),
+            folder,
+            is_added: false,
+        })
     }
 
     fn after(&self, changed: Result<bool, EditError>) -> Result<ProjectState, String> {
@@ -381,30 +445,85 @@ impl ProjectHandle {
 
     /// Gives the project a new revision and tells the window.
     fn changed(&self) -> ProjectState {
-        let mut highest = lock(&self.0.highest);
-        // The change was still saved with the project, but the window shows another by now.
-        if self.0.closed.is_cancelled() {
-            return self.state();
+        let (revision, snapshot) = {
+            let mut given = lock(&self.0.revisions.given);
+            // If it was closed just now, the change was still saved with it, but the window may
+            // show another project already.
+            if !self.0.closed.is_cancelled() {
+                *given += 1;
+                self.0.revision.store(*given, Ordering::SeqCst);
+            }
+            let revision = self.0.revision.load(Ordering::SeqCst);
+            (revision, self.0.project.snapshot())
+        };
+        let state = self.state_at(revision, snapshot);
+        let mut told = lock(&self.0.revisions.told);
+        // While the files were looked for, a newer state may have been told, which has this
+        // change too.
+        if !self.0.closed.is_cancelled() && revision > *told {
+            *told = revision;
+            self.0.window.project_changed(state.clone());
         }
-        *highest += 1;
-        self.0.revision.store(*highest, Ordering::SeqCst);
-        let state = self.state();
-        self.0.window.project_changed(state.clone());
         state
     }
 
     fn state(&self) -> ProjectState {
         // Read first, so that a change in between can only make the state newer than it says.
         let revision = self.0.revision.load(Ordering::SeqCst);
-        let view = self.0.project.view();
+        self.state_at(revision, self.0.project.snapshot())
+    }
+
+    /// Looks for the project's files, so it can take a moment.
+    fn state_at(&self, revision: u64, snapshot: Snapshot) -> ProjectState {
         ProjectState {
             revision,
             folder: self.folder().to_string_lossy().into_owned(),
-            project: view.document.project.clone(),
-            graphics: view.document.graphics.values().cloned().collect(),
-            problems: view.problems,
-            undo: view.undo,
-            redo: view.redo,
+            project: snapshot.document.project.clone(),
+            graphics: snapshot.graphics().cloned().collect(),
+            problems: (self.0.look)(&snapshot),
+            undo: snapshot.undo,
+            redo: snapshot.redo,
+        }
+    }
+}
+
+/// The folder of a graphic that is being made. Unless the graphic is added in the end, the
+/// folder is deleted with everything in it, so nobody else has to delete it, or may.
+#[allow(dead_code, reason = "the graphics commands use it")]
+pub struct NewGraphic {
+    project: ProjectHandle,
+    folder: PathBuf,
+    is_added: bool,
+}
+
+#[allow(dead_code, reason = "the graphics commands use it")]
+impl NewGraphic {
+    /// The full path of the folder.
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    /// Adds the graphic once all its files are written, `graphic.json` with a new id too, and
+    /// tells the window. With a request, such as one that adds its clip, the graphic and the
+    /// edits are one undo step. Without one it is no undo step, as `copy_graphic` needs it.
+    /// `Err` means that nothing has changed.
+    pub fn add(mut self, request: Option<&EditRequest>) -> Result<ProjectState, String> {
+        let name = self.folder.file_name().and_then(|name| name.to_str());
+        let project = &self.project.0.project;
+        let added = project.add_graphic_folder(name.unwrap_or_default(), request);
+        added.map_err(for_the_user)?;
+        self.is_added = true;
+        Ok(self.project.changed())
+    }
+}
+
+impl Drop for NewGraphic {
+    fn drop(&mut self) {
+        if !self.is_added
+            && let Err(error) = fs::remove_dir_all(&self.folder)
+        {
+            // Nothing uses it, so it only takes up room.
+            eprintln!("A graphic's folder could not be deleted: {error}");
         }
     }
 }
@@ -710,7 +829,8 @@ mod tests {
         let first = current.get().unwrap();
         fs::remove_dir_all(first.folder()).unwrap();
         first.apply(&rename("Changed")).unwrap();
-        let reason = "The project could not be saved. The project's folder is not there any more.";
+        let reason = "The project could not be saved. The project's folder is not there any more. \
+                      Not saved: motionwright.json.";
         assert_eq!(current.open(Path::new(&other)).unwrap_err(), reason);
         assert_eq!(current.close().unwrap_err(), reason);
         assert!(!first.closed().is_cancelled());
@@ -808,25 +928,136 @@ mod tests {
         assert!(recent[1].missing);
     }
 
+    /// Waits until `is_it` finds what it looks for in what the window hears.
+    fn wait_for(told: &Receiver<Told>, is_it: impl Fn(&Told) -> bool) -> Told {
+        loop {
+            let told = told.recv_timeout(Duration::from_secs(20)).unwrap();
+            if is_it(&told) {
+                return told;
+            }
+        }
+    }
+
+    /// As when the files are on a network drive that answers slowly.
+    #[test]
+    fn an_edit_does_not_wait_while_another_looks_for_the_files() {
+        let (_folder, mut current, told) = start();
+        let (looks, looking) = channel();
+        let (go_on, wait) = channel::<()>();
+        let (looks, wait) = (Mutex::new(looks), Mutex::new(wait));
+        current.look = Arc::new(move |snapshot| {
+            if snapshot.document.project.name == "Slow" {
+                lock(&looks).send(()).unwrap();
+                // The test may be over before it lets this go on.
+                let _ = lock(&wait).recv();
+            }
+            snapshot.problems()
+        });
+        current.create("Film", Shape::Wide).unwrap();
+        states(&told);
+        let open = current.get().unwrap();
+        let slow = std::thread::spawn({
+            let open = open.clone();
+            move || open.apply(&rename("Slow")).unwrap()
+        });
+        looking.recv_timeout(Duration::from_secs(20)).unwrap();
+        let (answer, answered) = channel();
+        let quick = std::thread::spawn(move || {
+            let state = open.apply(&rename("Quick")).unwrap();
+            // The test may have given up waiting.
+            let _ = answer.send(state);
+        });
+        let quick_state = answered.recv_timeout(Duration::from_secs(5));
+        go_on.send(()).unwrap();
+        let slow_state = slow.join().unwrap();
+        quick.join().unwrap();
+        let quick_state = quick_state.expect("the second edit waited for the first");
+        assert_eq!(quick_state.project.name, "Quick");
+        assert!(slow_state.revision < quick_state.revision);
+        // The window never hears of an older state after a newer one.
+        assert_eq!(states(&told), [quick_state]);
+    }
+
+    #[test]
+    fn the_window_hears_what_a_save_found() {
+        let (_folder, current, told) = start();
+        current.create("Film", Shape::Wide).unwrap();
+        let open = current.get().unwrap();
+        let file = open.folder().join("motionwright.json");
+        let theirs = fs::read_to_string(&file).unwrap().replace("Film", "Theirs");
+        fs::write(&file, theirs).unwrap();
+        let edited = open.apply(&rename("Mine")).unwrap();
+        assert_eq!(edited.problems, []);
+        // Without another edit.
+        let is_news =
+            |told: &Told| matches!(told, Told::Project(state) if state.revision > edited.revision);
+        let Told::Project(state) = wait_for(&told, is_news) else {
+            unreachable!()
+        };
+        assert_eq!(state.project.name, "Mine");
+        assert_eq!(state.problems.len(), 1);
+        assert!(
+            state.problems[0]
+                .message
+                .starts_with("Another program changed")
+        );
+    }
+
+    // Windows does not let the folder of an open project be deleted.
+    #[cfg(unix)]
+    #[test]
+    fn a_new_project_is_not_made_while_the_first_cannot_be_closed() {
+        let (_folder, current, _told) = start();
+        current.create("First", Shape::Wide).unwrap();
+        let first = current.get().unwrap();
+        fs::remove_dir_all(first.folder()).unwrap();
+        first.apply(&rename("Changed")).unwrap();
+        current.create("Second", Shape::Wide).unwrap_err();
+        assert_eq!(fs::read_dir(&current.projects).unwrap().count(), 0);
+        assert!(!first.closed().is_cancelled());
+        first.apply(&rename("Still open")).unwrap();
+    }
+
+    #[test]
+    fn a_new_project_that_cannot_be_made_leaves_the_first_open() {
+        let (folder, mut current, told) = start();
+        let first = current.create("First", Shape::Wide).unwrap();
+        // A file is where the folder for projects should be.
+        current.projects = folder.path().join("file");
+        fs::write(&current.projects, "mine").unwrap();
+        states(&told);
+        let refused = current.create("Second", Shape::Wide).unwrap_err();
+        assert!(refused.starts_with("The project could not be made."));
+        let open = current.get().unwrap();
+        assert_eq!(Path::new(&first.folder), open.folder());
+        open.apply(&rename("Still open")).unwrap();
+        assert!(
+            states(&told)
+                .iter()
+                .all(|state| state.folder == first.folder)
+        );
+    }
+
     #[test]
     fn a_graphic_is_added_with_its_clip_or_without_a_step() {
         let (_folder, current, told) = start();
         current.create("Film", Shape::Wide).unwrap();
         let open = current.get().unwrap();
         let track = open.document().project.tracks[3].id;
-        let make = |folder: &str, id: &str| {
-            let graphic = open.folder().join("graphics").join(folder);
-            fs::create_dir(&graphic).unwrap();
+        let make = |id: &str| {
+            let graphic = open.new_graphic("Title").unwrap();
             let json = json!({
                 "formatVersion": 1, "id": id, "name": "Title",
                 "engine": { "id": "hyperframes", "version": "0.1.0" },
                 "length": 90, "settings": [], "values": {}, "editedByHand": [],
             });
-            fs::write(graphic.join("graphic.json"), json.to_string()).unwrap();
+            fs::write(graphic.folder().join("graphic.json"), json.to_string()).unwrap();
             graphic
         };
         let title = "00000000-0000-4000-8000-0000000000d1";
-        let folder = make("title", title);
+        let graphic = make(title);
+        let folder = graphic.folder().to_owned();
+        assert_eq!(folder, open.folder().join("graphics").join("Title"));
         let clip = request(json!([{
             "type": "addClip", "trackId": track,
             "clip": {
@@ -835,19 +1066,52 @@ mod tests {
                 "start": 0, "length": 90,
             },
         }]));
-        let state = open.add_graphic("title", Some(&clip)).unwrap();
+        let state = graphic.add(Some(&clip)).unwrap();
         assert_eq!(state.graphics.len(), 1);
         assert_eq!(state.project.tracks[3].clips.len(), 1);
         assert_eq!(state.undo.as_deref(), Some("Test"));
-        assert_eq!(open.graphic_folder(state.graphics[0].id), Some(folder));
+        let title = state.graphics[0].id;
+        assert_eq!(open.graphic_folder(title), Some(folder.clone()));
 
-        make("title-copy", "00000000-0000-4000-8000-0000000000d2");
-        let copied = open.add_graphic("title-copy", None).unwrap();
+        let copy = make("00000000-0000-4000-8000-0000000000d2");
+        assert!(copy.folder().ends_with("Title 2"));
+        let copied = copy.add(None).unwrap();
         assert_eq!(copied.graphics.len(), 2);
         assert_eq!(copied.revision, state.revision + 1);
         assert_eq!(states(&told).last(), Some(&copied));
         let undone = open.undo().unwrap();
+        // The title is no longer listed, though its folder stays, and the copy is.
         assert_eq!((undone.graphics.len(), undone.undo), (1, None));
-        assert!(open.add_graphic("missing", None).is_err());
+        assert_eq!(undone.graphics[0].id, copied.graphics[1].id);
+        assert!(folder.exists());
+        assert_eq!(open.redo().unwrap().graphics.len(), 2);
+
+        // One that comes to nothing takes its folder with it, and no other.
+        let folders = || {
+            fs::read_dir(open.folder().join("graphics"))
+                .unwrap()
+                .count()
+        };
+        let given_up = make("00000000-0000-4000-8000-0000000000d3");
+        assert_eq!(folders(), 3);
+        drop(given_up);
+        assert_eq!(folders(), 2);
+        let twice = make("00000000-0000-4000-8000-0000000000d1").add(None);
+        assert_eq!(
+            twice.unwrap_err(),
+            "This graphic is in the project already."
+        );
+        assert_eq!(folders(), 2);
+        assert!(folder.join("graphic.json").exists());
+        let unwritten = open.new_graphic("..").unwrap();
+        assert!(unwritten.folder().ends_with("Graphic"));
+        unwritten.add(None).unwrap_err();
+        assert_eq!(folders(), 2);
+
+        current.close().unwrap();
+        assert_eq!(
+            open.new_graphic("Late").err().unwrap(),
+            "The project has been closed."
+        );
     }
 }
