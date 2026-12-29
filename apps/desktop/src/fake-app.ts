@@ -38,7 +38,8 @@ export type FakeApp = App & {
   /**
    * Sends an event as Rust would, such as files dropped on the window. After a save that failed,
    * the project cannot be saved, nor closed without `discard`, until one is sent that worked.
-   * After `closing`, the app waits for `readyToClose`, and for as long as that takes.
+   * After `closing`, the app waits for `readyToClose` with the same `attempt`, and for as long as
+   * that takes.
    */
   send<Name extends keyof AppEvents>(event: Name, payload: AppEvents[Name]): void;
 };
@@ -72,8 +73,8 @@ export function createFakeApp({
   const listeners = new Map<string, Set<(payload: never) => void>>();
   /** Why the project cannot be saved, if it cannot. */
   let failure: string | undefined;
-  /** Whether the user closes the app, and the window has not said yet that it is ready. */
-  let closing = false;
+  /** The attempt to close the app for which the window has not said yet that it is ready. */
+  let closing: number | undefined;
   const send: FakeApp["send"] = (event, payload) => {
     for (const listener of [...(listeners.get(event) ?? [])]) listener(payload as never);
   };
@@ -267,7 +268,7 @@ export function createFakeApp({
         const status = payload as AppEvents["saveChanged"];
         failure = status.state === "failed" ? status.reason : undefined;
       }
-      if (event === "closing") closing = true;
+      if (event === "closing") closing = (payload as AppEvents["closing"]).attempt;
       send(event, payload);
     },
     onHelperStatusChanged: on("helperStatusChanged"),
@@ -312,9 +313,9 @@ export function createFakeApp({
       close();
     },
     async quitBlockedShown() {},
-    async readyToClose(problem) {
-      if (!closing) return;
-      closing = false;
+    async readyToClose(attempt, problem) {
+      if (closing !== attempt) return;
+      closing = undefined;
       const reason = problem ?? failure;
       if (reason === undefined) close();
       else send("quitBlocked", { reason });

@@ -99,27 +99,30 @@ test("acts out closing the app: it waits for the window, which may have a proble
   const closing = await heard("onClosing");
   const blocked = await heard("onQuitBlocked");
   // Nobody asked yet.
-  await app.readyToClose("The words are too long.");
-  await app.readyToClose(null);
+  await app.readyToClose(1, "The words are too long.");
+  await app.readyToClose(1, null);
   expect((await app.undo()).folder).toBe(LAUNCH);
 
-  app.send("closing", null);
-  expect(closing()).toEqual([null]);
-  await app.readyToClose("The words are too long.");
+  app.send("closing", { attempt: 1 });
+  expect(closing()).toEqual([{ attempt: 1 }]);
+  await app.readyToClose(1, "The words are too long.");
   // Only the first answer counts.
-  await app.readyToClose(null);
+  await app.readyToClose(1, null);
   expect(blocked()).toEqual([{ reason: "The words are too long." }]);
   expect((await app.undo()).folder).toBe(LAUNCH);
 
   app.send("saveChanged", { state: "failed", reason: "The disk is full." });
-  app.send("closing", null);
-  await app.readyToClose(null);
+  app.send("closing", { attempt: 2 });
+  await app.readyToClose(2, null);
   expect(blocked()).toHaveLength(2);
   expect(blocked()[1]).toEqual({ reason: "The disk is full." });
 
   app.send("saveChanged", { state: "saved" });
-  app.send("closing", null);
-  await app.readyToClose(null);
+  app.send("closing", { attempt: 3 });
+  // This one is late, and nobody waits for it any more.
+  await app.readyToClose(2, null);
+  expect((await app.undo()).folder).toBe(LAUNCH);
+  await app.readyToClose(3, null);
   expect(blocked()).toHaveLength(2);
   await expect(app.undo()).rejects.toThrow("No project is open.");
 });

@@ -36,9 +36,10 @@ export const commands = {
 	/**
 	 * The window has sent every change that it held back, and the app may save and close. With a
 	 * problem, written for the user, nothing is saved or closed, and `QuitBlocked` comes with it.
-	 * This counts once for each `Closing`, and only for 3 seconds: then the app goes on without it.
+	 * `attempt` is the number in the `Closing` that this answers. It counts once for each, and only
+	 * for 3 seconds: then the app goes on without it.
 	 */
-	readyToClose: (problem: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("ready_to_close", { problem }, options),
+	readyToClose: (attempt: number, problem: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("ready_to_close", { attempt, problem }, options),
 	/** Makes all the edits in the request, or none of them. They are one undo step. */
 	applyEdit: (request: EditRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ProjectState_Serialize>("apply_edit", { request }, options),
 	/** Takes back the last step. With nothing to undo, the state stays as it is. */
@@ -206,7 +207,10 @@ export type Clip_Serialize = {
  *  The user closes the app while a project is open, and nothing is saved yet. The window sends the
  *  changes that it still holds back, and then calls `ready_to_close`.
  */
-export type Closing = null;
+export type Closing = {
+	/**  For `ready_to_close`. No other `Closing` has the same number while the app runs. */
+	attempt: number,
+};
 
 export type Edit = Edit_Serialize | Edit_Deserialize;
 

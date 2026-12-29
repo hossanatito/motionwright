@@ -18,10 +18,15 @@ const PATIENCE: Duration = Duration::from_secs(15);
 /// How long the window has to say that it is ready to close.
 const ANSWER_TIME: Duration = Duration::from_secs(3);
 
+const STILL_SAVING: &str = "The project is still being saved.";
+
 /// The user closes the app while a project is open, and nothing is saved yet. The window sends the
 /// changes that it still holds back, and then calls `ready_to_close`.
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
-pub struct Closing;
+pub struct Closing {
+    /// For `ready_to_close`. No other `Closing` has the same number while the app runs.
+    pub attempt: u32,
+}
 
 /// The user wants to close the app, but the project cannot be saved. The window stays. It calls
 /// `quit_blocked_shown` at once, and asks the user what to do.
@@ -35,7 +40,7 @@ pub struct QuitBlocked {
 trait Ending: Clone + Send + 'static {
     fn is_open(&self) -> bool;
     /// Tells the window that the app is about to save and close.
-    fn ask_window(&self);
+    fn ask_window(&self, attempt: u32);
     /// Saves and closes the project. This can take long.
     fn close(&self) -> Result<(), String>;
     fn blocked(&self, reason: String);
@@ -48,9 +53,9 @@ impl Ending for AppHandle {
         self.state::<Arc<CurrentProject>>().get().is_ok()
     }
 
-    fn ask_window(&self) {
+    fn ask_window(&self, attempt: u32) {
         // This fails only when the window is gone. Then the app goes on without its answer.
-        let _ = Closing.emit(self);
+        let _ = Closing { attempt }.emit(self);
     }
 
     fn close(&self) -> Result<(), String> {
@@ -72,6 +77,9 @@ pub struct Quit {
     patience: Duration,
     answer_time: Duration,
     progress: Mutex<Progress>,
+    /// Held while the window is told why it may not close, so that the real reason comes last.
+    /// The thread that draws the window never takes it.
+    telling: Mutex<()>,
 }
 
 /// What the window says when it was asked: nothing, or why it is not ready to close.
@@ -81,7 +89,9 @@ type Answer = Option<String>;
 struct Progress {
     /// The window is asked, or the project is being saved and closed, at this moment.
     is_closing: bool,
-    /// Takes the window's answer while the app waits for it.
+    /// How often the window has been asked. This is also the number of the last time.
+    asked: u32,
+    /// Takes the window's answer to the last time it was asked, while the app waits for it.
     waiting: Option<mpsc::Sender<Answer>>,
     /// The app is about to end, whatever is not saved.
     is_ending: bool,
@@ -97,11 +107,16 @@ impl Quit {
             patience,
             answer_time,
             progress: Mutex::default(),
+            telling: Mutex::default(),
         })
     }
 
     fn progress(&self) -> MutexGuard<'_, Progress> {
         self.progress.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn telling(&self) -> MutexGuard<'_, ()> {
+        self.telling.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The user closes the window. The answer says whether it may close now. If not, the app
@@ -129,7 +144,11 @@ impl Quit {
         let (quit, app) = (self.clone(), app.clone());
         thread::spawn(move || {
             if was_closing {
-                app.blocked("The project is still being saved.".into());
+                let _telling = quit.telling();
+                // If the first attempt has failed meanwhile, the window hears why, and not this.
+                if quit.progress().is_closing {
+                    app.blocked(STILL_SAVING.into());
+                }
                 return;
             }
             let problem = quit.ask_window(&app);
@@ -137,6 +156,7 @@ impl Quit {
                 return;
             }
             let closed = problem.map_or_else(|| app.close(), Err);
+            let _telling = quit.telling();
             quit.progress().is_closing = false;
             match closed {
                 Ok(()) => quit.end(&app),
@@ -151,17 +171,26 @@ impl Quit {
     /// what keeps it from closing, if anything does.
     fn ask_window(&self, app: &impl Ending) -> Answer {
         let (tell, told) = mpsc::channel();
-        self.progress().waiting = Some(tell);
-        app.ask_window();
+        let attempt = {
+            let mut progress = self.progress();
+            progress.asked += 1;
+            progress.waiting = Some(tell);
+            progress.asked
+        };
+        app.ask_window(attempt);
         let answer = told.recv_timeout(self.answer_time);
         self.progress().waiting = None;
         // One that came between these two lines counts too.
         answer.or_else(|_| told.try_recv()).unwrap_or_default()
     }
 
-    /// The window has answered. Nobody may be waiting for it, and only its first answer counts.
-    fn ready(&self, problem: Answer) {
-        if let Some(waiting) = self.progress().waiting.take() {
+    /// The window has answered. Nobody may be waiting for it any more, or only for the answer to
+    /// a later attempt. The first answer to each counts.
+    fn ready(&self, attempt: u32, problem: Answer) {
+        let mut progress = self.progress();
+        if progress.asked == attempt
+            && let Some(waiting) = progress.waiting.take()
+        {
             let _ = waiting.send(problem);
         }
     }
@@ -238,13 +267,15 @@ pub async fn quit_blocked_shown(quit: State<'_, Arc<Quit>>) -> Result<(), String
 
 /// The window has sent every change that it held back, and the app may save and close. With a
 /// problem, written for the user, nothing is saved or closed, and `QuitBlocked` comes with it.
-/// This counts once for each `Closing`, and only for 3 seconds: then the app goes on without it.
+/// `attempt` is the number in the `Closing` that this answers. It counts once for each, and only
+/// for 3 seconds: then the app goes on without it.
 #[tauri::command]
 pub async fn ready_to_close(
+    attempt: u32,
     problem: Option<String>,
     quit: State<'_, Arc<Quit>>,
 ) -> Result<(), String> {
-    quit.ready(problem);
+    quit.ready(attempt, problem);
     Ok(())
 }
 
@@ -261,7 +292,7 @@ mod tests {
 
     #[derive(Debug, PartialEq)]
     enum Did {
-        Ask,
+        Ask(u32),
         Close,
         Block(String),
         End,
@@ -273,6 +304,8 @@ mod tests {
         is_open: Arc<AtomicBool>,
         did: Sender<Did>,
         closed: Arc<Mutex<Receiver<Result<(), String>>>>,
+        /// While a test holds it, telling the window that the project is being saved takes long.
+        still_saving: Arc<Mutex<()>>,
     }
 
     impl Ending for TestApp {
@@ -280,8 +313,8 @@ mod tests {
             self.is_open.load(Ordering::SeqCst)
         }
 
-        fn ask_window(&self) {
-            let _ = self.did.send(Did::Ask);
+        fn ask_window(&self, attempt: u32) {
+            let _ = self.did.send(Did::Ask(attempt));
         }
 
         fn close(&self) -> Result<(), String> {
@@ -291,6 +324,7 @@ mod tests {
         }
 
         fn blocked(&self, reason: String) {
+            let _held = (reason == STILL_SAVING).then(|| self.still_saving.lock().unwrap());
             let _ = self.did.send(Did::Block(reason));
         }
 
@@ -317,6 +351,7 @@ mod tests {
             is_open: Arc::new(AtomicBool::new(true)),
             did: tell,
             closed: Arc::new(Mutex::new(closed)),
+            still_saving: Arc::default(),
         };
         let quit = Quit::new(patience, answer_time);
         Test {
@@ -336,11 +371,19 @@ mod tests {
             self.did.recv_timeout(LONG).unwrap()
         }
 
+        /// A try to close the app. The answer is the number that the window gets.
+        fn try_to_close(&self) -> u32 {
+            assert!(!self.ask());
+            match self.next() {
+                Did::Ask(attempt) => attempt,
+                other => panic!("{other:?}"),
+            }
+        }
+
         /// A try to close the app for which the window is ready.
         fn ask_a_ready_window(&self) {
-            assert!(!self.ask());
-            assert_eq!(self.next(), Did::Ask);
-            self.quit.ready(None);
+            let attempt = self.try_to_close();
+            self.quit.ready(attempt, None);
             assert_eq!(self.next(), Did::Close);
         }
 
@@ -415,8 +458,7 @@ mod tests {
         test.ask_a_ready_window();
         // The save is not started twice, but the user hears why nothing happens.
         assert!(!test.ask());
-        let reason = "The project is still being saved.";
-        assert_eq!(test.next(), Did::Block(reason.into()));
+        assert_eq!(test.next(), Did::Block(STILL_SAVING.into()));
         assert_eq!(test.next(), Did::End);
         // Its end changes nothing any more.
         test.close.send(Err(REASON.into())).unwrap();
@@ -426,10 +468,9 @@ mod tests {
     #[test]
     fn nothing_is_saved_before_the_window_is_ready() {
         let test = start(LONG);
-        assert!(!test.ask());
-        assert_eq!(test.next(), Did::Ask);
+        let attempt = test.try_to_close();
         test.does_nothing_for(Duration::from_millis(200));
-        test.quit.ready(None);
+        test.quit.ready(attempt, None);
         assert_eq!(test.next(), Did::Close);
     }
 
@@ -437,9 +478,9 @@ mod tests {
     fn a_problem_in_the_window_keeps_the_app_open_and_saves_nothing() {
         let test = start(LONG);
         for _ in 0..2 {
-            assert!(!test.ask());
-            assert_eq!(test.next(), Did::Ask);
-            test.quit.ready(Some("The words are too long.".into()));
+            let attempt = test.try_to_close();
+            test.quit
+                .ready(attempt, Some("The words are too long.".into()));
             let reason = "The words are too long.";
             assert_eq!(test.next(), Did::Block(reason.into()));
             test.quit.answered();
@@ -453,12 +494,12 @@ mod tests {
     #[test]
     fn the_app_goes_on_without_a_window_that_says_nothing() {
         let test = start_with(LONG, Duration::from_millis(100));
-        assert!(!test.ask());
-        assert_eq!(test.next(), Did::Ask);
+        let attempt = test.try_to_close();
         assert_eq!(test.next(), Did::Close);
         // Its answer comes too late to change anything.
-        test.quit.ready(Some("The words are too long.".into()));
-        test.quit.ready(None);
+        test.quit
+            .ready(attempt, Some("The words are too long.".into()));
+        test.quit.ready(attempt, None);
         test.does_nothing_for(Duration::from_millis(200));
         test.close.send(Ok(())).unwrap();
         assert_eq!(test.next(), Did::End);
@@ -467,10 +508,10 @@ mod tests {
     #[test]
     fn only_the_first_answer_counts() {
         let test = start(LONG);
-        assert!(!test.ask());
-        assert_eq!(test.next(), Did::Ask);
-        test.quit.ready(None);
-        test.quit.ready(Some("The words are too long.".into()));
+        let attempt = test.try_to_close();
+        test.quit.ready(attempt, None);
+        test.quit
+            .ready(attempt, Some("The words are too long.".into()));
         assert_eq!(test.next(), Did::Close);
         test.does_nothing_for(Duration::from_millis(100));
         test.close.send(Err(REASON.into())).unwrap();
@@ -480,28 +521,25 @@ mod tests {
     #[test]
     fn an_answer_that_nobody_asked_for_is_not_kept() {
         let test = start(LONG);
-        test.quit.ready(None);
-        test.quit.ready(Some("The words are too long.".into()));
+        test.quit.ready(0, None);
+        test.quit.ready(1, Some("The words are too long.".into()));
         test.does_nothing_for(Duration::from_millis(100));
         // The window is still asked, and waited for.
-        assert!(!test.ask());
-        assert_eq!(test.next(), Did::Ask);
+        let attempt = test.try_to_close();
         test.does_nothing_for(Duration::from_millis(100));
-        test.quit.ready(None);
+        test.quit.ready(attempt, None);
         assert_eq!(test.next(), Did::Close);
     }
 
     #[test]
     fn a_second_try_while_the_window_is_asked_does_not_ask_it_again() {
         let test = start(LONG);
-        assert!(!test.ask());
-        assert_eq!(test.next(), Did::Ask);
+        let attempt = test.try_to_close();
         assert!(!test.ask());
         // As while it is being saved: the window can say that the user will wait.
-        let reason = "The project is still being saved.";
-        assert_eq!(test.next(), Did::Block(reason.into()));
+        assert_eq!(test.next(), Did::Block(STILL_SAVING.into()));
         test.quit.answered();
-        test.quit.ready(None);
+        test.quit.ready(attempt, None);
         assert_eq!(test.next(), Did::Close);
         test.close.send(Ok(())).unwrap();
         assert_eq!(test.next(), Did::End);
@@ -511,25 +549,56 @@ mod tests {
     #[test]
     fn a_stuck_window_and_a_save_that_hangs_keep_nobody_in() {
         let test = start_with(Duration::from_millis(500), Duration::from_millis(100));
-        assert!(!test.ask());
-        assert_eq!(test.next(), Did::Ask);
+        test.try_to_close();
         assert!(!test.ask());
         let mut next = [test.next(), test.next()];
         // The save begins by itself, before or after the user hears of it.
         next.sort_by_key(|did| *did != Did::Close);
-        let reason = "The project is still being saved.";
-        assert_eq!(next, [Did::Close, Did::Block(reason.into())]);
+        assert_eq!(next, [Did::Close, Did::Block(STILL_SAVING.into())]);
         assert_eq!(test.next(), Did::End);
+    }
+
+    #[test]
+    fn a_late_answer_is_not_taken_for_the_next_one() {
+        let test = start_with(LONG, Duration::from_millis(500));
+        let first = test.try_to_close();
+        // No answer, and the save fails. The user tries again.
+        assert_eq!(test.next(), Did::Close);
+        test.close.send(Err(REASON.into())).unwrap();
+        assert_eq!(test.next(), Did::Block(REASON.into()));
+        test.quit.answered();
+        let second = test.try_to_close();
+        assert_ne!(first, second);
+        test.quit.ready(first, None);
+        let reason = "A change was refused.";
+        test.quit.ready(second, Some(reason.into()));
+        assert_eq!(test.next(), Did::Block(reason.into()));
+        test.does_nothing_for(Duration::from_millis(700));
+    }
+
+    #[test]
+    fn the_real_reason_comes_after_that_of_a_second_try() {
+        let test = start(LONG);
+        let attempt = test.try_to_close();
+        let held = test.app.still_saving.lock().unwrap();
+        assert!(!test.ask());
+        // The second try is about to tell the window something when the first one fails.
+        thread::sleep(Duration::from_millis(100));
+        test.quit.ready(attempt, Some(REASON.into()));
+        test.does_nothing_for(Duration::from_millis(200));
+        drop(held);
+        assert_eq!(test.next(), Did::Block(STILL_SAVING.into()));
+        assert_eq!(test.next(), Did::Block(REASON.into()));
+        test.does_nothing_for(Duration::from_millis(100));
     }
 
     #[test]
     fn nothing_is_saved_once_the_user_has_given_up_the_changes() {
         let test = start(LONG);
-        assert!(!test.ask());
-        assert_eq!(test.next(), Did::Ask);
+        let attempt = test.try_to_close();
         test.quit.end(&test.app);
         assert_eq!(test.next(), Did::End);
-        test.quit.ready(None);
+        test.quit.ready(attempt, None);
         test.does_nothing_for(Duration::from_millis(200));
     }
 }
