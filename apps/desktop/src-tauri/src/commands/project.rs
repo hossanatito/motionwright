@@ -277,6 +277,21 @@ impl CurrentProject {
         std::thread::spawn(move || drop(open));
     }
 
+    /// A new project below this folder that is open, for the tests of other commands. Its window
+    /// hears nothing.
+    #[cfg(test)]
+    pub(super) fn open_for_tests(folder: &Path) -> (CurrentProject, ProjectHandle) {
+        struct Nobody;
+        impl Window for Nobody {
+            fn project_changed(&self, _: ProjectState) {}
+            fn save_changed(&self, _: SaveStatus) {}
+        }
+        let current = CurrentProject::new(Nobody, folder.to_owned(), folder.join("recent.json"));
+        current.create("Film", Shape::Wide).unwrap();
+        let project = current.get().unwrap();
+        (current, project)
+    }
+
     pub(super) fn close(&self) -> Result<(), String> {
         let _switching = lock(&self.switching);
         self.close_open()
