@@ -200,36 +200,42 @@
 
   /** How long a graphic whose script has failed may still take to get ready, in milliseconds. */
   const AFTER_A_FAULT = 2000;
-  /** How long a frame may take to draw. The plugin waits a little longer, as this says more. */
-  const FRAME_LIMIT = 15_000;
 
   const isReady = () => window.__renderReady && window.__player;
   const wait = (milliseconds) => new Promise((done) => setTimeout(done, milliseconds));
 
-  /** Waits for something until `deadline`, then rejects with the problem that `message` tells. */
-  const inTime = (step, deadline, message) => {
-    let timer;
-    const late = new Promise((_, reject) => {
-      timer = setTimeout(reject, deadline - browser.now(), { kind: "graphic", message });
+  // How long to wait is for whoever asked to say, as the page cannot tell a slow computer from a
+  // script that never ends.
+  let givenUp;
+  let stopWaiting;
+  let isFileAwaited = false;
+  /** Waits for something until `giveUp`, then rejects with the problem that `message` tells. */
+  const unlessGivenUp = (step, message, isFile = false) => {
+    const stopped = new Promise((_, reject) => {
+      stopWaiting = () => reject({ kind: "graphic", message: givenUp.message ?? message });
     });
-    return Promise.race([step, late]).finally(() => clearTimeout(timer));
+    isFileAwaited = isFile;
+    if (givenUp) stopWaiting();
+    return Promise.race([step, stopped]).finally(() => {
+      stopWaiting = undefined;
+      isFileAwaited = false;
+    });
   };
 
   /** Draws a frame, all its pictures included. Rejects with what stopped it. */
-  const draw = async (frame, limit) => {
-    const deadline = browser.now() + limit;
+  const draw = async (frame) => {
     setClock((frame / framesPerSecond) * 1000);
     window.__player.renderSeek(frame / framesPerSecond);
     runAnimationFrame();
     const waiting = "It took too long, as the graphic waits for something that never comes.";
-    await inTime(window.__hfWaitForSeekCompletion?.(), deadline, waiting);
+    await unlessGivenUp(window.__hfWaitForSeekCompletion?.(), waiting);
     // A font or a picture is fetched when the first thing that uses it is laid out, which may be
     // only now.
     document.body.getBoundingClientRect();
     if (document.fonts.status === "loading") {
-      await inTime(document.fonts.ready, deadline, "A font took too long to load.");
+      await unlessGivenUp(document.fonts.ready, "A font took too long to load.", true);
     }
-    await loadPictures(deadline);
+    await loadPictures();
   };
 
   /** The addresses of the pictures in the frame drawn last, by what shows them. */
@@ -239,7 +245,7 @@
    * Waits for every picture now on show to be loaded and decoded, as Chrome would draw the frame
    * without it. One that cannot be loaded leaves a gap, which is reported where it fails.
    */
-  const loadPictures = async (deadline) => {
+  const loadPictures = async () => {
     for (;;) {
       const found = findPictures();
       const fresh = [...found].filter(([key, url]) => shown.get(key) !== url);
@@ -247,7 +253,7 @@
       for (const [key, url] of fresh) {
         const image = typeof key === "string" ? Object.assign(new Image(), { src: url }) : key;
         const decoded = image.decode().catch(() => {});
-        await inTime(decoded, deadline, `The picture ${nameOf(url)} took too long to load.`);
+        await unlessGivenUp(decoded, `The picture ${nameOf(url)} took too long to load.`, true);
       }
       // Showing them may have led to more.
       shown = found;
@@ -339,18 +345,20 @@
 
     /**
      * Waits until any frame can be drawn. Answers with what stopped that, or nothing. A script may
-     * have failed all the same.
+     * have failed all the same. This and `show` wait until `giveUp` is called.
      */
-    async ready(limit) {
-      const began = browser.now();
-      const spent = () => browser.now() - began;
+    async ready() {
+      givenUp = undefined;
+      let began = browser.now();
       for (;;) {
         const problem = obstacle();
         if (problem) return problem;
         if (document.readyState === "complete" && isReady()) break;
+        // Files may still be on their way, which is nothing that a script does.
+        if (document.readyState !== "complete") began = browser.now();
         const cause = [...faults, ...rejected.values()].find(isOpen)?.problem;
-        if (spent() > (cause ? AFTER_A_FAULT : limit)) {
-          const message = "The graphic did not get ready to be drawn in time.";
+        if (givenUp || (cause && browser.now() - began > AFTER_A_FAULT)) {
+          const message = givenUp?.message ?? "The graphic did not get ready to be drawn in time.";
           return cause ?? { kind: "graphic", message };
         }
         // Some pages wait for one or more of these before they start.
@@ -359,12 +367,21 @@
         await wait(20);
       }
       try {
-        await draw(0, limit - spent());
+        await draw(0);
       } catch (error) {
         return asProblem(error);
       }
       return undefined;
     },
+
+    /** Ends a `ready` or a `show`, which then says what it was waiting for, or `message`. */
+    giveUp(message) {
+      givenUp = { message };
+      stopWaiting?.();
+    },
+
+    /** Whether files are being waited for, rather than the graphic's own scripts. */
+    waitsForFiles: () => document.readyState !== "complete" || isFileAwaited,
 
     /** In frames. HyperFrames gives seconds, and 0 if it cannot tell. */
     length: () => Math.round(window.__player.getDuration() * framesPerSecond),
@@ -372,8 +389,9 @@
     /** Draws a frame. Answers with what stopped that, or nothing. */
     async show(frame) {
       during = `Frame ${frame} could not be drawn.`;
+      givenUp = undefined;
       try {
-        await draw(frame, FRAME_LIMIT);
+        await draw(frame);
         return undefined;
       } catch (error) {
         const problem = asProblem(error);

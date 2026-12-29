@@ -15,6 +15,7 @@ interface Asked {
   url: string;
   /** What Chrome takes it for, as `Script` or `Image`. */
   type: string;
+  heardAt: number;
   /** Not there if Chrome held it for an answer without having said that the page asked. */
   askedAt?: number;
   times: Record<Step | "answered", number>;
@@ -24,6 +25,8 @@ const MARKS = ["Page.frameNavigated", "Page.domContentEventFired", "Page.loadEve
 
 /** How long each question to a Chrome that is stuck may take, in milliseconds. */
 const ANSWER_LIMIT = 1500;
+/** How long a file may take and still count as nothing to wait for, in milliseconds. */
+const AT_ONCE = 250;
 /** Enough files to see what is wrong. */
 const MOST_FILES = 8;
 
@@ -41,6 +44,7 @@ export class Loading {
   #complaints = 0;
   readonly #began = performance.now();
   #lastAt = this.#began;
+  #openedAt = this.#began;
 
   /** `complain` gets what goes wrong inside Puppeteer meanwhile. */
   constructor(complain: (text: string) => void) {
@@ -65,6 +69,38 @@ export class Loading {
     this.#isOver = true;
   }
 
+  /** The page is about to be opened. What Chrome said of the empty page before it is no news. */
+  start(): void {
+    this.#marks.clear();
+    this.#openedAt = performance.now();
+  }
+
+  /** Whether Chrome has come to the graphic's page. */
+  get isOpen(): boolean {
+    return this.#marks.has("Page.frameNavigated");
+  }
+
+  /**
+   * Whether a file that the page asked for has not come. One that comes at once does not count, or a
+   * script that asks for one after another would never be waited for itself.
+   */
+  get isWaiting(): boolean {
+    const now = performance.now();
+    return this.#unfinished.some(({ heardAt }) => now - heardAt > AT_ONCE);
+  }
+
+  /** The addresses of the files that have not come, which can hold the user's words. */
+  get waitsFor(): string[] {
+    return this.#unfinished.map(({ url }) => url);
+  }
+
+  get #unfinished(): Asked[] {
+    // Chrome never says that a video has loaded, as it reads only as much as it needs.
+    return [...this.#files.values()].filter(
+      ({ type, times }) => times.loaded === 0 && !(type === "Media" && times.begun > 0),
+    );
+  }
+
   /** The plugin has answered a request. */
   answer(address: string): void {
     const [url] = address.split("#");
@@ -87,7 +123,8 @@ export class Loading {
         // What is inside the page already has an address too, and nobody has to answer it.
         if (!request?.url.startsWith(ADDRESS)) return;
         const times = { held: 0, answered: 0, begun: 0, loaded: 0 };
-        file = { url: request.url, type: type ?? resourceType, times };
+        const heardAt = performance.now();
+        file = { url: request.url, type: type ?? resourceType, heardAt, times };
         this.#files.set(id, file);
       }
       if (step === "asked") file.askedAt ??= performance.now();
@@ -99,8 +136,12 @@ export class Loading {
     }
   }
 
-  /** What the page was waiting for, in the plugin's own words. `failed` scripts are known of. */
-  async report(page: Page, during: string, failed: number): Promise<string> {
+  /**
+   * What the page was waiting for, in the plugin's own words. `story` says what was being done, and
+   * `failed` how many scripts are known to have failed. Before there is a page, there is less to say.
+   */
+  async report(page: Page | undefined, story: string, failed: number): Promise<string> {
+    if (!page) return story;
     const files = [...this.#files.values()];
     const count = (step: keyof Asked["times"], least = 1) =>
       files.filter(({ times }) => times[step] >= least).length;
@@ -117,11 +158,12 @@ export class Loading {
         askedAt === undefined ? "never asked for" : `asked for after ${seconds(askedAt)}`;
       return `${type} (${[start, ...steps].join(", ")})`;
     };
-    const waiting = files.filter(({ times }) => times.loaded === 0);
+    const waiting = this.#unfinished;
     const named = waiting.slice(0, MOST_FILES).map(describe);
     if (waiting.length > MOST_FILES) named.push("and more");
     const said = [
-      `The graphic did not load in time, while ${during}`,
+      story,
+      `The page was asked for after ${seconds(this.#openedAt)}`,
       `Of its files, ${asked} asked for, ${count("held")} held, ${count("answered")} answered, ${count("loaded")} loaded or failed, ${count("held", 2)} held more than once`,
       `${waiting.length} not loaded${named.length > 0 ? `: ${named.join(", ")}` : ""}`,
       `${failed} ${failed === 1 ? "script" : "scripts"} had failed`,
