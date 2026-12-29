@@ -224,3 +224,24 @@
     grid-template-rows: 34px minmax(0, 1fr);
   }
 }
+@media (forced-colors: active) {
+  .top-bar {
+    border-bottom: 1px solid CanvasText;
+  }
+  .timeline-panel {
+    border-top: 1px solid CanvasText;
+  }
+  .stage-panel {
+    border: solid CanvasText;
+    border-width: 0 1px;
+  }
+  .tools hr {
+    background: none;
+    border-left: 1px solid CanvasText;
+  }
+  /* The room around the picture is black in the finished video too. */
+  .stage {
+    forced-color-adjust: none;
+    outline: 1px solid CanvasText;
+  }
+}

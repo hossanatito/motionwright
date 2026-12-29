@@ -170,3 +170,17 @@
     padding-top: 10px;
   }
 }
+@media (forced-colors: active) {
+  .start-panel,
+  .shapes label,
+  .shape-room i {
+    border: 1px solid CanvasText;
+  }
+  .shapes label:has(:checked) {
+    border-color: Highlight;
+    outline: 2px solid Highlight;
+  }
+  .shapes label:has(:focus-visible) {
+    outline: 3px solid CanvasText;
+  }
+}

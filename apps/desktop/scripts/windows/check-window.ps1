@@ -1,6 +1,6 @@
 # Starts MotionWright the way a user does, with nothing attached to it, and checks that its
-# window opens and that no console window does. Then closes the window, and checks that the app
-# and its helper both end.
+# window opens, that it says that the helper runs, and that no console window opens. Then closes the
+# window, and checks that the app and its helper both end.
 #
 #   pwsh check-window.ps1 <program> <picture of the desktop to save>
 param(
@@ -11,6 +11,8 @@ $ErrorActionPreference = 'Stop'
 $limit = 60
 $readLimit = 10
 $closeLimit = 10
+# What the window says of a helper that runs, on the first screen and on the one of the set-up.
+$ready = 'The video engine is running'
 
 Add-Type -TypeDefinition @'
 using System;
@@ -100,7 +102,7 @@ try {
         if ($now -ne $text) { Write-Host ('{0:n1} s: the window says: {1}' -f $clock.Elapsed.TotalSeconds, $now) }
         $text = $now
       }
-      if ($node -and $text -like '*The video engine is running*') { break }
+      if ($node -and $text -like "*$ready*") { break }
       Start-Sleep -Milliseconds 250
     }
   }
@@ -120,6 +122,9 @@ try {
 
   # Without a helper this would say nothing about the helper ending with the app.
   if (-not $node) { throw 'MotionWright did not start its helper.' }
+  if ($text -notlike "*$ready*") {
+    throw "The window did not say `"$ready`" within $limit seconds. It said: $text"
+  }
   $clock.Restart()
   if (-not [Desktop]::Close($window.Handle)) { throw "MotionWright's window could not be asked to close." }
   do {

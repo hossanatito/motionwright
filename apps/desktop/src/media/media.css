@@ -190,3 +190,19 @@ li:hover > .media-actions {
   white-space: nowrap;
   pointer-events: none;
 }
+@media (forced-colors: active) {
+  .import {
+    border: 1px solid ButtonBorder;
+  }
+  .tabs button[aria-selected="true"] {
+    text-decoration: underline 2px Highlight;
+    text-underline-offset: 4px;
+  }
+  .thumbnail,
+  .drag-label {
+    border: 1px solid CanvasText;
+  }
+  .graphic:hover .thumbnail {
+    border-color: Highlight;
+  }
+}

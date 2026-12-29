@@ -3,8 +3,11 @@
 //   node scripts/smoke.mjs <program> [--screenshots <folder>] [--devtools-port <port>]
 //
 // First it hides the helper's script and checks that the app says so. Then it puts the script
-// back, presses "Try again" and checks that the app becomes ready. Last, it starts the app
-// again and checks that it becomes ready by itself.
+// back, presses "Try again" beside that message and checks that the helper runs. Last, it starts
+// the app again and checks that the helper runs by itself.
+//
+// It needs no network. Without one, the first download of the video tools fails as well and has a
+// "Try again" of its own, but the window still says how the helper is doing.
 //
 // On Linux it reads the window through tauri-driver. On Windows, give --devtools-port, and it
 // reads the window through WebView2's debugging port. The app never opens that port itself; it
@@ -222,9 +225,15 @@ async function withApp(check) {
   const text = () => app.run(`return document.body?.innerText ?? ""`);
   try {
     await check({
-      click: (label) =>
-        app.run(`[...document.querySelectorAll("button")]
-          .find((button) => button.innerText === ${JSON.stringify(label)}).click()`),
+      /** Presses a button in the part of the window that `selector` finds. */
+      async click(selector, label) {
+        const isPressed = await app.run(`
+          const button = [...document.querySelectorAll(${JSON.stringify(`${selector} button`)})]
+            .find((button) => button.innerText === ${JSON.stringify(label)});
+          button?.click();
+          return button !== undefined;`);
+        if (!isPressed) throw new Error(`There is no "${label}" in ${selector}`);
+      },
       waitFor(expected) {
         let seen;
         return until(
@@ -260,7 +269,7 @@ try {
     await app.waitFor("A file it needs is missing");
     await app.screenshot("failed");
     await rename(hidden, helper);
-    await app.click("Try again");
+    await app.click(".helper-problem", "Try again");
     await app.waitFor("The video engine is running");
   });
 } finally {

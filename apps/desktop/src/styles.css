@@ -364,3 +364,41 @@ kbd {
   color: var(--quiet);
   font: inherit;
 }
+/* ---- High contrast ----
+   Windows sets its own few colours here, and takes all backgrounds and shadows away. What only they
+   had shown gets a line instead. Each style sheet of the window says the same for its own parts. */
+@media (forced-colors: active) {
+  .button,
+  .input {
+    border: 1px solid ButtonBorder;
+  }
+  .button.is-main {
+    border: 3px double ButtonBorder;
+  }
+  button:disabled,
+  button[aria-disabled="true"] {
+    border-color: GrayText;
+    color: GrayText;
+    opacity: 1;
+  }
+  .icon-button[aria-disabled="true"] {
+    opacity: 1;
+  }
+  select.input {
+    appearance: auto;
+    background-image: none;
+  }
+  progress {
+    height: 9px;
+    border: 1px solid CanvasText;
+  }
+  progress::-webkit-progress-value {
+    forced-color-adjust: none;
+    border-radius: 0;
+    background: Highlight;
+  }
+  progress:indeterminate {
+    forced-color-adjust: none;
+    background: linear-gradient(90deg, Canvas 30%, Highlight 50%, Canvas 70%) 0 0 / 200% 100%;
+  }
+}

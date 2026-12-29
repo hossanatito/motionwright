@@ -368,3 +368,55 @@
   width: 1px;
   background: var(--accent);
 }
+
+/* High contrast: the system has a few colours of its own, and no backgrounds or shadows. */
+@media (forced-colors: active) {
+  .tl {
+    --graphic: Canvas;
+    --video: Canvas;
+    --missing: Canvas;
+    --sound: Canvas;
+    --on-clip: CanvasText;
+    --accent: Highlight;
+    --problem: CanvasText;
+    --clip-edge: CanvasText;
+  }
+  .tl-clip {
+    border: 1px solid CanvasText;
+  }
+  .tl-clip[aria-selected="true"] {
+    border: 3px solid Highlight;
+  }
+  .tl-clip:focus-visible {
+    outline: 2px dashed CanvasText;
+    outline-offset: -8px;
+  }
+  .tl-edge:hover {
+    border-inline: 2px solid Highlight;
+  }
+  .tl-gap button {
+    border: 1px solid ButtonBorder;
+  }
+  .tl-waiting.is-ghost {
+    border: 2px dashed Highlight;
+  }
+  [data-tone="problem"]::after {
+    height: 0;
+    border-top: 3px double CanvasText;
+  }
+  .tl-playhead,
+  .tl-playhead i {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+  /* Its edge keeps it apart from pictures that are as light or as dark as it is. */
+  .tl-playhead {
+    width: 3px;
+    outline: 1px solid Canvas;
+  }
+  .tl-guide {
+    width: 0;
+    background: none;
+    border-left: 2px dashed CanvasText;
+  }
+}
