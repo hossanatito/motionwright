@@ -7,6 +7,7 @@ import { launchChrome, openPreview } from "@motionwright/engine-api/conformance"
 import type { Browser } from "puppeteer-core";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { hyperframes } from "../src/index.ts";
+import { Loading } from "../src/loading.ts";
 import { LIMITS, Patience, type Waiting } from "../src/patience.ts";
 import { neverCancelled, newProject, readPixels, run } from "./tools.ts";
 
@@ -488,6 +489,43 @@ test("the log says how far a graphic got when one of its files never comes", asy
   expect(project.graphicLogged.join("\n")).toContain("slow.png");
 });
 
+describe("the log says how far Chrome got when it does not start", () => {
+  const started = async (context = ctx) => {
+    LIMITS.computer = 3000;
+    const { folder, frameRate } = request;
+    await expect(hyperframes.describe(context, { folder, frameRate })).rejects.toThrow(TOO_BUSY);
+    const log = project.logged.join("\n");
+    expect(log).toContain("while starting Chrome");
+    return log;
+  };
+
+  test("its program was not even started", async () => {
+    chrome.ignores = "start";
+    expect(await started()).toContain("Chrome's program had not been started");
+  });
+
+  // Windows cannot start a script as if it were a program.
+  test.skipIf(process.platform === "win32")("it started and said nothing", async () => {
+    const chromePath = join(project.root, "silent chrome");
+    await writeFile(chromePath, "#!/bin/sh\nexec sleep 600\n", { mode: 0o755 });
+    expect(await started({ ...ctx, chromePath })).toMatch(
+      /Chrome's program was started after \d+\.\d s and is still there\. It never said where it can be reached/,
+    );
+  });
+
+  test("it could be reached and did not answer", async () => {
+    const loading = new Loading(() => {});
+    const says = (channel: string, text: string) => loading.logger(channel)?.(text);
+    says("puppeteer:browsers:launcher", `Launched ${process.pid}`);
+    says("puppeteer:protocol:SEND ►", '{"method":"Browser.getVersion","id":1}');
+    const silent = await loading.report(undefined, "The story", 0);
+    expect(silent).toMatch(/It could be reached after 0\.\d s and has not answered/);
+    says("puppeteer:protocol:RECV ◀", '{"id":1,"result":{}}');
+    const answered = await loading.report(undefined, "The story", 0);
+    expect(answered).toMatch(/It could be reached after 0\.\d s and last answered after 0\.\d s/);
+  });
+});
+
 test("a page that gives odd answers does not change what the user is told", async () => {
   disk.silent = "slow.png";
   const odd = `Object.defineProperty(document, "readyState", { get() { const a = {}; a.a = a; return a } })`;
@@ -884,6 +922,22 @@ describe("when the program that draws for Chrome ends", () => {
     await writeFile(join(folder, "src", "more.js"), 'throw new Error("nothing to draw on");');
     Object.assign(disk, { silent: "more.js", late: 1500, given: () => {}, held: endPainter });
     await stops("while it loaded");
+  });
+
+  test("a picture that Chrome refuses while it runs is no reason to say so", async () => {
+    let pictures = 0;
+    chrome.beforePicture = async () => {
+      // The first one is of the empty page.
+      if (++pictures === 6) throw new Error("Unable to capture screenshot");
+    };
+    const output = join(project.root, "refused.mov");
+    const render = hyperframes.render(ctx, { ...request, output }, neverCancelled());
+    await expect(render).rejects.toThrow("The graphic could not be drawn. The log says more.");
+    expect(existsSync(output)).toBe(false);
+    expect(project.logged.join("\n")).toMatch(
+      /Chrome failed at frame 4, after \d+\.\d s\. Its drawing part is not known to have ended/,
+    );
+    expect(project.graphicLogged.join("\n")).toContain("Unable to capture screenshot");
   });
 
   test("an ordinary render with a canvas is not stopped", async () => {

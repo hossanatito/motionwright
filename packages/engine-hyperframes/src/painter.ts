@@ -85,11 +85,14 @@ export class Painter {
     }
   }
 
+  /** What was being done, for the log. */
+  get when(): string {
+    return this.frame === undefined ? "while it loaded" : `at frame ${this.frame}`;
+  }
+
   /** What to stop with then. */
   get stopped(): PainterStopped {
-    return new PainterStopped(
-      this.frame === undefined ? "while it loaded" : `at frame ${this.frame}`,
-    );
+    return new PainterStopped(this.when);
   }
 
   async #look(): Promise<Map<number, number>> {

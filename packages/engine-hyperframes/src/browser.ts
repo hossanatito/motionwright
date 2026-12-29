@@ -162,6 +162,7 @@ export async function withGraphic<T>(
     return { page, faults };
   };
   let painter: Painter | undefined;
+  const began = performance.now();
   const work = async () => {
     const opened = patience.wait(openEmptyPage(), { during: "opening an empty page" });
     const { page, faults } = await opened;
@@ -187,11 +188,18 @@ export async function withGraphic<T>(
     return use({ page, root, faults, patience, painter });
   };
   const log = async (error: unknown) => {
+    const failedAt = performance.now();
     // Whatever else went wrong, the end of what draws may be why.
     const isKnown = error instanceof PainterStopped || job.signal.aborted;
     const why = !isKnown && (await painter?.mayHaveStopped()) ? painter?.stopped : error;
-    if (why instanceof PainterStopped)
+    if (why instanceof PainterStopped) {
       ctx.log(`Chrome's drawing part had ended, noticed ${why.noticed}`);
+    } else if (isDrawn && painter && !(error instanceof PlainError || job.signal.aborted)) {
+      const after = ((failedAt - began) / 1000).toFixed(1);
+      ctx.log(
+        `Chrome failed ${painter.when}, after ${after} s. Its drawing part is not known to have ended`,
+      );
+    }
     // The user is not told what the page or its scripts said.
     if (error instanceof GraphicFault) ctx.logGraphic(inFull(error.problem));
     throw why;

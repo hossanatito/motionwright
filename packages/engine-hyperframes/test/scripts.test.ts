@@ -139,7 +139,7 @@ describe("a graphic that draws well is not refused", () => {
     ]);
     const { rendered, drawn, described } = await useAll(target);
     expect(rendered).toEqual({ status: "fulfilled", value: { frames: 3 } });
-    expect(drawn.status).toBe("fulfilled");
+    expect(drawn).toEqual({ status: "fulfilled", value: undefined });
     expect(described).toEqual({ length: 30, settings: [], problems: [] });
     expect(await previewOf(target)).toEqual(FINE);
   });
@@ -171,7 +171,7 @@ describe("a graphic that draws well is not refused", () => {
     );
     const { rendered, drawn, described } = await useAll(target);
     expect(rendered).toEqual({ status: "fulfilled", value: { frames: 3 } });
-    expect(drawn.status).toBe("fulfilled");
+    expect(drawn).toEqual({ status: "fulfilled", value: undefined });
     expect(described.length).toBe(30);
     expect(errorsIn(described)).toEqual([]);
     expect(await previewOf(target)).toEqual(FINE);
@@ -307,7 +307,8 @@ test("a style sheet that cannot be loaded is reported, and the graphic is descri
   const head = sheets.map((sheet) => `<link rel="stylesheet" href="${sheet}">`).join("");
   const target = await newGraphic("style sheets", { head });
   const { rendered, described } = await useAll(target);
-  expect(rendered.status).toBe("fulfilled");
+  // Not only the status, so that a failure says why.
+  expect(rendered).toEqual({ status: "fulfilled", value: { frames: 3 } });
   const message = "This file could not be loaded.";
   expect(described.length).toBe(30);
   expect(described.problems).toEqual(
