@@ -1,9 +1,23 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { GraphicProblem } from "@motionwright/engine-api";
+import type { EngineContext, GraphicProblem } from "@motionwright/engine-api";
 
 /** Where pages seem to come from. Nothing listens there: browser.ts gives Chrome the files. */
 export const ADDRESS = "http://graphic.localhost/";
+
+/** The path in the page's folder that an address stands for. */
+export function pathOf(url: string): string {
+  const { pathname } = new URL(url);
+  // Chrome leaves a bare % as it is, as in `50% off.png`, which `decodeURIComponent` refuses.
+  const path = pathname.replace(/(%[0-9a-f]{2})+/gi, (run) => {
+    try {
+      return decodeURIComponent(run);
+    } catch {
+      return run;
+    }
+  });
+  return path.slice(1);
+}
 
 /** What page/start.js reports. */
 export interface PageProblem {
@@ -13,13 +27,28 @@ export interface PageProblem {
   line?: number;
 }
 
+/** A failure whose message is a sentence for the user. Its details are already in the log. */
+export class PlainError extends Error {}
+
+/** Any other failure is what a tool or the disk said, which is for the log and not for the user. */
+export function inPlainWords(ctx: EngineContext, error: unknown): Error {
+  if (error instanceof PlainError) return error;
+  const { code, stack } = Object(error) as NodeJS.ErrnoException;
+  // Not even the error's name, as one that comes from a page has the name the page gave it.
+  const isPlainCode = typeof code === "string" && /^[A-Z][A-Z0-9_]*$/.test(code);
+  ctx.log(`The work failed: ${isPlainCode ? code : "an error without a code"}`);
+  ctx.logGraphic(stack ?? String(error));
+  return new PlainError("The graphic could not be drawn. The log says more.");
+}
+
 /** The graphic itself is what stopped the work, rather than Chrome or the machine. */
-export class GraphicFault extends Error {
+export class GraphicFault extends PlainError {
   readonly problem: GraphicProblem;
 
-  constructor(problem: PageProblem) {
+  /** `file` is where in the graphic's folder it is, if the page did not say. */
+  constructor(problem: PageProblem, file?: string) {
     super(problem.message);
-    this.problem = toGraphicProblem(problem);
+    this.problem = { ...toGraphicProblem(problem), ...(file ? { file } : {}) };
   }
 }
 
@@ -30,7 +59,7 @@ export function toGraphicProblem({ kind, message, url, line }: PageProblem): Gra
   if (!url?.startsWith(ADDRESS)) {
     return { severity, message: url ? `${message} (${url})` : message };
   }
-  const file = `src${decodeURI(new URL(url).pathname)}`;
+  const file = `src/${pathOf(url)}`;
   return { severity, message, file, ...(line ? { line } : {}) };
 }
 

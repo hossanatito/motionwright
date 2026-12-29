@@ -8,5 +8,11 @@ const problem = await ready(READY_LIMIT);
 if (problem) {
   reportProblem(problem.message);
 } else {
-  followHost({ length: Math.max(1, length()), showFrame: show });
+  followHost({
+    length: Math.max(1, length()),
+    async showFrame(frame) {
+      const problem = await show(frame);
+      if (problem) throw new Error(problem.message);
+    },
+  });
 }

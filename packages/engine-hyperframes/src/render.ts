@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { mkdir, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type {
   EngineContext,
   GraphicTarget,
@@ -9,9 +10,10 @@ import type {
   StillJob,
   StillRequest,
 } from "@motionwright/engine-api";
-import { type GraphicPage, withGraphic } from "./browser.ts";
+import { checkLastFrame, drawFrame, withGraphic } from "./browser.ts";
 import { type Job, runJob, throwIfCancelled } from "./job.ts";
 import { buildPage } from "./page.ts";
+import { PlainError } from "./problems.ts";
 
 export async function render(
   ctx: EngineContext,
@@ -70,16 +72,15 @@ async function drawFrames(
   { from, to, fast = false }: { from: number; to: number; fast?: boolean },
   take: (picture: Uint8Array) => Promise<void>,
 ): Promise<void> {
-  const root = await buildPage(ctx, job.folder, target);
+  const root = join(job.folder, "page");
+  await buildPage(ctx, root, target);
   await withGraphic(ctx, job, root, target, async (page) => {
     for (let frame = from; frame < to; frame++) {
       throwIfCancelled(job.signal);
-      await page.evaluate(
-        (n) => (globalThis as unknown as GraphicPage).motionwright.show(n),
-        frame,
-      );
-      await take(await page.screenshot({ omitBackground: true, optimizeForSpeed: fast }));
+      await take(await drawFrame(ctx, page, frame, { fast }));
     }
+    // One that failed on the last frame may be known only now.
+    await checkLastFrame(page, to - 1);
   });
 }
 
@@ -128,11 +129,21 @@ function startFfmpeg(
 
   /** Why FFmpeg failed, or nothing if it did not. Never rejects, so it can be left for later. */
   const ended = new Promise<Error | undefined>((done) => {
-    const failed = (why: string) => new Error(`FFmpeg failed (${ctx.ffmpegPath}): ${why}`);
-    ffmpeg.on("error", (error) => done(failed(error.message)));
-    ffmpeg.on("close", (code) =>
-      done(code === 0 ? undefined : failed(complaint.trim() || `it ended with ${code}`)),
-    );
+    ffmpeg.on("error", (error: NodeJS.ErrnoException) => {
+      ctx.log(`FFmpeg did not start (${error.code}): ${ctx.ffmpegPath}`);
+      done(new PlainError("The program that writes the video did not start."));
+    });
+    ffmpeg.on("close", (code, signal) => {
+      if (code === 0) return done(undefined);
+      if (!job.signal.aborted) {
+        ctx.log(
+          `FFmpeg failed: ${code === null ? `it was ended by ${signal}` : `exit code ${code}`}`,
+        );
+        ctx.logGraphic(complaint.trim());
+      }
+      const message = "The video could not be written. Is the disk full, or its folder gone?";
+      done(new PlainError(message));
+    });
   });
 
   job.programs.push(ended);

@@ -7,8 +7,10 @@ export const ASSETS = {
   "hyperframes.js": () => fromPackage("@hyperframes/core/runtime"),
   "start.js": () => readFile(new URL("../page/start.js", import.meta.url), "utf8"),
   "preview.js": () => readFile(new URL("../page/preview.js", import.meta.url), "utf8"),
-  // Written so that dropping its types leaves plain browser JavaScript.
+  // Written so that dropping its types leaves plain browser JavaScript. It waits for the browser to
+  // paint, while the page's own animation frames come only when a frame is drawn: see start.js.
   "follow-page.js": async () =>
+    "const { requestAnimationFrame } = window.motionwright.browser;\n" +
     stripTypeScriptTypes(await fromPackage("@motionwright/engine-api/follow-page")),
 };
 

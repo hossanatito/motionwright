@@ -16,7 +16,13 @@ export async function newProject() {
   const workDir = join(root, "work");
   await mkdir(workDir);
   const logged: string[] = [];
-  const ctx: EngineContext = { ...testContext(), workDir, log: (line) => void logged.push(line) };
+  const graphicLogged: string[] = [];
+  const ctx: EngineContext = {
+    ...testContext(),
+    workDir,
+    log: (text) => void logged.push(text),
+    logGraphic: (text) => void graphicLogged.push(text),
+  };
   const folder = join(root, "graphics", "title");
   await hyperframes.create(ctx, { folder, length: 90, frameRate: FRAME_RATE });
   const target: GraphicTarget = {
@@ -29,7 +35,9 @@ export async function newProject() {
   return {
     root,
     ctx,
+    /** What the plugin said in its own words, and what it passed on from pages and tools. */
     logged,
+    graphicLogged,
     target,
     /** Makes a graphic from the test template with some of its source changed. */
     async changedGraphic(name: string, change: (source: string) => string): Promise<string> {

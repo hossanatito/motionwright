@@ -1,10 +1,11 @@
+import { join } from "node:path";
 import type {
   DescribeRequest,
   EngineContext,
   GraphicDescription,
   GraphicProblem,
 } from "@motionwright/engine-api";
-import { type GraphicPage, withGraphic } from "./browser.ts";
+import { type GraphicPage, inTime, withGraphic } from "./browser.ts";
 import { runJob } from "./job.ts";
 import { buildPage } from "./page.ts";
 import { GraphicFault, toGraphicProblems } from "./problems.ts";
@@ -18,16 +19,25 @@ export async function describe(
   const target = { folder, frameRate, values: {}, size: { width: 1920, height: 1080 } };
   return runJob(ctx, {}, async (job) => {
     try {
-      const root = await buildPage(ctx, job.folder, target);
-      const found = await withGraphic(ctx, job, root, target, (page) =>
-        page.evaluate(() => {
+      const root = join(job.folder, "page");
+      await buildPage(ctx, root, target);
+      const found = await withGraphic(ctx, job, root, target, (page) => {
+        const answers = page.evaluate(async () => {
           const { motionwright } = globalThis as unknown as GraphicPage;
-          const { problems, length, variables } = motionwright;
-          return { problems, length: length(), variables: variables() };
-        }),
-      );
+          const { problems, length, variables, transition } = motionwright;
+          return {
+            problems,
+            length: length(),
+            variables: variables(),
+            transition: await transition(),
+          };
+        });
+        const late = "The graphic stopped answering. One of its scripts may never end.";
+        return inTime(answers, 15_000, () => late);
+      });
       const { settings, problems } = readSettings(found.variables);
       problems.push(...(await toGraphicProblems(found.problems, folder)));
+      if (found.transition) problems.push(noTransitions(found.transition));
       if (found.length >= 1) return { length: found.length, settings, problems };
       const message =
         "The graphic does not say how long it is. Give the element with data-composition-id a data-duration, in seconds.";
@@ -37,6 +47,13 @@ export async function describe(
       throw failure;
     }
   });
+}
+
+function noTransitions(what: string): GraphicProblem {
+  const message =
+    `${what} has a CSS transition. Frames are drawn one by one and in any order, so a transition ` +
+    "does not look the same each time. Use a CSS animation with @keyframes, or element.animate().";
+  return { ...inPage(message), severity: "warning" };
 }
 
 function inPage(message: string): GraphicProblem {

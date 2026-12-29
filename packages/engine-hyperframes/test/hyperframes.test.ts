@@ -1,5 +1,16 @@
-import { copyFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { createServer } from "node:net";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Engine, RenderFormat, Size } from "@motionwright/engine-api";
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
@@ -130,7 +141,8 @@ test("renders that overlap keep to their own settings, sizes and tools", async (
       render(join(root, `overlap-${at}.mov`), { size, values: { "panel-colour": colour } }),
     ),
   ]);
-  expect(failure).toMatchObject({ status: "rejected", reason: { message: /no-ffmpeg/ } });
+  expect(failure).toMatchObject({ status: "rejected" });
+  expect(project.logged.join("\n")).toContain("no-ffmpeg");
   expect(finished.map(({ status }) => status)).toEqual(["fulfilled", "fulfilled", "fulfilled"]);
   for (const [at, { colour, width, height }] of wanted.entries()) {
     const pixels = await readPixels(ctx, join(root, `overlap-${at}.mov`), width);
@@ -237,6 +249,106 @@ test("a picture that is missing stops the work and is named", async () => {
     const drawing = still("gone", { ...target, values: { logo } });
     await expect(drawing).rejects.toThrow(`The picture "${logo}" is missing`);
   }
+});
+
+// A graphic can come from someone else, and a link in it could show any file on this computer.
+describe("links to other places on the disk", () => {
+  const linked = async (name: string, link: (src: string) => Promise<unknown>) => {
+    const folder = await project.changedGraphic(name, (source) =>
+      source.replace("<style>", "<style>#card { background: url(other/secret.png) }"),
+    );
+    await link(join(folder, "src"));
+    return folder;
+  };
+  let outside: string;
+  beforeAll(async () => {
+    outside = await mkdtemp(join(tmpdir(), "mw-outside-"));
+    await writeFile(join(outside, "secret.png"), "secret");
+  });
+  afterAll(() => rm(outside, { recursive: true, force: true }));
+
+  test.each<[string, string, (src: string) => Promise<unknown>]>([
+    [
+      "a file",
+      "src/mark.png",
+      (src) => symlink(join(outside, "secret.png"), join(src, "mark.png")),
+    ],
+    // On Windows a junction, which anyone can make.
+    ["a folder", "src/other", (src) => symlink(outside, join(src, "other"), "junction")],
+    [
+      "a folder further in",
+      "src/deep/er/other",
+      async (src) => {
+        await mkdir(join(src, "deep/er"), { recursive: true });
+        await symlink(outside, join(src, "deep/er/other"), "junction");
+      },
+    ],
+    [
+      "all of its source",
+      "src",
+      async (src) => {
+        await rename(src, `${src} moved`);
+        await symlink(`${src} moved`, src, "junction");
+      },
+    ],
+  ])("are refused: %s", async (what, name, link) => {
+    const folder = await linked(`link to ${what}`, link);
+    const message = `"${name}" is a link to another place on the disk`;
+    const found = await hyperframes.describe(project.ctx, { folder, frameRate: FRAME_RATE });
+    expect(found.problems).toEqual([
+      { severity: "error", message: expect.stringContaining(message), file: name },
+    ]);
+    await expect(still("linked", { folder })).rejects.toThrow(message);
+    const before = await readdir(project.ctx.workDir);
+    const preview = hyperframes.preparePreview(project.ctx, { ...project.target, folder });
+    await expect(preview).rejects.toThrow(message);
+    expect(await readdir(project.ctx.workDir)).toEqual(before);
+  });
+
+  test("a picture setting does not follow them out of its folder", async () => {
+    const media = join(project.root, "media");
+    await mkdir(media, { recursive: true });
+    await symlink(outside, join(media, "link"), "junction");
+    const logo = "media/link/secret.png";
+    await expect(still("link", { values: { logo } })).rejects.toThrow(`"${logo}" is missing`);
+  });
+});
+
+test("a failed preview leaves nothing behind", async () => {
+  const { ctx, target, root } = project;
+  const before = await readdir(ctx.workDir);
+  for (const [tools, request] of [
+    [{ ...ctx, fontsDir: join(root, "no-fonts") }, target],
+    [ctx, { ...target, folder: join(root, "no-graphic") }],
+  ] as const) {
+    await expect(hyperframes.preparePreview(tools, request)).rejects.toThrow();
+    expect(await readdir(ctx.workDir)).toEqual(before);
+  }
+});
+
+test("takes files whose names have a bare %, and pictures that load only when in view", async () => {
+  const mark = join(project.root, "mark.png");
+  const { ffmpegPath } = project.ctx;
+  await run(ffmpegPath, [
+    ...["-v", "error", "-f", "lavfi", "-i", "color=c=magenta:s=64x64", "-frames:v", "1", mark],
+  ]);
+  const folder = await project.changedGraphic("sale", (source) =>
+    source.replace("<style>", "<style>#card { background: url(50%off.png) !important }").replace(
+      '<div id="card">',
+      `<img src="gone%.png" alt="" />
+         <img src="50%off.png" loading="lazy" style="position: absolute; top: 90000px" />
+         <div id="card">`,
+    ),
+  );
+  await copyFile(mark, join(folder, "src", "50%off.png"));
+  const began = performance.now();
+  const { problems } = await hyperframes.describe(project.ctx, { folder, frameRate: FRAME_RATE });
+  expect(problems).toEqual([
+    { severity: "warning", message: expect.stringMatching(/\S/), file: "src/gone%.png" },
+  ]);
+  expect(performance.now() - began).toBeLessThan(12_000);
+  const pixels = await readPixels(project.ctx, await still("sale", { folder }), 640);
+  expectColour(pixels.at(...PANEL), [255, 0, 255, 255], 3);
 });
 
 test("refuses a template it does not have", async () => {

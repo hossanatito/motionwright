@@ -1,10 +1,20 @@
-import { copyFile, cp, mkdir, mkdtemp, readdir, readFile, stat, writeFile } from "node:fs/promises";
-import { extname, join, resolve, sep } from "node:path";
+import {
+  copyFile,
+  cp,
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  stat,
+  writeFile,
+} from "node:fs/promises";
+import { extname, join, relative, resolve, sep } from "node:path";
 import type { EngineContext, GraphicTarget } from "@motionwright/engine-api";
 import { readAsset } from "./assets.ts";
 import { GraphicFault } from "./problems.ts";
 
-/** The page to open in a folder made by `buildPage`. */
+/** The page to open in a folder filled by `buildPage`. */
 export const ENTRY = "index.html";
 
 /** Where a page keeps what the plugin adds to the graphic's own files. */
@@ -16,22 +26,20 @@ export type PageTarget = Pick<GraphicTarget, "folder" | "values" | "size" | "fra
 };
 
 /**
- * Copies a graphic into a new folder in `parent`, with everything its page loads. The same page is
+ * Fills the folder `root` with a copy of a graphic and everything its page loads. The same page is
  * previewed and rendered; `follow` adds what a preview needs to follow the editor.
  */
 export async function buildPage(
   ctx: EngineContext,
-  parent: string,
+  root: string,
   target: PageTarget,
   { follow = false } = {},
-): Promise<string> {
-  const source = join(target.folder, "src");
-  if (!(await fileInside(source, ENTRY))) {
+): Promise<void> {
+  await copySource(target.folder, root);
+  if (!(await fileInside(root, ENTRY))) {
     const message = "The graphic's page, src/index.html, is missing.";
     throw new GraphicFault({ kind: "graphic", message });
   }
-  const root = await mkdtemp(join(parent, "page-"));
-  await cp(source, root, { recursive: true });
   const added = join(root, ADDED);
   await mkdir(added, { recursive: true });
 
@@ -64,7 +72,25 @@ export async function buildPage(
   const start = `<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,">${tags.join("")}`;
   const page = await readFile(join(root, ENTRY), "utf8");
   await writeFile(join(root, ENTRY), start + page.replace(/^\uFEFF/, ""));
-  return root;
+}
+
+/**
+ * Copies a graphic's source, and refuses links in it. A graphic can come from someone else, and
+ * through a link its page could read any file on this computer.
+ */
+async function copySource(folder: string, root: string): Promise<void> {
+  const source = join(folder, "src");
+  if (!(await lstat(source).catch(() => undefined))) return;
+  await cp(source, root, {
+    recursive: true,
+    async filter(path) {
+      // On Windows this is also true of a junction.
+      if (!(await lstat(path)).isSymbolicLink()) return true;
+      const name = relative(folder, path).split(sep).join("/");
+      const message = `"${name}" is a link to another place on the disk. Put a copy of it there instead.`;
+      throw new GraphicFault({ kind: "graphic", message }, name);
+    },
+  });
 }
 
 /**
@@ -94,10 +120,15 @@ async function copyPictures(
   return pictures;
 }
 
-/** The full path of an existing file, or nothing if there is none or it is outside `base`. */
-async function fileInside(base: string, path: string): Promise<string | undefined> {
-  const file = resolve(base, path);
-  if (!file.startsWith(resolve(base) + sep)) return undefined;
-  const found = await stat(file).catch(() => undefined);
-  return found?.isFile() ? file : undefined;
+/**
+ * The real path of an existing file, or nothing if there is none or it is outside `base`. Real, so
+ * that no link leads out of it.
+ */
+export async function fileInside(base: string, path: string): Promise<string | undefined> {
+  try {
+    const [folder, file] = [await realpath(base), await realpath(resolve(base, path))];
+    return file.startsWith(folder + sep) && (await stat(file)).isFile() ? file : undefined;
+  } catch {
+    return undefined;
+  }
 }
