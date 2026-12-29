@@ -1,0 +1,305 @@
+<!doctype html>
+<!--
+  Call-out. A note swings down from its upper edge, or up from its lower one. Then the corner that
+  points at the middle of the picture turns over, and stays so.
+-->
+<html
+  lang="en"
+  data-composition-variables='[
+    { "id": "text", "label": "Text", "type": "string", "default": "40 minutes across", "maxLength": 80 },
+    { "id": "font", "label": "Font", "type": "font", "default": "Figtree" },
+    { "id": "text-colour", "label": "Text colour", "type": "color", "default": "#14283A" },
+    { "id": "panel-colour", "label": "Panel colour", "type": "color", "default": "#FFD27D" },
+    {
+      "id": "corner",
+      "label": "Corner",
+      "type": "enum",
+      "default": "top-right",
+      "options": [
+        { "value": "top-left", "label": "Top left" },
+        { "value": "top-right", "label": "Top right" },
+        { "value": "bottom-left", "label": "Bottom left" },
+        { "value": "bottom-right", "label": "Bottom right" }
+      ]
+    }
+  ]'
+>
+  <head>
+    <meta charset="utf-8" />
+    <title>Call-out</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        overflow: hidden;
+      }
+      #stage {
+        /* A turn that starts heavily, goes a little past flat, and comes back to rest. */
+        --swing: linear(
+          0, 0.069, 0.223, 0.406, 0.582, 0.732, 0.848, 0.932, 0.987, 1.019, 1.034, 1.039, 1.036, 1.03,
+          1.023, 1.017, 1.011, 1.006, 1.003, 1.001, 1
+        );
+        position: relative;
+        width: 100vw;
+        height: 100vh;
+        overflow: hidden;
+        color: var(--text-colour);
+        font-family: var(--family), Figtree, "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif;
+        font-synthesis: none;
+      }
+      /* A leaf starts a little past edge-on, where it cannot be seen. */
+      .turns {
+        backface-visibility: hidden;
+      }
+      /* Words: --size is their full size, and the script sets --fit so that they fit into max-width. */
+      .fit {
+        width: max-content;
+        font-size: calc(var(--size) * var(--fit, 1));
+        line-height: 1.12;
+        white-space: nowrap;
+        /* The space around words is the same whichever font they are in. */
+        text-box: trim-both cap alphabetic;
+      }
+      .fit.wraps {
+        white-space: normal;
+        overflow-wrap: anywhere;
+        text-wrap: balance;
+      }
+      /* Emoji, capitals with marks and letters with two marks need more room than others. */
+      .fit.high {
+        line-height: 1.4;
+      }
+      /* Arabic letters reach higher and lower than the others do. */
+      .fit.arabic {
+        padding: 0.08em 0 0.14em;
+        line-height: 1.5;
+      }
+
+      #place {
+        position: absolute;
+        perspective: 150vmin;
+      }
+      #place.top {
+        top: 8vh;
+      }
+      #place.bottom {
+        bottom: 8vh;
+      }
+      #place.left {
+        left: 6vw;
+      }
+      #place.right {
+        right: 6vw;
+      }
+      @media (max-aspect-ratio: 3/4) {
+        /* The ends of a tall picture are where phones put their buttons. */
+        #place.top {
+          top: 14vh;
+        }
+        #place.bottom {
+          bottom: 20vh;
+        }
+      }
+      #note {
+        --corner: 6.8vmin;
+        position: relative;
+        padding: 5.4vmin 5.4vmin 5.4vmin calc(var(--corner) + 1.6vmin);
+        transform-origin: 50% 0;
+        animation: hang 0.66s var(--swing) both;
+      }
+      .bottom #note {
+        transform-origin: 50% 100%;
+        animation-name: stand;
+      }
+      .left #note {
+        padding: 5.4vmin calc(var(--corner) + 1.6vmin) 5.4vmin 5.4vmin;
+      }
+      /* The paper is drawn with its turned corner at the lower right, and mirrored for the others. */
+      #paper {
+        position: absolute;
+        inset: 0;
+      }
+      .right #paper {
+        transform: scaleX(-1);
+      }
+      .bottom #paper {
+        transform: scaleY(-1);
+      }
+      .bottom.right #paper {
+        transform: scale(-1);
+      }
+      #sheet {
+        position: absolute;
+        inset: 0;
+        background: var(--panel-colour);
+        clip-path: polygon(
+          0 0,
+          100% 0,
+          100% calc(100% - var(--corner)),
+          calc(100% - var(--corner)) 100%,
+          0 100%
+        );
+      }
+      #corner {
+        position: absolute;
+        right: 0;
+        bottom: 0;
+        width: var(--corner);
+        height: var(--corner);
+        transform: rotate3d(1, -1, 0, 180deg);
+        transform-style: preserve-3d;
+        animation: turn 0.5s var(--swing) 0.44s both;
+      }
+      #corner div {
+        position: absolute;
+        inset: 0;
+        background: var(--panel-colour);
+        /* A little over the crease, so that no light comes through it. */
+        clip-path: polygon(100% -1px, 100% 100%, -1px 100%);
+        backface-visibility: hidden;
+      }
+      #corner .back {
+        background: var(--second-tone);
+        clip-path: polygon(0 0, 100% 0, 0 100%);
+        transform: rotate3d(1, -1, 0, 180deg);
+      }
+      #words {
+        position: relative;
+      }
+      #words .fit {
+        --size: 11vmin;
+        --most: 0.45;
+        max-width: 40vw;
+        font-weight: 700;
+      }
+      @media (max-aspect-ratio: 5/4) {
+        #words .fit {
+          max-width: calc(88vw - 13.8vmin);
+        }
+      }
+      @keyframes hang {
+        from {
+          transform: rotateX(100deg);
+          filter: brightness(0.45);
+        }
+      }
+      @keyframes stand {
+        from {
+          transform: rotateX(-100deg);
+          filter: brightness(0.45);
+        }
+      }
+      @keyframes turn {
+        from {
+          transform: rotate3d(1, -1, 0, 0deg);
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="stage" data-composition-id="graphic" data-start="0" data-duration="__SECONDS__" data-width="1920" data-height="1080">
+      <div id="place">
+        <div id="note" class="leaf turns">
+          <div id="paper">
+            <div id="sheet"></div>
+            <div id="corner" data-thing><div></div><div class="back"></div></div>
+          </div>
+          <div id="words"><div class="fit" data-var-text="text" dir="auto"></div></div>
+        </div>
+      </div>
+    </div>
+    <script>
+      const values = window.__hyperframes.getVariables();
+      const stage = document.querySelector("#stage");
+      document.querySelector("#place").classList.add(...values.corner.split("-"));
+      /** How light a colour looks, from 0 to 1. */
+      const lightness = (colour) => {
+        const [r, g, b] = [1, 3, 5].map((at) => {
+          const value = Number.parseInt(colour.slice(at, at + 2), 16) / 255;
+          return value <= 0.04 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      // The paper on the other side of the crease is a little darker, or a little lighter: whichever makes
+      // the words on it stand out more, unless the paper is nearly black or white already.
+      const paper = lightness(values["panel-colour"]);
+      const darker = lightness(values["text-colour"]) > paper ? paper > 0.02 : paper > 0.85;
+      const opaque = values["panel-colour"].slice(0, 7);
+      const opacity = Number.parseInt(values["panel-colour"].slice(7) || "ff", 16) / 255;
+      const tone = `color-mix(in oklab, ${opaque}, ${darker ? "#000 18%" : "#fff 30%"})`;
+      stage.style.setProperty("--second-tone", `oklab(from ${tone} l a b / ${opacity})`);
+
+      // Shared from here: all four starter graphics have this same part. It makes words fit. They shrink
+      // down to half their size, and only then take more lines.
+      const fitWords = (words) => {
+        const style = getComputedStyle(words);
+        // These are not changed by an animation, as a box measured on the screen would be.
+        const width = () => Number.parseFloat(style.width);
+        const height = () => Number.parseFloat(style.height);
+        words.classList.remove("wraps");
+        words.classList.toggle("arabic", /\p{Script=Arabic}/u.test(words.textContent));
+        const high = /\p{Extended_Pictographic}|\p{Regional_Indicator}|\p{Lu}\p{M}|\p{M}{2}/u;
+        words.classList.toggle("high", high.test(words.textContent.normalize("NFD")));
+        words.style.width = "";
+        words.style.maxWidth = "none";
+        words.style.setProperty("--fit", 1);
+        const natural = width();
+        words.style.maxWidth = "";
+        const room = Number.parseFloat(style.maxWidth);
+        let fit = Math.min(1, (room / natural) * 0.998);
+        if (fit < 0.5) {
+          fit = 0.5;
+          words.classList.add("wraps");
+        }
+        words.style.setProperty("--fit", fit);
+        if (fit > 0.5) return;
+        // Only the longest words in the widest fonts get here.
+        const most = innerHeight * Number.parseFloat(style.getPropertyValue("--most"));
+        while (words.offsetHeight > most && fit > 0.1) {
+          fit *= 0.94;
+          words.style.setProperty("--fit", fit);
+        }
+        // A box around several lines is as wide as it may be. This finds the width that they need.
+        const tall = height();
+        let [narrow, wide] = [0, width()];
+        while (wide - narrow > 1) {
+          const middle = (narrow + wide) / 2;
+          words.style.width = `${middle}px`;
+          if (height() > tall || words.scrollWidth > middle + 1) narrow = middle;
+          else wide = middle;
+        }
+        words.style.width = `${Math.ceil(wide)}px`;
+      };
+      // In quotes, a name may have any sign in it. Figtree stands in for a font that is not there.
+      const family = String(values.font).replace(/["\\\p{Cc}]/gu, (sign) => {
+        return `\\${sign.codePointAt(0).toString(16)} `;
+      });
+      stage.style.setProperty("--family", `"${family}"`);
+      const everyFit = document.querySelectorAll(".fit");
+      for (const words of everyFit) {
+        // Without its words, a leaf is not there either.
+        const empty = !String(values[words.dataset.varText]).trim();
+        if (empty) (words.closest(".leaf") ?? words).hidden = true;
+      }
+      let fitted = "";
+      // This runs for each frame that is drawn. Fonts and words may come later than this script.
+      const beforeFrame = () => {
+        // A letter and its accent may be typed as two signs. Fonts have more of the whole letters.
+        for (const words of everyFit) {
+          const whole = words.textContent.normalize("NFC");
+          if (whole !== words.textContent) words.textContent = whole;
+        }
+        const fonts = [...document.fonts].filter(({ status }) => status === "loaded").length;
+        const words = [...everyFit].map((e) => e.style.getPropertyValue("--most") + e.textContent);
+        const state = [fonts, innerWidth, innerHeight, ...words];
+        if (state.join("\n") !== fitted) {
+          fitted = state.join("\n");
+          everyFit.forEach(fitWords);
+        }
+        requestAnimationFrame(beforeFrame);
+      };
+      requestAnimationFrame(beforeFrame);
+      // to here.
+    </script>
+  </body>
+</html>

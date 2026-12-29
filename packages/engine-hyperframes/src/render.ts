@@ -10,7 +10,7 @@ import type {
   StillJob,
   StillRequest,
 } from "@motionwright/engine-api";
-import { checkLastFrame, drawFrame, withGraphic } from "./browser.ts";
+import { checkEnd, checkStart, drawFrame, withGraphic } from "./browser.ts";
 import { type Job, runJob, throwIfCancelled } from "./job.ts";
 import { buildPage } from "./page.ts";
 import { PlainError } from "./problems.ts";
@@ -74,13 +74,14 @@ async function drawFrames(
 ): Promise<void> {
   const root = join(job.folder, "page");
   await buildPage(ctx, root, target);
-  await withGraphic(ctx, job, root, target, async (page) => {
+  await withGraphic(ctx, job, root, target, async (graphic) => {
+    // `describe` sees only the default values, so a script that fails with these is news.
+    await checkStart(graphic);
     for (let frame = from; frame < to; frame++) {
       throwIfCancelled(job.signal);
-      await take(await drawFrame(ctx, page, frame, { fast }));
+      await take(await drawFrame(ctx, graphic, frame, { fast }));
     }
-    // One that failed on the last frame may be known only now.
-    await checkLastFrame(page, to - 1);
+    await checkEnd(graphic, to - 1);
   });
 }
 

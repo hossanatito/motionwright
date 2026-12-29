@@ -16,8 +16,9 @@
         "title": "MotionWright",
         "width": 1280,
         "height": 800,
-        "minWidth": 1024,
-        "minHeight": 640,
+        "minWidth": 800,
+        "minHeight": 400,
+        "preventOverflow": true,
         "center": true,
         "theme": "Dark",
         "backgroundColor": "#17181a"
@@ -26,7 +27,9 @@
     "security": {
       "csp": {
         "default-src": "'self'",
-        "connect-src": "ipc: http://ipc.localhost",
+        "connect-src": "ipc: http://ipc.localhost mwmedia: http://mwmedia.localhost",
+        "img-src": "'self' mwmedia: http://mwmedia.localhost",
+        "media-src": "'self' mwmedia: http://mwmedia.localhost",
         "object-src": "'none'",
         "base-uri": "'none'",
         "form-action": "'none'"

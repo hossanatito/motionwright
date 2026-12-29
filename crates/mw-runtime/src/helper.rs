@@ -58,15 +58,16 @@ pub struct HelperConfig {
 }
 
 impl HelperConfig {
-    /// The usual settings for a helper.
+    /// The usual settings for a helper. A virus scanner can keep a disk busy for 40 seconds, and
+    /// that is no reason to give up a helper that is well.
     pub fn new(node: PathBuf, script: PathBuf) -> HelperConfig {
         HelperConfig {
             node,
             script,
             env: Vec::new(),
-            start_timeout: Duration::from_secs(15),
+            start_timeout: Duration::from_secs(60),
             ping_every: Duration::from_secs(10),
-            ping_limit: Duration::from_secs(30),
+            ping_limit: Duration::from_secs(60),
         }
     }
 }
@@ -521,9 +522,9 @@ async fn watch_process(
     let _ = end.send(true);
 }
 
-/// Node cannot run a script given in Windows' long form (`\\?\C:\...`), which is how
+/// The same path in its usual form. Node cannot run a script given in Windows' long form (`\\?\C:\...`), which is how
 /// Windows and Tauri sometimes report where the app is installed.
-pub(crate) fn plain_path(path: &Path) -> PathBuf {
+pub fn plain_path(path: &Path) -> PathBuf {
     if let Some(long) = path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
         if let Some(share) = long.strip_prefix(r"UNC\") {
             return PathBuf::from(format!(r"\\{share}"));

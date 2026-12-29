@@ -1,8 +1,10 @@
 // Fills src-tauri/resources/runtime with what the app runs beside itself: the Node helper, its
-// engine plugins and Node. Tauri runs this before it builds or starts the app.
+// engine plugins, their fonts and Node. Tauri runs this before it builds or starts the app.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, copyFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { chmod, copyFile, cp, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
@@ -30,6 +32,13 @@ const target = process.env.TAURI_ENV_PLATFORM ?? process.platform;
 const ATTEMPTS = 5;
 const forWindows = target === "windows" || target === "win32";
 
+// Without these, the app would draw every graphic in the computer's own fonts, and not say so.
+const fonts = join(hyperframesPackage, "fonts");
+const fontList = join(fonts, "fonts.css");
+if (!existsSync(fontList)) {
+  throw new Error(`The fonts for the graphics are missing: there is no ${fontList}`);
+}
+
 await mkdir(runtime, { recursive: true });
 execFileSync(process.execPath, ["build.mjs"], { cwd: helperPackage, stdio: "inherit" });
 await copyFile(`${helperPackage}dist/helper.mjs`, `${runtime}helper.mjs`);
@@ -43,6 +52,9 @@ execFileSync(
     stdio: "inherit",
   },
 );
+// Emptied first, so that a font that is no longer shipped does not stay.
+await rm(`${runtime}fonts`, { recursive: true, force: true });
+await cp(fonts, `${runtime}fonts`, { recursive: true });
 if (forWindows) await Promise.all(WINDOWS_DOWNLOADS.map(download));
 else await copyRunningNode(`${runtime}node`);
 

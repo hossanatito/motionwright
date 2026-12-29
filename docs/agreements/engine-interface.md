@@ -44,7 +44,7 @@ The app keeps a small log file, which must hold no text from a user's project. S
 - `ctx.log(text)` is for the engine's own words: what failed, which program, exit codes, times, file names.
 - `ctx.logGraphic(text)` is for everything else: what a page writes to its console, script errors with their messages, setting values, and the output of Chrome, FFmpeg or the engine inside, which can quote paths and titles. Beside a tool's output goes one `ctx.log` of the engine's own that says what happened, with the exit code.
 
-What `render`, `still` and `preparePreview` reject with is shown to the user, so its message is a plain sentence. Paths and a tool's own words go to the log.
+Whatever an engine rejects with is shown to the user, so its message is a plain sentence, also when the disk is full. Paths and a tool's own words go to the log.
 
 ### Templates
 
@@ -53,6 +53,25 @@ What `render`, `still` and `preparePreview` reject with is shown to the user, so
 ### Describing
 
 A broken source is not a crash. `describe` reports it as a problem with severity `error` and a message a person can act on, with the file and line if known. A length is at least 1, as `graphic.json` requires. If the source is too broken to give one, the description has no length, and has an error that says why.
+
+### A slow computer
+
+An engine gives up on a graphic whose script never ends, or the work would never end either. But a computer can be slow for reasons of its own: a disk that is busy with an update or a virus scan can hold up every program for 40 seconds. A good graphic must not be refused for that. So an engine keeps two times apart:
+
+| | Counts while | Limit |
+| --- | --- | --- |
+| The graphic's time | its own scripts could be what takes so long | 15 seconds for each thing: loading, getting ready, one frame |
+| The computer's time | the program that draws starts, the page or a file that it asked for has not come, or a picture is being taken | 90 seconds for all of the loading, and again for each frame |
+
+- When the graphic's time is up, the graphic has a fault, and the message says so. `describe` lists it as a problem.
+- When the computer's time is up, the call rejects, `describe` too. The message says that the computer was too busy, that the graphic itself is probably all right, and that it is worth trying again. It is never among a graphic's problems, as the app would show those as faults of the graphic.
+- A graphic must not win time by asking for one file after another. A file that comes at once is not waited for.
+- A page takes no files while one of its scripts runs, so a missing file does not always mean a slow computer. If the page does not answer and its program uses the processor, a script is running. If it uses none, or if the browser itself does not answer either, it waits for the computer.
+- All the frames of one render share 5 minutes for what the computer takes over 15 seconds in a frame. A long render of large pictures is slow in every frame, and good, so what is under 15 seconds does not count.
+- A cancel is answered as quickly as ever, whatever is being waited for.
+- The limits that other libraries bring count too. Puppeteer gives up on starting Chrome, on a new page and on opening an address after 30 seconds each, unless it is told otherwise.
+
+`packages/engine-hyperframes/src/patience.ts` does this.
 
 ### Settings and values
 
@@ -103,7 +122,7 @@ A person who presses Cancel should see it work at once. 5 seconds is the limit f
 - **The waits add up.** Limits of 2 seconds each for Chrome, FFmpeg and files can pass 5 seconds together. Start one clock at the cancel and let it end every wait, the one for Chrome to start included.
 - **A dropped step finishes later.** A picture still being written when the engine gives up on it can appear at `output` after `output` was deleted. Do not begin a write after a cancel. If one is under way, wait for it, then delete.
 
-`packages/engine-api/test/plain-engine/engine.ts` is an example. From the cancel, it gives programs and unfinished work 2 seconds and its files 3 seconds, then answers whatever happens. What has not stopped or been deleted by then is logged and left, and `stopped` is false. So a program that cannot be ended, or a disk that takes over 2 seconds to write a picture, can still leave something behind, but the app is told. When nobody has cancelled there is no such hurry: wait longer, and try again at a later call to delete a temporary folder that had to be left.
+`packages/engine-api/test/plain-engine/engine.ts` is an example. From the cancel, it gives programs and unfinished work 2 seconds and its files 3 seconds, then answers whatever happens. What has not stopped or been deleted by then is logged and left, and `stopped` is false. So a program that cannot be ended, or a disk that takes over 2 seconds to write a picture, can still leave something behind, but the app is told. When nobody has cancelled there is no such hurry: wait for up to a minute, as the disk may be busy, and try again at a later call to delete a temporary folder that had to be left.
 
 ## The preview page
 
@@ -129,10 +148,11 @@ The page follows; it never leads. It does not play by itself. The editor's clock
 - If several `show` messages arrive while a frame is being drawn, only the newest is drawn next. The others get no answer.
 - A frame past the end shows the last frame, and `shown` names the frame that was drawn. Asking a 90-frame graphic for frame 200 is answered with `shown` 89.
 - If drawing a frame fails, the page sends `problem` in place of `shown`, and later frames still work.
+- A page may send `problem` right after `ready`: a script failed as the page loaded, but frames can be drawn. A render of that graphic fails, so the editor goes on showing the problem until the next `ready`.
 - A frame looks the same whichever frame was shown before it.
 - Each side ignores messages it cannot read. The page listens only to its parent window, and the editor only to the window of its own preview frame. The editor must check the window and not the origin: every isolated page has the origin `"null"`.
 - The newest frame asked for wins, on both sides, also when it is asked for before the page is ready.
-- **The editor sets a time limit** for `ready` and for `shown`, and says that the preview does not work when it passes. A page can fail without a word: a script that does not load cannot report it. Chrome also stops animation frames in a hidden preview, so the limit counts only while the preview can be seen.
+- **The editor sets a time limit** for `ready` and for `shown`, and says that the preview does not work when it passes. A page can fail without a word: a script that does not load cannot report it. Chrome also stops animation frames in a hidden preview, so the limit counts only while the preview can be seen. It has to be longer than the 90 seconds a page may wait for a slow computer, as the page then says so itself.
 
 ### The two files that speak them
 
@@ -209,6 +229,8 @@ defineEngineTests("my engine", async () => ({
   template: "engine-test", // may be left out
 }));
 ```
+
+The suite waits up to 90 seconds for a preview, and gives each test 2 minutes, so that a computer that stands still for a while does not fail an engine. Only the 5 seconds after a cancel are held to exactly.
 
 `testContext()` finds Chrome, FFmpeg and ffprobe in the usual places. Its `fontsDir` is an empty folder; an engine whose graphics need the app's fonts puts their folder in its place. To choose others, set `MW_CHROME_PATH`, `MW_FFMPEG_PATH` and `MW_FFPROBE_PATH`. If one is missing the suite fails and names it; it never skips. Name the real programs, not launchers for them: some Windows installers put a small `ffmpeg.exe` on PATH that starts the real one, and stopping it leaves the real one running. FFmpeg needs the `libvpx-vp9`, `prores_ks` and `png` encoders, which the common builds have.
 

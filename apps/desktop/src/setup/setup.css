@@ -1,0 +1,20 @@
+.setup {
+  width: min(840px, 100%);
+}
+.setup > p,
+.setup > ul {
+  max-width: 62ch;
+}
+.setup ul {
+  margin: 12px 0 24px;
+}
+.setup li {
+  padding: 5px 0;
+}
+.setup-problem > p:first-child {
+  color: var(--problem);
+  font-weight: 600;
+}
+.setup-problem .button {
+  margin-top: 14px;
+}

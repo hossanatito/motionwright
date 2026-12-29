@@ -15,6 +15,7 @@ fn main() {
         "recent_projects",
         "quit_without_saving",
         "quit_blocked_shown",
+        "ready_to_close",
         "apply_edit",
         "undo",
         "redo",

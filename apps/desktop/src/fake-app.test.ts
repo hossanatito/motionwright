@@ -86,11 +86,47 @@ test("a project that cannot be saved stays open, unless it is closed as it is", 
 test("acts out closing the app while the project cannot be saved", async () => {
   await app.openProject(LAUNCH);
   const blocked = await heard("onQuitBlocked");
-  app.send("quitBlocked", { reason: "The disk is full." });
-  expect(blocked()).toEqual([{ reason: "The disk is full." }]);
+  const saving = { reason: "The project is still being saved.", stillSaving: true };
+  app.send("quitBlocked", saving);
+  const failed = { reason: "The disk is full.", stillSaving: false };
+  app.send("quitBlocked", failed);
+  expect(blocked()).toEqual([saving, failed]);
   await app.quitBlockedShown();
   expect((await app.undo()).folder).toBe(LAUNCH);
   await app.quitWithoutSaving();
+  await expect(app.undo()).rejects.toThrow("No project is open.");
+});
+
+test("acts out closing the app: it waits for the window, which may have a problem", async () => {
+  await app.openProject(LAUNCH);
+  const closing = await heard("onClosing");
+  const blocked = await heard("onQuitBlocked");
+  // Nobody asked yet.
+  await app.readyToClose(1, "The words are too long.");
+  await app.readyToClose(1, null);
+  expect((await app.undo()).folder).toBe(LAUNCH);
+
+  app.send("closing", { attempt: 1 });
+  expect(closing()).toEqual([{ attempt: 1 }]);
+  await app.readyToClose(1, "The words are too long.");
+  // Only the first answer counts.
+  await app.readyToClose(1, null);
+  expect(blocked()).toEqual([{ reason: "The words are too long.", stillSaving: false }]);
+  expect((await app.undo()).folder).toBe(LAUNCH);
+
+  app.send("saveChanged", { state: "failed", reason: "The disk is full." });
+  app.send("closing", { attempt: 2 });
+  await app.readyToClose(2, null);
+  expect(blocked()).toHaveLength(2);
+  expect(blocked()[1]).toEqual({ reason: "The disk is full.", stillSaving: false });
+
+  app.send("saveChanged", { state: "saved" });
+  app.send("closing", { attempt: 3 });
+  // This one is late, and nobody waits for it any more.
+  await app.readyToClose(2, null);
+  expect((await app.undo()).folder).toBe(LAUNCH);
+  await app.readyToClose(3, null);
+  expect(blocked()).toHaveLength(2);
   await expect(app.undo()).rejects.toThrow("No project is open.");
 });
 
@@ -98,7 +134,7 @@ test("lists a graphic only while something uses it, or if it was copied just now
   const { graphics, project } = await app.openProject(LAUNCH);
   const track = project.tracks[1]?.id ?? "";
   const names = (state: ProjectState) => state.graphics.map(({ name }) => name);
-  expect(names(await app.addGraphic("end-card", track, 900))).toEqual([
+  expect(names(await app.addGraphic("end-card", track, 900, null))).toEqual([
     "Title",
     "Wipe",
     "End card",
@@ -172,7 +208,7 @@ test("adds a graphic from each template, as one step", async () => {
   const track = project.tracks[3]?.id ?? "";
   let start = 0;
   for (const { id, name, seconds } of templates) {
-    const state = await app.addGraphic(id, track, start);
+    const state = await app.addGraphic(id, track, start, null);
     const graphic = state.graphics.at(-1);
     expect(graphic).toMatchObject({ name, length: seconds * 30 });
     expect(graphic?.settings[0]?.type).toBe(name === "End card" ? "image" : "text");
@@ -183,6 +219,23 @@ test("adds a graphic from each template, as one step", async () => {
     start += seconds * 30;
   }
   expect((await app.undo()).project.tracks[3]?.clips).toHaveLength(3);
+});
+
+test("adds a graphic with its track, as one step", async () => {
+  const { project } = await app.createProject("Spring", "wide");
+  const id = crypto.randomUUID();
+  const track = { id, kind: "graphics" as const, name: "Graphics 2", clips: [] };
+  const state = await app.addGraphic("end-card", id, 40, { index: 4, track });
+  expect(state.undo).toBe("Add end card");
+  expect(state.project.tracks[4]).toMatchObject({ id, name: "Graphics 2", clips: [{ start: 40 }] });
+  const undone = await app.undo();
+  expect(undone).toMatchObject({ project, graphics: [], undo: null });
+
+  const tooHigh = app.addGraphic("end-card", id, 40, { index: 5, track });
+  await expect(tooHigh).rejects.toThrow("There is no such place for a track.");
+  const another = app.addGraphic("end-card", project.tracks[3]?.id ?? "", 40, { index: 4, track });
+  await expect(another).rejects.toThrow("That change could not be made.");
+  expect((await app.undo()).project).toEqual(project);
 });
 
 test("a copied graphic is there at once, and is not a step of its own", async () => {
@@ -451,4 +504,61 @@ test("sends any event it is told to, until the listener stops", async () => {
   stop();
   app.send("saveChanged", { state: "saved" });
   expect(listener.mock.calls).toEqual([[{ state: "failed", reason: "The disk is full." }]]);
+});
+
+test("can have other projects on its disk, and other files in them", async () => {
+  const { project } = await app.openProject(LAUNCH);
+  const folder = "D:\\Films\\Ferry";
+  app = createFakeApp({
+    pace: 0,
+    projects: [
+      { folder, project: { ...project, name: "Ferry" }, graphics: [], openedAt: 5 },
+      { folder: "E:\\Gone", project: { ...project, name: "Gone" }, graphics: [], missing: true },
+    ],
+    views: ({ kind }) => (kind === "image" ? { pictureUrl: "mine.png" } : {}),
+  });
+  expect(await app.recentProjects()).toEqual([
+    { name: "Ferry", folder, openedAt: 5, missing: false },
+    { name: "Gone", folder: "E:\\Gone", openedAt: expect.any(Number), missing: true },
+  ]);
+  await expect(app.openProject("E:\\Gone")).rejects.toThrow("There is no project");
+  expect((await app.chooseProject())?.folder).toBe(folder);
+  expect((await app.mediaView(project.media[2]?.id ?? "")).pictureUrl).toBe("mine.png");
+  expect((await app.mediaView(project.media[0]?.id ?? "")).videoUrl).toMatch(/clip\.mp4/);
+});
+
+test("takes its time to make and to copy a graphic, if it is told to", async () => {
+  vi.useFakeTimers();
+  try {
+    app = createFakeApp({ pace: 0, makePace: 1000 });
+    const { graphics } = await app.openProject(LAUNCH);
+    const done = vi.fn();
+    void app.copyGraphic(graphics[0]?.id ?? "").then(done);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(done).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(done).toHaveBeenCalledOnce();
+    const late = app.copyGraphic(graphics[0]?.id ?? "");
+    await app.closeProject(false);
+    const refused = expect(late).rejects.toThrow("closed");
+    await vi.advanceTimersByTimeAsync(1000);
+    await refused;
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("every choice, colour and font of a starter graphic has a default that fits", async () => {
+  const { project } = await app.createProject("Spring", "wide");
+  const track = project.tracks[3]?.id ?? "";
+  for (const [n, { id }] of (await app.graphicTemplates()).entries()) {
+    const { settings = [] } =
+      (await app.addGraphic(id, track, n * 200, null)).graphics.at(-1) ?? {};
+    for (const setting of settings) {
+      if (setting.type === "choice") {
+        expect(setting.options.map(({ value }) => value)).toContain(setting.default);
+      }
+      if (setting.type === "font") expect(setting.default).toBe("Figtree");
+    }
+  }
 });

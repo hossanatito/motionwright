@@ -130,7 +130,7 @@ fn flush_folder(path: &Path) {
 
 /// Tries again for about a second when another program, such as a virus scanner, has the file
 /// open. That happens on Windows only, mostly just after a file was written.
-pub(crate) fn patiently<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+pub fn patiently<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     let mut wait = Duration::from_millis(10);
     loop {
         match attempt() {

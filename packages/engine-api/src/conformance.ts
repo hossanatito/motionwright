@@ -32,8 +32,11 @@ const TINY: Size = { width: 320, height: 180 };
 const LENGTH = 90;
 /** The seconds an engine has to answer a cancel, with its clean-up done. */
 const CANCEL_LIMIT = 5;
-/** For one test or hook on a slow machine. The whole suite takes well under a minute on most. */
-const TIMEOUT = 60_000;
+/**
+ * For one test or hook on a slow machine, whose disk may stand still for 40 seconds. The whole suite
+ * takes well under a minute on most.
+ */
+const TIMEOUT = 120_000;
 
 const FORMATS: { format: RenderFormat; extension: string; codecs: string[] }[] = [
   { format: "prores4444", extension: ".mov", codecs: ["prores"] },

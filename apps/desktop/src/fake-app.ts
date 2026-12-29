@@ -6,19 +6,22 @@ import graphicWipe from "../../../crates/mw-project/tests/fixtures/launch-video/
 import launchVideo from "../../../crates/mw-project/tests/fixtures/launch-video/motionwright.json";
 import { applyEdits, type Document, findProblems } from "./fake-edits.ts";
 import { drawGraphic, makeSound, renderedUrl, viewOf } from "./fake-files.ts";
-import type {
-  App,
-  AppStatus,
-  ExportState,
-  Graphic,
-  ImportState,
-  MediaItem,
-  Project,
-  ProjectState,
-  Setting,
-  SetupState,
-  Shape,
-  Track,
+import {
+  type App,
+  type AppStatus,
+  type Edit,
+  type ExportState,
+  type Graphic,
+  type ImportState,
+  type MediaItem,
+  type MediaView,
+  NOT_MADE,
+  type Project,
+  type ProjectState,
+  type Setting,
+  type SetupState,
+  type Shape,
+  type Track,
 } from "./real-app.ts";
 
 export type { App } from "./real-app.ts";
@@ -36,11 +39,27 @@ export type FakeApp = App & {
   /**
    * Sends an event as Rust would, such as files dropped on the window. After a save that failed,
    * the project cannot be saved, nor closed without `discard`, until one is sent that worked.
+   * After `closing`, the app waits for `readyToClose` with the same `attempt`, and for as long as
+   * that takes.
    */
   send<Name extends keyof AppEvents>(event: Name, payload: AppEvents[Name]): void;
 };
 
+/** A project on the made-up disk. */
+export interface FakeProject extends Document {
+  folder: string;
+  openedAt?: number;
+  /** Its folder is gone: it is still listed, but cannot be opened. */
+  missing?: boolean;
+}
+
 const HOME = "C:\\Users\\You\\Documents\\MotionWright";
+
+const LAUNCH: FakeProject = {
+  folder: `${HOME}\\My launch video`,
+  project: launchVideo as unknown as Project,
+  graphics: [graphicTitle, graphicWipe] as unknown as Graphic[],
+};
 
 const STATUS: AppStatus = {
   appVersion: "0.1.0",
@@ -57,18 +76,29 @@ const SIZES = {
 export function createFakeApp({
   pace = 150,
   renderPace = 1500,
+  makePace = 0,
   firstLaunch = false,
+  projects = [LAUNCH],
+  views = () => ({}),
 }: {
   /** The milliseconds between two steps of an import, a save, an export or the set-up. */
   pace?: number;
   /** The milliseconds it takes to render a graphic. */
   renderPace?: number;
+  /** The milliseconds it takes to make a graphic, or to copy one. */
+  makePace?: number;
   /** Whether Chrome and FFmpeg still have to be downloaded. */
   firstLaunch?: boolean;
+  /** What is on the disk, the project that was opened last first. */
+  projects?: FakeProject[];
+  /** What a file shows, where that is something else than the launch video. */
+  views?: (item: MediaItem) => Partial<MediaView>;
 } = {}): FakeApp {
   const listeners = new Map<string, Set<(payload: never) => void>>();
   /** Why the project cannot be saved, if it cannot. */
   let failure: string | undefined;
+  /** The attempt to close the app for which the window has not said yet that it is ready. */
+  let closing: number | undefined;
   const send: FakeApp["send"] = (event, payload) => {
     for (const listener of [...(listeners.get(event) ?? [])]) listener(payload as never);
   };
@@ -83,16 +113,12 @@ export function createFakeApp({
   const step = () => pause(pace);
 
   /** The projects on the disk, by folder. The one opened last comes first. */
-  let disk = new Map<string, Document & { openedAt: number }>([
-    [
-      `${HOME}\\My launch video`,
-      {
-        project: launchVideo as unknown as Project,
-        graphics: [graphicTitle, graphicWipe] as unknown as Graphic[],
-        openedAt: Date.now() - 86_400_000,
-      },
-    ],
-  ]);
+  let disk = new Map<string, Document & { openedAt: number; missing: boolean }>(
+    projects.map(({ folder, openedAt, missing = false, ...document }, n) => [
+      folder,
+      { ...document, missing, openedAt: openedAt ?? Date.now() - (n + 1) * 86_400_000 },
+    ]),
+  );
   type Step = { label: string; before: Document; after: Document };
   let open:
     | { folder: string; now: Document; done: Step[]; undone: Step[]; copied: Set<string> }
@@ -127,7 +153,8 @@ export function createFakeApp({
   const save = async () => {
     const { folder, now } = opened();
     send("saveChanged", { state: "saving" });
-    disk.set(folder, { ...now, openedAt: disk.get(folder)?.openedAt ?? Date.now() });
+    const openedAt = disk.get(folder)?.openedAt ?? Date.now();
+    disk.set(folder, { ...now, openedAt, missing: false });
     await step();
     if (failure === undefined) send("saveChanged", { state: "saved" });
     else send("saveChanged", { state: "failed", reason: failure });
@@ -151,11 +178,12 @@ export function createFakeApp({
   };
   const openFolder = (folder: string) => {
     const found = disk.get(folder);
-    if (!found) throw new Error("There is no project in this folder.");
+    if (!found || found.missing) throw new Error("There is no project in this folder.");
     if (open?.folder !== folder) close();
     const { project, graphics } = found;
     disk.delete(folder);
-    disk = new Map([[folder, { project, graphics, openedAt: Date.now() }], ...disk]);
+    const again = { project, graphics, openedAt: Date.now(), missing: false };
+    disk = new Map([[folder, again], ...disk]);
     open = { folder, now: { project, graphics }, done: [], undone: [], copied: new Set() };
     waiting.length = 0;
     return changed();
@@ -172,11 +200,11 @@ export function createFakeApp({
   };
 
   /** The views that are made already, or are being made, by the id of the item. */
-  const views = new Map<string, "making" | "made">();
+  const viewsMade = new Map<string, "making" | "made">();
   const makeView = async (mediaId: string) => {
-    views.set(mediaId, "making");
+    viewsMade.set(mediaId, "making");
     await step();
-    views.set(mediaId, "made");
+    viewsMade.set(mediaId, "made");
     if (open?.now.project.media.some(({ id }) => id === mediaId)) {
       send("mediaViewChanged", { mediaId });
     }
@@ -231,7 +259,7 @@ export function createFakeApp({
       now.project.media.some((other) => other.file.toLowerCase() === path.toLowerCase()),
     );
     const edits = [{ type: "addMedia" as const, item }];
-    views.set(item.id, "made");
+    viewsMade.set(item.id, "made");
     take(`Import ${name}`, applyEdits(now, { label: "", edits }));
     tell({ state: "done", mediaId: item.id });
   }
@@ -262,6 +290,7 @@ export function createFakeApp({
         const status = payload as AppEvents["saveChanged"];
         failure = status.state === "failed" ? status.reason : undefined;
       }
+      if (event === "closing") closing = (payload as AppEvents["closing"]).attempt;
       send(event, payload);
     },
     onHelperStatusChanged: on("helperStatusChanged"),
@@ -273,6 +302,7 @@ export function createFakeApp({
     onExportChanged: on("exportChanged"),
     onSetupChanged: on("setupChanged"),
     onMediaViewChanged: on("mediaViewChanged"),
+    onClosing: on("closing"),
     onQuitBlocked: on("quitBlocked"),
     onFilesDropped: on("filesDropped"),
 
@@ -286,14 +316,20 @@ export function createFakeApp({
     async createProject(name, shape) {
       close();
       const folder = freeName(`${HOME}\\${name}`, (path) => disk.has(path));
-      disk.set(folder, { project: newProject(name, shape), graphics: [], openedAt: 0 });
+      disk.set(folder, {
+        project: newProject(name, shape),
+        graphics: [],
+        openedAt: 0,
+        missing: false,
+      });
       return openFolder(folder);
     },
     async openProject(folder) {
       return openFolder(folder);
     },
     async chooseProject() {
-      return openFolder(`${HOME}\\My launch video`);
+      const first = [...disk].find(([, { missing }]) => !missing);
+      return first ? openFolder(first[0]) : null;
     },
     async closeProject(discard) {
       if (discard) failure = undefined;
@@ -305,9 +341,16 @@ export function createFakeApp({
       close();
     },
     async quitBlockedShown() {},
+    async readyToClose(attempt, problem) {
+      if (closing !== attempt) return;
+      closing = undefined;
+      const reason = problem ?? failure;
+      if (reason === undefined) close();
+      else send("quitBlocked", { reason, stillSaving: false });
+    },
     async recentProjects() {
-      return [...disk].map(([folder, { project, openedAt }]) => ({
-        ...{ name: project.name, folder, openedAt, missing: false },
+      return [...disk].map(([folder, { project, openedAt, missing }]) => ({
+        ...{ name: project.name, folder, openedAt, missing },
       }));
     },
 
@@ -334,10 +377,14 @@ export function createFakeApp({
         ...{ engine: "hyperframes", id, name, seconds },
       }));
     },
-    async addGraphic(template, trackId, start) {
-      const { now } = opened();
+    async addGraphic(template, trackId, start, newTrack) {
+      const project = opened();
+      if (makePace > 0) await pause(makePace);
+      if (open !== project) throw new Error("The project was closed.");
+      const { now } = project;
       const from = TEMPLATES.find(({ id }) => id === template);
       if (!from) throw new Error("There is no such graphic to start from.");
+      if (newTrack && newTrack.track.id !== trackId) throw new Error(NOT_MADE);
       const { num, den } = now.project.frameRate;
       const length = Math.round((from.seconds * num) / den);
       const graphic: Graphic = {
@@ -351,13 +398,15 @@ export function createFakeApp({
       const clip = { id: crypto.randomUUID(), source, start, length, fadeOut: 12 };
       const label = `Add ${from.name.toLowerCase()}`;
       const withIt = { ...now, graphics: [...now.graphics, graphic] };
-      return take(
-        label,
-        applyEdits(withIt, { label, edits: [{ type: "addClip", trackId, clip }] }),
-      );
+      const edits: Edit[] = [{ type: "addClip", trackId, clip }];
+      if (newTrack) edits.unshift({ type: "addTrack", ...newTrack });
+      return take(label, applyEdits(withIt, { label, edits }));
     },
     async copyGraphic(graphicId) {
-      const { now } = opened();
+      const project = opened();
+      if (makePace > 0) await pause(makePace);
+      if (open !== project) throw new Error("The project was closed.");
+      const { now } = project;
       const copy = { ...structuredClone(findGraphic(graphicId)), id: crypto.randomUUID() };
       opened().copied.add(copy.id);
       goTo({ ...now, graphics: [...now.graphics, copy] });
@@ -374,9 +423,9 @@ export function createFakeApp({
     },
     async mediaView(mediaId) {
       const item = findItem(mediaId);
-      const view = viewOf(item, opened().now.project.frameRate);
-      if (item.kind === "image" || views.get(mediaId) === "made") return view;
-      if (!views.has(mediaId)) void makeView(mediaId);
+      const view = { ...viewOf(item, opened().now.project.frameRate), ...views(item) };
+      if (item.kind === "image" || viewsMade.get(mediaId) === "made") return view;
+      if (!viewsMade.has(mediaId)) void makeView(mediaId);
       return { ...view, preparing: true, strip: null, peaksUrl: null };
     },
     async soundUrl(mediaId, speedPercent) {
@@ -504,61 +553,62 @@ const text = (id: string, label: string, words: string): Setting => ({
 const colour = (id: string, label: string, value: string): Setting => ({
   ...{ id, label, group: "colour", type: "colour", default: value },
 });
+const asValue = (label: string) => label.toLowerCase().replace(" ", "-");
 const choice = (id: string, label: string, ...values: string[]): Setting => ({
-  ...{ id, label, group: "other", type: "choice", default: values[0] ?? "" },
+  ...{ id, label, group: "other", type: "choice", default: asValue(values[0] ?? "") },
   options: values.map((value) => ({
-    value: value.toLowerCase().replace(" ", "-"),
+    value: asValue(value),
     label: value,
   })),
 });
 const font: Setting = {
-  ...{ id: "font", label: "Font", group: "font", type: "font", default: "Inter" },
+  ...{ id: "font", label: "Font", group: "font", type: "font", default: "Figtree" },
 };
-const textColour = colour("text-colour", "Text colour", "#FFFFFF");
+const textColour = colour("text-colour", "Text colour", "#FFF4E0");
 
-/** The four starter graphics of the Phase 1 plan. Their ids and defaults are made up. */
+/** The four starter graphics, with the settings of `packages/engine-hyperframes/templates`. */
 const TEMPLATES: { id: string; name: string; seconds: number; settings: Setting[] }[] = [
   {
     ...{ id: "opening-title", name: "Opening title", seconds: 4 },
     settings: [
-      text("headline", "Headline", "Your headline"),
-      text("second-line", "Second line", "A few words more"),
+      text("headline", "Headline", "Morning crossing"),
+      text("second-line", "Second line", "Six o’clock, the first boat out"),
       font,
       textColour,
-      colour("accent-colour", "Accent colour", "#E8643C"),
+      colour("accent-colour", "Accent colour", "#FFD27D"),
       choice("position", "Position", "Left", "Centre"),
     ],
   },
   {
     ...{ id: "name-label", name: "Name label", seconds: 4 },
     settings: [
-      text("name", "Name", "Zoë Smith"),
-      text("role", "Role", "Founder"),
+      text("name", "Name", "Ingrid Solheim"),
+      text("role", "Role", "Captain of the Elin"),
       font,
       textColour,
-      colour("panel-colour", "Panel colour", "#2D2D2D"),
+      colour("panel-colour", "Panel colour", "#1D3B53"),
       choice("side", "Side", "Left", "Right"),
     ],
   },
   {
     ...{ id: "call-out", name: "Call-out", seconds: 3 },
     settings: [
-      text("text", "Text", "Worth knowing"),
+      text("text", "Text", "40 minutes across"),
       font,
-      textColour,
-      colour("panel-colour", "Panel colour", "#2D2D2D"),
-      choice("corner", "Corner", "Top left", "Top right", "Bottom left", "Bottom right"),
+      colour("text-colour", "Text colour", "#14283A"),
+      colour("panel-colour", "Panel colour", "#FFD27D"),
+      choice("corner", "Corner", "Top right", "Top left", "Bottom left", "Bottom right"),
     ],
   },
   {
     ...{ id: "end-card", name: "End card", seconds: 4 },
     settings: [
       { id: "logo", label: "Logo", group: "other", type: "image", default: null },
-      text("headline", "Headline", "Thank you"),
-      text("web-address", "Web address", "example.org"),
+      text("headline", "Headline", "All aboard"),
+      text("web-address", "Web address", "elinferry.example"),
       font,
       textColour,
-      colour("background-colour", "Background colour", "#1F1F1F"),
+      colour("background-colour", "Background colour", "#A23A31"),
     ],
   },
 ];

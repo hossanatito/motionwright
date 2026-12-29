@@ -98,13 +98,13 @@ fn named_tools(named: &[(&str, Option<PathBuf>); 3]) -> Result<Tools, String> {
 }
 
 /// What the other commands ask for.
-#[allow(dead_code, reason = "the commands that ask are still to come")]
 impl Programs {
     /// The running helper, after waiting for one that is starting. It fails if the helper could
     /// not be started.
     ///
     /// Ask for it again for each piece of work, and do not keep it: when a helper stops, a new
     /// one takes its place, and the old one refuses all work.
+    #[allow(dead_code, reason = "the commands that ask for it are still to come")]
     pub async fn helper(&self) -> Result<Arc<Helper>, String> {
         self.helper.helper().await
     }
@@ -120,6 +120,7 @@ impl Programs {
 
     /// Where Chrome and FFmpeg are, once they are ready. That can take until the user has them
     /// downloaded, so this is for work in the background and not for a command.
+    #[allow(dead_code, reason = "the media commands use it")]
     pub async fn tools_when_ready(&self) -> Tools {
         let mut now = self.now.subscribe();
         loop {
@@ -515,7 +516,19 @@ mod tests {
         assert_eq!(std::fs::read_dir(programs).unwrap().count(), 2);
         if cfg!(windows) {
             let encoders = output_of(&tools.ffmpeg, &["-hide_banner", "-encoders"]).await;
-            for name in ["libx264", "libvpx-vp9", "prores_ks", "aac"] {
+            // The last line has those that `mw-media` uses.
+            let names = [
+                "libvpx-vp9",
+                "prores_ks",
+                "aac",
+                "libopus", //
+                "libx264",
+                "mjpeg",
+                "png",
+                "pcm_s16le",
+                "rawvideo",
+            ];
+            for name in names {
                 assert!(
                     encoders.contains(&format!(" {name} ")),
                     "no {name}: {encoders}"
@@ -547,10 +560,57 @@ mod tests {
             ];
             let drawn = output_of(&tools.ffmpeg, &drawn).await;
             assert!(drawn.contains("0,          0,          0,"), "{drawn}");
+            // What `mw-media` uses. A list of names can stand for one entry, as in `mov,mp4`.
+            for (kind, names) in [
+                (
+                    "-filters",
+                    "aformat apad aresample asetpts asettb atempo atrim bwdif format fps pan scale select \
+                     setparams setpts setsar settb tile tonemap tpad zscale",
+                ),
+                ("-muxers", "framecrc image2pipe mp4 wav"),
+                (
+                    "-demuxers",
+                    "mov matroska avi mpegts mpeg asf flv ogg wav w64 aiff caf mp3 aac flac amr \
+                     dv gif apng png_pipe jpeg_pipe webp_pipe bmp_pipe",
+                ),
+                (
+                    "-decoders",
+                    "h264 hevc av1 vp9 vp8 mpeg4 mpeg2video prores mjpeg png webp bmp gif aac \
+                     mp3float opus vorbis flac wmav2 pcm_s16le",
+                ),
+            ] {
+                let list = output_of(&tools.ffmpeg, &["-hide_banner", kind]).await;
+                let there: Vec<&str> = list
+                    .lines()
+                    .filter_map(|line| line.split_whitespace().nth(1))
+                    .flat_map(|names| names.split(','))
+                    .collect();
+                for name in names.split_whitespace() {
+                    assert!(there.contains(&name), "no {name} in {kind}: {list}");
+                }
+            }
             let decoders = output_of(&tools.ffmpeg, &["-hide_banner", "-decoders"]).await;
             assert!(decoders.contains(" libvpx-vp9 "), "{decoders}");
             let version = output_of(&tools.ffprobe, &["-version"]).await;
             assert!(version.starts_with("ffprobe version"), "{version}");
+            assert_eq!(size_of_a_turned_png(&tools).await, (32, 64));
         }
+    }
+
+    /// The size of a grey PNG of 64 by 32 that says it was held upright. The window turns it, and
+    /// so does the FFmpeg of the app, for the export. Older versions such as 6.1 do not.
+    async fn size_of_a_turned_png(tools: &mw_runtime::Tools) -> (u32, u32) {
+        let parts: [&[u8]; 4] = [
+            b"\x89PNG\x0d\x0a\x1a\x0a\x00\x00\x00\x0dIHDR\x00\x00\x00@\x00\x00\x00 \x08\x00\x00\x00\x00\x87\xf6!X",
+            b"\x00\x00\x00\x1aeXIfII*\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x00\xb7H\x11)",
+            b"\x00\x00\x00\x1fIDATx\xdach\xa0\x100\x8c\x1a0j\xc0\xa8\x01\xa3\x06\x8c\x1a0j\xc0\xa8\x01\xc3\xcd\x00\x00\xfb\xe0\x00=/\xc5)\xad",
+            b"\x00\x00\x00\x00IEND\xaeB`\x82",
+        ];
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("held.png");
+        std::fs::write(&file, parts.concat()).unwrap();
+        let found = mw_media::probe(tools, &file, &Default::default()).await;
+        let found = found.unwrap();
+        (found.width.unwrap(), found.height.unwrap())
     }
 }

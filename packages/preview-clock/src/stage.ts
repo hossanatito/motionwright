@@ -16,8 +16,11 @@ export interface StageEvents {
   /** The frame that the playhead is at now. */
   frame: number;
   playing: boolean;
-  /** A clip cannot be shown or heard; the rest still plays. `message` is written for the user. */
-  problem: { clipId: ClipId; message: string };
+  /**
+   * A clip cannot be shown or heard; the rest still plays. `message` is written for the user. It is
+   * `null` once that is over.
+   */
+  problem: { clipId: ClipId; message: string | null };
 }
 
 /** The picture and sound of the open project. Frames are those of the timeline. */

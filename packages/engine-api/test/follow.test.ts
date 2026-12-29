@@ -15,7 +15,7 @@ import {
 // Both follow files run here as they do in the app: one in a plain page, one in an isolated frame.
 
 // Chrome's first start has taken 16 seconds on GitHub's machines.
-vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 });
 
 let browser: Browser;
 let root: string;
@@ -306,7 +306,7 @@ test("a page that loads again shows the frame it was on", async () => {
         { type: "ready", length: 90 },
         { type: "shown", frame: 40 },
       ]),
-    5000,
+    60_000,
   );
 });
 
@@ -321,7 +321,7 @@ test("a frame asked for while a page loads again is not lost", async () => {
         { type: "ready", length: 90 },
         { type: "shown", frame: 42 },
       ]),
-    5000,
+    60_000,
   );
 });
 

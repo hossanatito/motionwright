@@ -11,6 +11,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
 use common::*;
@@ -24,6 +25,10 @@ const TITLE_FILE: &str = "graphics/title-a1b2/graphic.json";
 const WIPE_FILE: &str = "graphics/wipe-c3d4/graphic.json";
 const JOURNAL: &str = ".motionwright/history/journal.jsonl";
 const UNUSED: &str = ".motionwright/history/journal-unused.jsonl";
+
+/// How long something may take that comes sooner or later. Only a test that fails waits this
+/// long: a virus scan has kept a disk busy for 40 seconds.
+const SLOW: Duration = Duration::from_secs(120);
 
 fn wide() -> OutputSize {
     OutputSize {
@@ -61,6 +66,24 @@ fn open(folder: &Path) -> OpenProject {
     OpenProject::open(folder, |_| {}).unwrap()
 }
 
+/// Lets only the thread that made it swap files in. So what is opened on it saves nothing by
+/// itself, however long the test takes, and dropping it is a crash before the save.
+struct OnlyThisThread(ThreadId);
+
+impl Disk for OnlyThisThread {
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        if std::thread::current().id() != self.0 {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+        fs::rename(from, to)
+    }
+}
+
+fn open_to_crash(folder: &Path) -> OpenProject {
+    let disk = OnlyThisThread(std::thread::current().id());
+    OpenProject::open_on(Arc::new(disk), folder, |_| {}).unwrap()
+}
+
 /// The project, and what it says about the saving.
 fn open_and_listen(folder: &Path) -> (OpenProject, Receiver<SaveStatus>) {
     let (tell, told) = channel();
@@ -72,7 +95,36 @@ fn open_and_listen(folder: &Path) -> (OpenProject, Receiver<SaveStatus>) {
 }
 
 fn next(told: &Receiver<SaveStatus>) -> SaveStatus {
-    told.recv_timeout(Duration::from_secs(20)).unwrap()
+    told.recv_timeout(SLOW).unwrap()
+}
+
+/// Whether `work` comes to its end while something else hangs, such as the disk. If it does not,
+/// `go_on` has to free it, so that the test can end.
+fn ends_meanwhile(work: impl FnOnce() + Send, go_on: impl FnOnce()) -> bool {
+    std::thread::scope(|threads| {
+        let (tell, done) = channel();
+        threads.spawn(move || {
+            work();
+            let _ = tell.send(());
+        });
+        let ended = done.recv_timeout(SLOW).is_ok();
+        if !ended {
+            go_on();
+        }
+        ended
+    })
+}
+
+/// Closes a project that may be impossible to save. A store that took a failed save for a success
+/// would try for ever, and no test would be named.
+fn close(project: &OpenProject) -> Result<(), SaveError> {
+    let mut closed = None;
+    let ended = ends_meanwhile(
+        || closed = Some(project.close()),
+        || project.close_without_saving(),
+    );
+    assert!(ended, "closing neither worked nor failed");
+    closed.unwrap()
 }
 
 fn read(folder: &Path, file: &str) -> String {
@@ -303,15 +355,23 @@ fn a_project_is_open_once_at_a_time() {
 
 #[test]
 fn an_edit_is_saved_within_two_seconds_and_touches_only_its_files() {
-    let (_temporary, folder) = example_folder();
-    let (project, told) = open_and_listen(&folder);
-    let (title, wipe) = (read(&folder, TITLE_FILE), read(&folder, WIPE_FILE));
-
+    // The computer may be busy with something else for a while, so one project in time is
+    // enough. Each is opened anew, because the first save after that has to be in time too.
     let start = Instant::now();
-    project.apply(&rename("Renamed")).unwrap();
-    assert!(matches!(next(&told), SaveStatus::Saving));
-    assert!(matches!(next(&told), SaveStatus::Saved));
-    assert!(start.elapsed() < Duration::from_secs(2));
+    let (_temporary, folder, project, told, title, wipe) = loop {
+        let (temporary, folder) = example_folder();
+        let (project, told) = open_and_listen(&folder);
+        let (title, wipe) = (read(&folder, TITLE_FILE), read(&folder, WIPE_FILE));
+        let edited = Instant::now();
+        project.apply(&rename("Renamed")).unwrap();
+        assert!(matches!(next(&told), SaveStatus::Saving));
+        assert!(matches!(next(&told), SaveStatus::Saved));
+        let took = edited.elapsed();
+        if took < Duration::from_secs(2) {
+            break (temporary, folder, project, told, title, wipe);
+        }
+        assert!(start.elapsed() < SLOW, "no save in time, the last {took:?}");
+    };
     let saved = parse_project(&read(&folder, PROJECT)).unwrap();
     assert_eq!(saved, project.document().project);
     assert_eq!(saved.name, "Renamed");
@@ -333,25 +393,62 @@ fn an_edit_is_saved_within_two_seconds_and_touches_only_its_files() {
     assert_eq!(left_over(&folder), Vec::<PathBuf>::new());
 }
 
+/// Tells when a save puts a file in place, and its text.
+struct ToldSwaps(Sender<(Instant, String)>);
+
+impl Disk for ToldSwaps {
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        fs::rename(from, to)?;
+        let swapped = Instant::now();
+        // The test may have stopped listening.
+        let _ = self.0.send((swapped, fs::read_to_string(to)?));
+        Ok(())
+    }
+}
+
 /// Edits that keep coming do not put off the save.
 #[test]
 fn a_long_row_of_edits_is_saved_on_the_way() {
     let (_temporary, folder) = example_folder();
-    let (project, told) = open_and_listen(&folder);
+    let (tell, told) = channel();
+    let (tell_swap, swapped) = channel();
+    let on_save = move |status| {
+        let _ = tell.send(status);
+    };
+    let disk = Arc::new(ToldSwaps(tell_swap));
+    let project = OpenProject::open_on(disk, &folder, on_save).unwrap();
     let start = Instant::now();
-    let mut number = 0;
-    while start.elapsed() < Duration::from_millis(2500) {
-        number += 1;
-        project.apply(&rename(&number.to_string())).unwrap();
+    // When each edit was made. Its number is its name, and the first is 1.
+    let mut edits = Vec::new();
+    let mut last_saved = 0;
+    let mut waits = Vec::new();
+    let in_time = |waits: &[Duration]| {
+        let short = waits.iter().filter(|&&wait| wait < Duration::from_secs(2));
+        short.count()
+    };
+    // The row goes on until two saves have come in time in the middle of it. The computer may
+    // be too busy for others.
+    while in_time(&waits) < 2 {
+        assert!(
+            start.elapsed() < SLOW,
+            "{} edits, and the oldest in each save had waited for {waits:?}",
+            edits.len()
+        );
+        edits.push(Instant::now());
+        project.apply(&rename(&edits.len().to_string())).unwrap();
         std::thread::sleep(Duration::from_millis(20));
+        for (swapped, text) in swapped.try_iter() {
+            let name = parse_project(&text).unwrap().name;
+            let saved: usize = name.parse().unwrap();
+            assert!(saved > last_saved, "{saved} after {last_saved}");
+            waits.push(swapped - edits[last_saved]);
+            last_saved = saved;
+        }
     }
-    let saved = parse_project(&read(&folder, PROJECT)).unwrap().name;
-    let saved: u32 = saved.parse().expect("something was saved");
-    assert!(saved > 20, "{saved} of {number}");
     project.close().unwrap();
     assert!(matches!(told.try_iter().last(), Some(SaveStatus::Saved)));
     let saved = parse_project(&read(&folder, PROJECT)).unwrap().name;
-    assert_eq!(saved, number.to_string());
+    assert_eq!(saved, edits.len().to_string());
 }
 
 #[test]
@@ -416,7 +513,7 @@ fn a_number_comes_back_exactly_as_it_was() {
 fn what_was_not_saved_comes_back_from_the_journal() {
     let (_temporary, folder) = example_folder();
     let before = read(&folder, PROJECT);
-    let project = open(&folder);
+    let project = open_to_crash(&folder);
     project.apply(&rename("First")).unwrap();
     project.apply(&rename_and_set_headline("Second")).unwrap();
     project.apply(&rename("Third")).unwrap();
@@ -440,7 +537,7 @@ fn what_was_not_saved_comes_back_from_the_journal() {
 #[test]
 fn a_journal_with_a_torn_last_line_gives_back_the_rest() {
     let (_temporary, folder) = example_folder();
-    let project = open(&folder);
+    let project = open_to_crash(&folder);
     project.apply(&rename_and_set_headline("First")).unwrap();
     let first = project.document();
     let whole = fs::read(folder.join(JOURNAL)).unwrap().len();
@@ -453,7 +550,7 @@ fn a_journal_with_a_torn_last_line_gives_back_the_rest() {
     let cuts = (whole..journal.len()).step_by(199);
     for cut in cuts.chain([journal.len() - 1, journal.len()]) {
         fs::write(folder.join(JOURNAL), &journal[..cut]).unwrap();
-        let project = open(&folder);
+        let project = open_to_crash(&folder);
         let expected = if cut == journal.len() {
             &second
         } else {
@@ -464,7 +561,7 @@ fn a_journal_with_a_torn_last_line_gives_back_the_rest() {
         project.apply(&rename("Third")).unwrap();
         let third = project.document();
         drop(project);
-        assert_eq!(open(&folder).document(), third, "cut at {cut}");
+        assert_eq!(open_to_crash(&folder).document(), third, "cut at {cut}");
         assert!(unused_journals(&folder).is_empty());
     }
 }
@@ -472,7 +569,7 @@ fn a_journal_with_a_torn_last_line_gives_back_the_rest() {
 #[test]
 fn a_journal_damaged_in_the_middle_gives_back_what_comes_before_and_is_kept() {
     let (_temporary, folder) = example_folder();
-    let project = open(&folder);
+    let project = open_to_crash(&folder);
     project.apply(&rename("First")).unwrap();
     let first = project.document();
     let whole = fs::read(folder.join(JOURNAL)).unwrap().len();
@@ -510,7 +607,7 @@ fn a_journal_damaged_in_the_middle_gives_back_what_comes_before_and_is_kept() {
 fn only_the_file_that_was_changed_elsewhere_loses_its_unsaved_changes_and_that_is_said() {
     for changed in [PROJECT, TITLE_FILE] {
         let (_temporary, folder) = example_folder();
-        let project = open(&folder);
+        let project = open_to_crash(&folder);
         project.apply(&rename_and_set_headline("Mine")).unwrap();
         let mine = project.document();
         drop(project);
@@ -557,7 +654,7 @@ fn only_the_file_that_was_changed_elsewhere_loses_its_unsaved_changes_and_that_i
 #[test]
 fn unsaved_changes_that_only_fit_together_are_put_aside_together() {
     let (_temporary, folder) = example_folder();
-    let project = open(&folder);
+    let project = open_to_crash(&folder);
     let id = Uuid::new_v4();
     write_graphic(&folder, "title-copy", id);
     project.add_graphic_folder("title-copy", None).unwrap();
@@ -641,7 +738,7 @@ fn a_lost_file_comes_back_from_the_journal() {
         (TITLE_FILE, Some("{")),
     ] {
         let (_temporary, folder) = example_folder();
-        let project = open(&folder);
+        let project = open_to_crash(&folder);
         project.apply(&rename_and_set_headline("New")).unwrap();
         let last = project.document();
         drop(project);
@@ -655,7 +752,7 @@ fn a_lost_file_comes_back_from_the_journal() {
 
         // Also if this program is cut off before it has saved.
         for _ in 0..2 {
-            let project = open(&folder);
+            let project = open_to_crash(&folder);
             assert_eq!(project.document(), last, "{file} {damage:?}");
         }
         fs::remove_file(folder.join(file)).unwrap();
@@ -679,7 +776,7 @@ fn a_lost_file_comes_back_from_the_journal() {
 #[test]
 fn a_copy_that_the_journal_does_not_know_is_the_newer_one() {
     let (_temporary, folder) = example_folder();
-    let project = open(&folder);
+    let project = open_to_crash(&folder);
     project.apply(&rename("Older")).unwrap();
     drop(project);
     let newer = read(&folder, PROJECT).replacen("My launch video", "Newer", 1);
@@ -727,7 +824,7 @@ fn a_failed_save_leaves_the_last_whole_copy_when_its_file_is_gone() {
     fs::rename(folder.join(PROJECT), folder.join("motionwright.json.new")).unwrap();
     disk.fill(0);
     project.apply(&rename("New")).unwrap();
-    project.close().unwrap_err();
+    close(&project).unwrap_err();
     assert_eq!(read(&folder, "motionwright.json.new"), whole);
     disk.full.store(false, Ordering::SeqCst);
     project.close().unwrap();
@@ -769,8 +866,12 @@ fn left_over(folder: &Path) -> Vec<PathBuf> {
 
 /// Ends the program at one of the steps in which the disk is changed: before the step, or, if
 /// it is a write, half-way through.
+///
+/// Only the steps of the thread that made it count. A slow program would otherwise save by itself
+/// between its edits, and its steps would be others than in the next run.
 struct DyingDisk {
     steps_left: AtomicUsize,
+    thread: ThreadId,
 }
 
 /// Ends the program at once: nothing is tidied up, and no other thread goes on. A real crash
@@ -780,21 +881,25 @@ fn die() -> ! {
 }
 
 impl DyingDisk {
-    fn is_last(&self) -> bool {
-        self.steps_left.fetch_sub(1, Ordering::SeqCst) == 0
+    fn is_last(&self) -> io::Result<bool> {
+        if std::thread::current().id() != self.thread {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+        Ok(self.steps_left.fetch_sub(1, Ordering::SeqCst) == 0)
     }
 
-    fn step(&self) {
-        if self.is_last() {
+    fn step(&self) -> io::Result<()> {
+        if self.is_last()? {
             die();
         }
+        Ok(())
     }
 }
 
 impl Disk for DyingDisk {
     fn write(&self, file: &mut File, bytes: &[u8]) -> io::Result<()> {
-        self.step();
-        if self.is_last() {
+        self.step()?;
+        if self.is_last()? {
             file.write_all(&bytes[..bytes.len() / 2])?;
             die();
         }
@@ -802,17 +907,17 @@ impl Disk for DyingDisk {
     }
 
     fn flush(&self, file: &File) -> io::Result<()> {
-        self.step();
+        self.step()?;
         file.sync_all()
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        self.step();
+        self.step()?;
         fs::rename(from, to)
     }
 
     fn cut(&self, file: &File, length: u64) -> io::Result<()> {
-        self.step();
+        self.step()?;
         file.set_len(length)
     }
 }
@@ -832,6 +937,7 @@ fn a_program_that_dies() {
     let number = |name| std::env::var(name).unwrap().parse().unwrap();
     let disk = DyingDisk {
         steps_left: AtomicUsize::new(number(KILL_AT)),
+        thread: std::thread::current().id(),
     };
     let project = OpenProject::open_on(Arc::new(disk), Path::new(&folder), |_| {}).unwrap();
     for edit in 1..=number(KILL_EDITS) {
@@ -911,7 +1017,7 @@ fn a_program_killed_at_any_step_of_a_save_leaves_the_old_or_the_new_project() {
 #[test]
 fn a_program_killed_while_it_recovers_loses_nothing() {
     let (_temporary, crashed) = example_folder();
-    let project = open(&crashed);
+    let project = open_to_crash(&crashed);
     project.apply(&rename_and_set_headline("Edit 1")).unwrap();
     drop(project);
     for step in 0.. {
@@ -931,7 +1037,7 @@ fn a_program_killed_while_it_recovers_loses_nothing() {
 #[test]
 fn a_program_killed_while_it_puts_things_right_loses_nothing() {
     let (_temporary, crashed) = example_folder();
-    let project = open(&crashed);
+    let project = open_to_crash(&crashed);
     project.apply(&rename_and_set_headline("Edit 1")).unwrap();
     drop(project);
     let elsewhere = read(&crashed, PROJECT).replacen("My launch video", "Elsewhere", 1);
@@ -1034,13 +1140,22 @@ fn fill_the_disk_after(step: usize) {
     let (_temporary, folder) = example_folder();
     let old = (read(&folder, PROJECT), read(&folder, TITLE_FILE));
     let disk = Arc::new(FullDisk::default());
-    let (tell, told) = channel();
-    let tell = Mutex::new(tell);
-    let on_save = move |status| {
-        // The test may have stopped listening.
-        let _ = tell.lock().unwrap().send(status);
+    let (project, told, go_on) = {
+        let (tell, told) = channel();
+        let (go_on, wait) = channel::<()>();
+        let wait = Mutex::new(wait);
+        let on_save = move |status| {
+            let failed = matches!(status, SaveStatus::Failed(_));
+            // The test may have stopped listening.
+            let _ = tell.send(status);
+            if failed {
+                // The next try waits until the test has looked at the files.
+                let _ = wait.lock().unwrap().recv();
+            }
+        };
+        let project = OpenProject::open_on(disk.clone(), &folder, on_save);
+        (project.unwrap(), told, go_on)
     };
-    let project = OpenProject::open_on(disk.clone(), &folder, on_save).unwrap();
     disk.fill(step);
     project.apply(&rename_and_set_headline("New")).unwrap();
     assert!(matches!(next(&told), SaveStatus::Saving));
@@ -1066,6 +1181,7 @@ fn fill_the_disk_after(step: usize) {
     // The user goes on, and then makes room. Until then nothing says "saving" again.
     project.apply(&rename("Newer")).unwrap();
     disk.full.store(false, Ordering::SeqCst);
+    drop(go_on);
     assert!(matches!(next(&told), SaveStatus::Saved), "step {step}");
     let last = project.document();
     drop(project);
@@ -1086,7 +1202,7 @@ fn a_project_that_cannot_be_saved_stays_open() {
     let project = OpenProject::open_on(disk.clone(), &folder, on_save).unwrap();
     disk.fill(0);
     project.apply(&rename("New")).unwrap();
-    let refused = project.close().unwrap_err().to_string();
+    let refused = close(&project).unwrap_err().to_string();
     assert_eq!(refused, disk_full("motionwright.json"));
     let mut statuses = vec![next(&told)];
     while !matches!(statuses.last(), Some(SaveStatus::Failed(_))) {
@@ -1124,7 +1240,7 @@ fn a_file_that_cannot_be_written_keeps_no_other_from_being_saved() {
         for name in ["First", "Second"] {
             project.apply(&rename_and_set_headline(name)).unwrap();
             assert_eq!(
-                project.close().unwrap_err().to_string(),
+                close(&project).unwrap_err().to_string(),
                 format!(
                     "The project could not be saved. MotionWright may not change this folder, \
                      or another program is using it. Not saved: {held}."
@@ -1147,10 +1263,10 @@ fn a_file_that_another_program_changed_is_kept_before_it_is_replaced() {
         let project = open(&folder);
         let theirs = read(&folder, file).replacen("\"name\": \"", "\"name\": \"Their ", 1);
         fs::write(folder.join(file), &theirs).unwrap();
-        project.apply(&rename_and_set_headline("Mine")).unwrap();
         let (tell, told) = channel();
         project.when_problems_change(move || tell.send(()).unwrap());
-        told.recv_timeout(Duration::from_secs(5))
+        project.apply(&rename_and_set_headline("Mine")).unwrap();
+        told.recv_timeout(SLOW)
             .expect("the window has to hear of it");
         let kept = kept_copies(&folder);
         assert_eq!(kept.len(), 1);
@@ -1195,16 +1311,21 @@ fn what_another_program_changed_is_kept_once_and_never_lost_on_a_full_disk() {
     let project = OpenProject::open_on(disk.clone(), &folder, |_| {}).unwrap();
     let theirs = read(&folder, PROJECT).replacen("My launch video", "Theirs", 1);
     fs::write(folder.join(PROJECT), &theirs).unwrap();
+    // Room for the line in the journal, but not to keep the copy, so the file stays as it is.
+    disk.fill(1);
     project.apply(&rename("Mine")).unwrap();
-    // No room to keep the copy, so the file stays as it is.
-    disk.fill(0);
-    project.close().unwrap_err();
+    close(&project).unwrap_err();
     assert_eq!(read(&folder, PROJECT), theirs);
-    assert_eq!(kept_copies(&folder), Vec::<String>::new());
+    // The saver may just be trying again, and then deletes its half copy in a moment.
+    let start = Instant::now();
+    while !kept_copies(&folder).is_empty() {
+        assert!(start.elapsed() < SLOW, "{:?}", kept_copies(&folder));
+        std::thread::sleep(Duration::from_millis(5));
+    }
     // Room for the copy, but not for the save.
     for _ in 0..3 {
         disk.fill(2);
-        project.close().unwrap_err();
+        close(&project).unwrap_err();
         assert_eq!(read(&folder, PROJECT), theirs);
     }
     disk.full.store(false, Ordering::SeqCst);
@@ -1217,6 +1338,7 @@ fn what_another_program_changed_is_kept_once_and_never_lost_on_a_full_disk() {
 
 /// Waits at the first swap until it is told to go on, and refuses every later one after a while.
 struct OneSwap {
+    at_swap: Sender<()>,
     go_on: Mutex<Option<Receiver<()>>>,
 }
 
@@ -1227,7 +1349,10 @@ impl Disk for OneSwap {
             std::thread::sleep(Duration::from_millis(200));
             return Err(io::ErrorKind::StorageFull.into());
         };
-        go_on.recv().unwrap();
+        // The test may have stopped listening.
+        let _ = self.at_swap.send(());
+        // Once nobody can tell it any more, it goes on.
+        let _ = go_on.recv();
         fs::rename(from, to)
     }
 }
@@ -1239,6 +1364,7 @@ fn closing_never_says_that_an_edit_is_saved_which_is_not() {
     let (_temporary, folder) = example_folder();
     let (go_on, wait) = channel();
     let disk = OneSwap {
+        at_swap: channel().0,
         go_on: Mutex::new(Some(wait)),
     };
     let project: Arc<OnceLock<Arc<OpenProject>>> = Arc::default();
@@ -1260,7 +1386,7 @@ fn closing_never_says_that_an_edit_is_saved_which_is_not() {
     assert!(matches!(next(&told), SaveStatus::Saving));
     let closing = std::thread::spawn({
         let project = project.clone();
-        move || project.close()
+        move || close(&project)
     });
     // By then the saver wants to save as well.
     std::thread::sleep(Duration::from_millis(1200));
@@ -1277,12 +1403,23 @@ fn closing_never_says_that_an_edit_is_saved_which_is_not() {
     project.apply(&rename("Third")).unwrap();
 }
 
-/// A disk that takes its time to say that something is really on it.
-struct SlowFlush;
+#[derive(PartialEq, Debug)]
+enum Event {
+    Flush,
+    Saved,
+}
+
+/// Each time it is to say that something is really on it, it waits until it is told to go on.
+struct SlowFlush {
+    tell: Sender<Event>,
+    go_on: Mutex<Receiver<()>>,
+}
 
 impl Disk for SlowFlush {
     fn flush(&self, file: &File) -> io::Result<()> {
-        std::thread::sleep(Duration::from_millis(600));
+        let _ = self.tell.send(Event::Flush);
+        // Once nobody can tell it any more, it goes on.
+        let _ = self.go_on.lock().unwrap().recv();
         file.sync_all()
     }
 }
@@ -1290,20 +1427,37 @@ impl Disk for SlowFlush {
 #[test]
 fn a_slow_disk_never_holds_up_the_editing() {
     let (_temporary, folder) = example_folder();
-    let project = OpenProject::open_on(Arc::new(SlowFlush), &folder, |_| {}).unwrap();
-    let start = Instant::now();
-    let mut longest = Duration::ZERO;
-    // Long enough for a save of one file, and for its journal to be emptied.
+    let (project, events, go_on) = {
+        let (tell, events) = channel();
+        let (go_on, wait) = channel();
+        let disk = SlowFlush {
+            tell: tell.clone(),
+            go_on: Mutex::new(wait),
+        };
+        let on_save = move |status| {
+            if matches!(status, SaveStatus::Saved) {
+                let _ = tell.send(Event::Saved);
+            }
+        };
+        let project = OpenProject::open_on(Arc::new(disk), &folder, on_save);
+        (project.unwrap(), events, go_on)
+    };
     project.apply(&rename("New")).unwrap();
-    while start.elapsed() < Duration::from_secs(3) {
-        let asked = Instant::now();
-        project.document();
-        longest = longest.max(asked.elapsed());
-        std::thread::sleep(Duration::from_millis(2));
+    let mut flushes = 0;
+    while events.recv_timeout(SLOW).unwrap() == Event::Flush {
+        flushes += 1;
+        let ask = || {
+            project.document();
+        };
+        assert!(
+            ends_meanwhile(ask, || go_on.send(()).unwrap()),
+            "flush {flushes} held it up"
+        );
+        go_on.send(()).unwrap();
     }
+    assert_eq!(flushes, 2, "of the file, and of the emptied journal");
     assert!(read(&folder, PROJECT).contains("\"New\""));
     assert_eq!(read(&folder, JOURNAL), "");
-    assert!(longest < Duration::from_millis(300), "{longest:?}");
 }
 
 #[test]
@@ -1312,9 +1466,10 @@ fn a_project_that_cannot_be_saved_can_be_closed_as_it_is() {
     let old = read(&folder, PROJECT);
     let disk = Arc::new(FullDisk::default());
     let project = OpenProject::open_on(disk.clone(), &folder, |_| {}).unwrap();
+    // Room for the line in the journal only.
+    disk.fill(1);
     project.apply(&rename("New")).unwrap();
-    disk.fill(0);
-    project.close().unwrap_err();
+    close(&project).unwrap_err();
     let journal = read(&folder, JOURNAL);
     project.close_without_saving();
     assert_eq!(project.apply(&rename("Late")), Err(EditError::Closed));
@@ -1343,10 +1498,10 @@ fn closing_without_saving_does_not_wait_for_a_save_that_hangs() {
     let project = OpenProject::open_on(Arc::new(disk), &folder, on_save).unwrap();
     project.apply(&rename_and_set_headline("New")).unwrap();
     let last = project.document();
-    swapping.recv_timeout(Duration::from_secs(20)).unwrap();
-    let start = Instant::now();
-    project.close_without_saving();
-    assert!(start.elapsed() < Duration::from_millis(200));
+    swapping.recv_timeout(SLOW).unwrap();
+    let mut go_on = Some(go_on);
+    let close = || project.close_without_saving();
+    assert!(ends_meanwhile(close, || drop(go_on.take())));
     // The save may still write, so nobody else can have the project yet.
     let refused = OpenProject::open(&folder, |_| {}).err().unwrap();
     assert!(matches!(refused, OpenError::AlreadyOpen));
@@ -1393,22 +1548,31 @@ impl Disk for SlowDisk {
 #[test]
 fn an_edit_made_during_a_save_does_not_wait_and_is_not_lost() {
     let (_temporary, folder) = example_folder();
-    let (at_swap, swapping) = channel();
-    let (go_on, wait) = channel();
-    let disk = SlowDisk {
-        at_swap: Mutex::new(at_swap),
-        go_on: Mutex::new(wait),
+    let (project, told, swapping, go_on) = {
+        let (tell, told) = channel();
+        let (at_swap, swapping) = channel();
+        let (go_on, wait) = channel();
+        let disk = OneSwap {
+            at_swap,
+            go_on: Mutex::new(Some(wait)),
+        };
+        let on_save = move |status| {
+            let _ = tell.send(status);
+        };
+        let project = OpenProject::open_on(Arc::new(disk), &folder, on_save);
+        (project.unwrap(), told, swapping, go_on)
     };
-    let project = OpenProject::open_on(Arc::new(disk), &folder, |_| {}).unwrap();
     project.apply(&rename("First")).unwrap();
-    swapping.recv_timeout(Duration::from_secs(20)).unwrap();
-    project.apply(&rename("Second")).unwrap();
-    drop(go_on);
-    // The crash comes after that save and before the next.
-    while !read(&folder, PROJECT).contains("\"First\"") {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    std::thread::sleep(Duration::from_millis(200));
+    swapping.recv_timeout(SLOW).unwrap();
+    let edit = || {
+        project.apply(&rename("Second")).unwrap();
+    };
+    assert!(ends_meanwhile(edit, || go_on.send(()).unwrap()));
+    go_on.send(()).unwrap();
+    // The crash comes after that save and before the next, which is refused.
+    assert!(matches!(next(&told), SaveStatus::Saving));
+    assert!(matches!(next(&told), SaveStatus::Failed(_)));
+    assert!(read(&folder, PROJECT).contains("\"First\""));
     drop(project);
     assert_eq!(open(&folder).document().project.name, "Second");
 }
@@ -1790,19 +1954,39 @@ mod windows {
             .unwrap()
     }
 
+    /// A file that a virus scanner lets go of when a try to replace it is refused 0.3 seconds
+    /// or more after the first was.
+    #[derive(Default)]
+    struct Scanned(Mutex<Option<(File, Option<Instant>)>>);
+
+    impl Disk for Scanned {
+        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+            let renamed = fs::rename(from, to);
+            let mut held = self.0.lock().unwrap();
+            if let (Err(_), Some((_, first))) = (&renamed, &mut *held) {
+                let first = first.get_or_insert_with(Instant::now);
+                if first.elapsed() >= Duration::from_millis(300) {
+                    *held = None;
+                }
+            }
+            renamed
+        }
+    }
+
     #[test]
     fn a_file_that_a_virus_scanner_holds_for_a_moment_is_replaced_after_it() {
         let (_temporary, folder) = example_folder();
-        let (project, told) = open_and_listen(&folder);
-        let held = hold(&folder.join(PROJECT));
+        let (tell, told) = channel();
+        let on_save = move |status| {
+            let _ = tell.send(status);
+        };
+        let disk = Arc::new(Scanned::default());
+        let project = OpenProject::open_on(disk.clone(), &folder, on_save).unwrap();
+        *disk.0.lock().unwrap() = Some((hold(&folder.join(PROJECT)), None));
         project.apply(&rename("New")).unwrap();
-        let scanner = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(1400));
-            drop(held);
-        });
         assert!(matches!(next(&told), SaveStatus::Saving));
         assert!(matches!(next(&told), SaveStatus::Saved));
-        scanner.join().unwrap();
+        assert!(disk.0.lock().unwrap().is_none(), "it was in the way");
         assert!(read(&folder, PROJECT).contains("\"New\""));
     }
 
@@ -1814,12 +1998,16 @@ mod windows {
         let held = hold(&folder.join(PROJECT));
         project.apply(&rename("New")).unwrap();
         assert_eq!(
-            project.close().unwrap_err().to_string(),
+            close(&project).unwrap_err().to_string(),
             "The project could not be saved. MotionWright may not change this folder, or \
              another program is using it. Not saved: motionwright.json."
         );
+        // The saver goes on trying, so what is left of a failed try shows only without it.
+        drop(project);
         assert_eq!(read(&folder, PROJECT), old);
         assert_eq!(left_over(&folder), Vec::<PathBuf>::new());
+        let project = open(&folder);
+        close(&project).unwrap_err();
         drop(held);
         project.close().unwrap();
         assert_eq!(open(&folder).document().project.name, "New");

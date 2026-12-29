@@ -1,4 +1,4 @@
-//! Keeps a project from being open twice.
+//! Keeps a folder from being used by two programs at once.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
@@ -7,14 +7,14 @@ use std::time::Duration;
 
 use crate::disk::patiently;
 
-/// Held while a project is open. The operating system lets go of it when the app ends, however
-/// it ends. The file stays, and means nothing by itself.
-pub(crate) struct ProjectLock {
+/// Held while a folder is in use, as a project's is while it is open. The operating system lets go
+/// of it when the app ends, however it ends. The file stays, and means nothing by itself.
+pub struct FileLock {
     _file: File,
 }
 
-impl ProjectLock {
-    /// `None` if another program, or this one, holds the lock.
+impl FileLock {
+    /// Makes the file if it is not there. `None` if another program, or this one, holds the lock.
     pub fn take(path: &Path) -> io::Result<Option<Self>> {
         let file = patiently(|| {
             let mut options = OpenOptions::new();

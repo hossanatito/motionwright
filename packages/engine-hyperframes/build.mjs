@@ -4,7 +4,7 @@ import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
-import { findLicences } from "./licences.mjs";
+import { findFontLicences, findLicences } from "./licences.mjs";
 import { ASSETS } from "./src/assets.ts";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
@@ -44,6 +44,9 @@ const licences = await findLicences({
   runtime: await ASSETS["hyperframes.js"](),
 });
 await writeFile(join(out, "licences.json"), `${JSON.stringify(licences, null, 2)}\n`);
+// The app ships the fonts beside the plugin, and gives their folder as `fontsDir`.
+const fontLicences = await findFontLicences(join(here, "fonts"));
+await writeFile(join(out, "font-licences.json"), `${JSON.stringify(fontLicences, null, 2)}\n`);
 
 const { name, version, license, type } = JSON.parse(await readFile(join(here, "package.json")));
 const built = { name, version, license, private: true, type, exports: { ".": "./lib/index.js" } };

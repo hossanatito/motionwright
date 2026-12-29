@@ -21,13 +21,14 @@ mod validate;
 
 pub use apply::{Document, EditError, apply};
 #[doc(hidden)]
-pub use disk::Disk;
+pub use disk::{Disk, patiently};
 pub use edit::{Edit, EditRequest};
 pub use graphic::{
     ChoiceOption, EngineRef, Graphic, Setting, SettingGroup, SettingKind, SettingValue,
 };
 pub use history::History;
 pub use load::{LoadError, parse_graphic, parse_project};
+pub use lock::FileLock;
 pub use names::{is_same_file, safe_name};
 pub use project::{
     Clip, ClipId, ClipSource, FORMAT_VERSION, Fit, FrameRate, Frames, GraphicId, MediaId,
