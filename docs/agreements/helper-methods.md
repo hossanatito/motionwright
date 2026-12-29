@@ -47,4 +47,4 @@ while let Some(progress) = job.progress().recv().await {
 let answer = job.finished().await;
 ```
 
-After `cancel`, `finished` answers `HelperError::Cancelled` once the work has stopped, so its `output` may then be used again. If the work was done before the cancel arrived, the result comes as usual.
+After `cancel`, `finished` answers `HelperError::Cancelled` once the work has stopped, or 6 seconds later if it has not. If the work was done before the cancel arrived, the result comes as usual.

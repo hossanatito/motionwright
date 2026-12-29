@@ -196,7 +196,6 @@ export function defineEngineTests(
         templates: expect.any(Array),
       });
       const { templates } = engine.manifest;
-      expect(templates.length, "templates to start from").toBeGreaterThan(0);
       expect(new Set(templates.map(({ id }) => id)).size).toBe(templates.length);
       for (const listed of templates) {
         expect(listed).toEqual({

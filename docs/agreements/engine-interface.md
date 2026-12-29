@@ -39,7 +39,7 @@ The app calls all of this through its helper. [Helper methods](helper-methods.md
 
 ### Templates
 
-`templates` in the manifest lists what people can start a graphic from, in the order they are shown. There is at least one. Each has the `id` that `create` takes, a `name` for people, and its length in `seconds`; the app turns that into frames and gives it to `create`. A template that is only for tests is not listed.
+`templates` in the manifest lists what people can start a graphic from, in the order they are shown. Each has the `id` that `create` takes, a `name` for people, and its length in `seconds`; the app turns that into frames and gives it to `create`. A template that is only for tests is not listed.
 
 ### Describing
 
@@ -67,7 +67,6 @@ The value of an `image` setting is a path with forward slashes:
 ### Rendering
 
 - **Scale.** A render or a still has `size` times `scale` pixels. The scale is 1 or 2, and 1 if it is left out. The layout is that of `size` at both: text breaks in the same places, and something 10 pixels wide in a picture of 1920×1080 is 20 wide at scale 2. Shrunk to half, the picture at scale 2 looks like the one at scale 1. Drawing at twice the device scale does this; making the page twice as big does not. `preparePreview` disregards the scale.
-
 - `from` is included and `to` is not: 5 to 15 is ten frames.
 - The app asks `render` and `still` only for frames inside the graphic, 0 to its length less 1. Where a clip is longer, the app repeats the last frame itself.
 - The background is transparent, in renders and in stills.
