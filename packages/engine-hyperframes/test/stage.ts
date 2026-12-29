@@ -189,6 +189,8 @@ export interface Layout {
   }[];
   /** Whatever else words must not touch: pictures, and a corner that is turned over. */
   things: { what: string; box: Box }[];
+  /** Leaves with a colour of their own and nothing on them. */
+  bare: string[];
 }
 
 /** Runs in the page, so that a frame does not have to wait for this program. */
@@ -269,10 +271,21 @@ async function measure(frames: number[]): Promise<{ frame: number; layout: Layou
     const things = [...stage.querySelectorAll("img, [data-thing]")]
       .filter((element) => isSeen(element) && element.getClientRects().length > 0)
       .map((element) => ({ what: nameOf(element), box: boxOf(element.getBoundingClientRect()) }));
+    // The ground of an end card is as wide as the picture, and may be without words.
+    const bare = [...stage.querySelectorAll("*:not([data-thing], [data-thing] *)")]
+      .filter((element) => isSeen(element) && isPainted(element))
+      .filter((element) => element.getBoundingClientRect().width < innerWidth - 1)
+      .filter((element) => {
+        const { left, right, top, bottom } = element.getBoundingClientRect();
+        const isOn = (box: Box) =>
+          box.left < right && box.right > left && box.top < bottom && box.bottom > top;
+        return ![...texts.flatMap(({ runs }) => runs), ...things.map(({ box }) => box)].some(isOn);
+      });
     return {
       picture: { left: 0, top: 0, right: innerWidth, bottom: innerHeight },
       texts,
       things,
+      bare: bare.map(nameOf),
     };
   };
 
@@ -292,8 +305,8 @@ async function measure(frames: number[]): Promise<{ frame: number; layout: Layou
 const MARGIN = 0.03;
 
 /** Everything that is wrong with a layout, in words. `values` are the texts that must be there. */
-export function faultsIn({ picture, texts, things }: Layout, values: Values): string[] {
-  const faults: string[] = [];
+export function faultsIn({ picture, texts, things, bare }: Layout, values: Values): string[] {
+  const faults = bare.map((what) => `${what} is there with nothing on it`);
   for (const [setting, words] of Object.entries(values)) {
     const found = texts.find((text) => text.setting === setting);
     if (words && found?.words !== words) faults.push(`${setting} does not show "${words}"`);

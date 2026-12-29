@@ -463,15 +463,21 @@ function leafContrast(setting: string): number {
   return 0;
 }
 
+const sourceOf = (id: StarterId) =>
+  readFile(new URL(`../templates/${id}/index.html`, import.meta.url), "utf8");
+
+test.each(STARTERS)("$id has nothing that differs from one drawing to the next", async ({ id }) => {
+  // Movement is by CSS animations alone, which follow the clock of the page.
+  const wrong = /Math\.random|Date\b|performance\.|setTimeout|setInterval|transition|https?:|gsap/i;
+  expect((await sourceOf(id)).match(wrong)?.[0]).toBeUndefined();
+});
+
 test("the part that all four share is the same in each", async () => {
   const shared = await Promise.all(
-    STARTERS.map(async ({ id }) => {
-      const page = await readFile(
-        new URL(`../templates/${id}/index.html`, import.meta.url),
-        "utf8",
-      );
-      return page.match(/\/\/ Shared from here[\s\S]*\/\/ to here\./)?.[0];
-    }),
+    STARTERS.map(
+      async ({ id }) =>
+        (await sourceOf(id)).match(/\/\/ Shared from here[\s\S]*\/\/ to here\./)?.[0],
+    ),
   );
   expect(shared[0]).toMatch(/requestAnimationFrame/);
   expect(new Set(shared).size).toBe(1);
