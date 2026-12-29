@@ -183,7 +183,13 @@ function stopFor(fault: Fault | undefined): void {
 const tooLong = (frame: number) =>
   `Frame ${frame} took too long to draw. One of the graphic's scripts may never end.`;
 
-/** Draws one frame and takes a picture of it, as a PNG with straight alpha. `fast` ones are larger. */
+/**
+ * Draws one frame and takes a picture of it, as a PNG with straight alpha. `fast` ones are larger.
+ *
+ * Nothing else may connect to a job's Chrome while it draws. Chrome drops a page's transparent
+ * background when another client disconnects from it, or when a second session is detached from the
+ * page. So the session of `ScriptFaults` stays attached until Chrome ends.
+ */
 export async function drawFrame(
   ctx: EngineContext,
   page: Page,

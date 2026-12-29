@@ -61,10 +61,15 @@
 
   /** What is wrong besides scripts: `{ kind, message, url, line }`, by kind of trouble. */
   const problems = [];
-  /** The scripts that have thrown, in the same form, and `during`: what the page was doing. */
+  /**
+   * The scripts that have thrown: the problem in the same form, what the page was doing `during`
+   * it, and the event that told of it.
+   */
   const faults = [];
   /** The same for each promise that was rejected and that nothing has caught yet. */
   const rejected = new Map();
+  /** A graphic says with `preventDefault()` that it has dealt with an error itself. */
+  const isOpen = ({ event }) => !event.defaultPrevented;
   const UNKNOWN = "It is in a file, but the browser does not say which.";
   let during = "One of the graphic's scripts failed as it started.";
   window.addEventListener(
@@ -76,7 +81,7 @@
         if (message.startsWith("ResizeObserver loop")) return;
         const place = isOwn(url) ? { url, line } : placeIn(error?.stack);
         const said = message === "Script error." ? UNKNOWN : message.replace(/^Uncaught /, "");
-        faults.push({ kind: "script", message: said, ...place, during });
+        faults.push({ problem: { kind: "script", message: said, ...place }, during, event });
         return;
       }
       const { currentSrc, src, href } = event.target;
@@ -85,11 +90,15 @@
     },
     true,
   );
-  window.addEventListener("unhandledrejection", ({ promise, reason }) => {
+  window.addEventListener("unhandledrejection", (event) => {
+    const { promise, reason } = event;
     const message = String(reason);
     // The same as `isStop` in faults.ts.
-    if (/^AbortError: (.*play\(\).*pause\(\)|The user aborted a request)/.test(message)) return;
-    rejected.set(promise, { kind: "script", message, ...placeIn(reason?.stack), during });
+    const isStop =
+      /^AbortError: (The play\(\) request was interrupted|The user aborted a request|Transition was skipped)/;
+    if (isStop.test(message)) return;
+    const problem = { kind: "script", message, ...placeIn(reason?.stack) };
+    rejected.set(promise, { problem, during, event });
   });
   window.addEventListener("rejectionhandled", ({ promise }) => rejected.delete(promise));
 
@@ -317,8 +326,15 @@
 
   window.motionwright = {
     problems,
-    faults,
-    rejected,
+    /** The scripts that have thrown, without those that the graphic has dealt with. */
+    faults: () => faults.filter(isOpen),
+    /** The promises that were rejected and that nothing has caught yet. */
+    rejected: () => [...rejected.keys()],
+    /** What is wrong with a promise that was rejected, if nothing has dealt with it since. */
+    rejection(promise) {
+      const fault = rejected.get(promise);
+      return fault && isOpen(fault) ? fault : undefined;
+    },
     browser,
 
     /**
@@ -332,7 +348,7 @@
         const problem = obstacle();
         if (problem) return problem;
         if (document.readyState === "complete" && isReady()) break;
-        const cause = faults[0] ?? [...rejected.values()][0];
+        const cause = [...faults, ...rejected.values()].find(isOpen)?.problem;
         if (spent() > (cause ? AFTER_A_FAULT : limit)) {
           const message = "The graphic did not get ready to be drawn in time.";
           return cause ?? { kind: "graphic", message };

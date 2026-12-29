@@ -79,12 +79,13 @@ export interface Fault {
 
 /**
  * Whether this only says that something was stopped before its end. HyperFrames pauses every video,
- * which rejects the promise of a `play()` just before. Cancelling an animation rejects its
- * `finished`. The same as in page/start.js.
+ * which rejects the promise of a `play()` just before. The second is what a cancelled animation's
+ * `finished` says, and the last a view transition that was skipped. The same as in page/start.js.
  */
 const isStop = (message: string) =>
-  message.startsWith("AbortError: The user aborted a request") ||
-  (message.startsWith("AbortError: ") && message.includes("play()") && message.includes("pause()"));
+  /^AbortError: (The play\(\) request was interrupted|The user aborted a request|Transition was skipped)/.test(
+    message,
+  );
 
 /** The nearest line of the graphic's own, rather than of what the plugin adds to its page. */
 function placeOf(

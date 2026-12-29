@@ -93,6 +93,28 @@ describe("a graphic that draws well is not refused", () => {
       `<video id="v" muted src="clip.webm"></video><script>v.play(); v.pause();</script>`,
     ],
     [
+      "a video that is told to play and then given another file",
+      `<video id="v" muted src="clip.webm"></video><script>v.play(); v.src = "clip.webm";</script>`,
+    ],
+    [
+      "a video that is told to play and then taken away",
+      `<video id="v" muted src="clip.webm"></video><script>v.play(); v.remove();</script>`,
+    ],
+    [
+      "a view transition that is skipped",
+      `<script>document.startViewTransition(() => {}).skipTransition()</script>`,
+    ],
+    [
+      "errors that it handles itself",
+      `<script>
+         addEventListener("error", (event) => event.preventDefault());
+         addEventListener("unhandledrejection", (event) => event.preventDefault());
+         Promise.reject(new Error("known"));
+         addEventListener("hf-seek", () => { setTimeout(() => { throw new Error("known") }) });
+         throw new Error("known");
+       </script>`,
+    ],
+    [
       "a promise that is rejected first and caught a little later",
       `<script>
          const load = Promise.reject(new Error("no such data"));
@@ -108,7 +130,7 @@ describe("a graphic that draws well is not refused", () => {
        </script>`,
     ],
   ])("%s", async (name, body) => {
-    const target = await newGraphic(name.slice(0, 20).trim(), { body });
+    const target = await newGraphic(name.replaceAll(" ", "").slice(-20), { body });
     const clip = join(target.folder, "src", "clip.webm");
     await run(project.ctx.ffmpegPath, [
       ...["-v", "error", "-f", "lavfi", "-i", "color=c=green:s=64x64:d=1"],

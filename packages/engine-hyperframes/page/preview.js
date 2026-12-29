@@ -4,7 +4,7 @@ import { followHost, reportProblem } from "./follow-page.js";
 const READY_LIMIT = 15_000;
 /** How long a promise that was rejected may still be caught, as in faults.ts. */
 const CATCH_LIMIT = 250;
-const { ready, faults, rejected, length, show } = window.motionwright;
+const { ready, faults, rejected, rejection, length, show } = window.motionwright;
 
 /** The message of a problem, with the file and line in the graphic's source if they are known. */
 const sentence = ({ message, url, line }) => {
@@ -20,20 +20,21 @@ const decoded = (path) => {
     return path;
   }
 };
-const failure = (fault) => `${fault.during} ${sentence(fault)}`;
+const failure = ({ during, problem }) => `${during} ${sentence(problem)}`;
 
 let reported = 0;
 /** The first script to have thrown since this was last asked, if one has. */
 const newFault = () => {
-  const fault = faults[reported];
-  reported = faults.length;
+  const found = faults();
+  const fault = found[reported];
+  reported = found.length;
   return fault;
 };
 
 /** Reports a rejected promise if nothing catches it in time. */
 const watch = (promise) => {
   setTimeout(() => {
-    const fault = rejected.get(promise);
+    const fault = rejection(promise);
     if (fault) reportProblem(failure(fault));
   }, CATCH_LIMIT);
 };
@@ -54,6 +55,6 @@ if (problem) {
   // What the graphic shows may still be of use, so the editor gets both.
   const fault = newFault();
   if (fault) reportProblem(failure(fault));
-  for (const promise of rejected.keys()) watch(promise);
+  for (const promise of rejected()) watch(promise);
   window.addEventListener("unhandledrejection", ({ promise }) => watch(promise));
 }
