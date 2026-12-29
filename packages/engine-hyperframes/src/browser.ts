@@ -130,7 +130,7 @@ export async function withGraphic<T>(
       // A page that is going away can no longer be answered, which is no trouble.
       await answer(root, request).catch(() => request.abort().catch(() => {}));
       unanswered.delete(request);
-      loading.answered++;
+      loading.answer(request.url());
     });
     const late = () => {
       // It may well be why the page is stuck, and says more than that it is.

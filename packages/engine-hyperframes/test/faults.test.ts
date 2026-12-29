@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -26,9 +27,17 @@ const { chrome, disk, ffmpeg } = vi.hoisted(() => ({
   },
   /**
    * While `busy`, nothing can be deleted. The file `slow` takes a moment to begin to be written.
-   * One whose name ends in `silent` is never read. `full` names what fails for lack of room.
+   * One whose name ends in `silent` is never read, and `asked` is told of each before it is read.
+   * `full` names what fails for lack of room.
    */
-  disk: { busy: false, slow: "", begun: () => {}, silent: "", full: "" },
+  disk: {
+    busy: false,
+    slow: "",
+    begun: () => {},
+    silent: "",
+    asked: (_file: string) => {},
+    full: "",
+  },
   /** An FFmpeg that is `stuck` never says that it has ended. */
   ffmpeg: { stuck: false },
 }));
@@ -58,10 +67,12 @@ vi.mock("node:fs/promises", async (original) => {
       }
       await real.writeFile(...args);
     },
-    readFile: (...args: Parameters<typeof real.readFile>) =>
-      disk.silent && String(args[0]).endsWith(disk.silent)
+    readFile: (...args: Parameters<typeof real.readFile>) => {
+      disk.asked(String(args[0]));
+      return disk.silent && String(args[0]).endsWith(disk.silent)
         ? new Promise(() => {})
-        : real.readFile(...args),
+        : real.readFile(...args);
+    },
   };
 });
 
@@ -129,6 +140,7 @@ afterEach(() => {
   disk.busy = false;
   disk.slow = "";
   disk.silent = "";
+  disk.asked = () => {};
   disk.full = "";
   ffmpeg.stuck = false;
   project.logged.length = 0;
@@ -345,7 +357,6 @@ test("a file that does not come in time stops the graphic from loading and is na
     source.replace('<img id="logo"', '<img src="slow.png" /><img id="logo"'),
   );
   await writeFile(join(folder, "src", "slow.png"), "a picture");
-  project.logged.length = 0;
   const found = await hyperframes.describe(ctx, { folder, frameRate: request.frameRate });
   // The log says how far it got, without the names of the graphic's files.
   const log = project.logged.join("\n");
@@ -356,7 +367,66 @@ test("a file that does not come in time stops the graphic from loading and is na
   expect(count("held")).toBe(count("asked for"));
   expect(count("answered")).toBe(count("held") - 1);
   expect(count("loaded")).toBe(count("answered"));
+  expect(log).toMatch(/1 not loaded: Image \(asked for after \d+\.\d s, held\)\./);
+  expect(log).toContain("0 held more than once");
+  expect(log).toContain("Chrome's network part answers");
+  expect(log).toMatch(/This is Chrome\/\d+\.|This is HeadlessChrome\/\d+\./);
   expect(log).not.toContain("slow.png");
   const message = 'The file "slow.png" took too long to load.';
   expect(found).toEqual({ settings: [], problems: [{ severity: "error", message }] });
 });
+
+test("a page that gives odd answers does not change what the user is told", async () => {
+  disk.silent = "slow.png";
+  const odd = `Object.defineProperty(document, "readyState", { get() { const a = {}; a.a = a; return a } })`;
+  const folder = await project.changedGraphic("odd", (source) =>
+    source.replace("<head>", `<head><script>${odd}</script><img src="slow.png" />`),
+  );
+  await writeFile(join(folder, "src", "slow.png"), "a picture");
+  const found = await hyperframes.describe(ctx, { folder, frameRate: request.frameRate });
+  const message = 'The file "slow.png" took too long to load.';
+  expect(found).toEqual({ settings: [], problems: [{ severity: "error", message }] });
+  expect(project.logged.join("\n")).toContain("The page cannot be asked");
+});
+
+// Windows has no signal that makes a program stand still.
+test.skipIf(process.platform === "win32")(
+  "the log can tell that Chrome's network part stands still",
+  async () => {
+    const folder = await project.changedGraphic("frozen", (source) =>
+      source.replace("<head>", '<head><script src="more.js"></script>'),
+    );
+    await writeFile(join(folder, "src", "more.js"), "window.more = true;");
+    let frozen = 0;
+    disk.asked = (file) => {
+      if (!file.endsWith("more.js") || frozen) return;
+      frozen = networkPartOf(chrome.last);
+      process.kill(frozen, "SIGSTOP");
+    };
+    try {
+      const found = await hyperframes.describe(ctx, { folder, frameRate: request.frameRate });
+      expect(found.problems).toMatchObject([{ message: expect.stringMatching(/did not finish/) }]);
+    } finally {
+      try {
+        if (frozen) process.kill(frozen, "SIGCONT");
+      } catch {
+        // It has ended with its Chrome.
+      }
+    }
+    const log = project.logged.join("\n");
+    expect(log).toMatch(/Script \(asked for after \d+\.\d s, held, answered\)/);
+    expect(log).toContain("Chrome's network part does not answer");
+  },
+);
+
+/** The id of the program in which this Chrome, and no other, does its loading. */
+function networkPartOf(browser: Browser | undefined): number {
+  const parent = browser?.process()?.pid;
+  const list = execFileSync("ps", ["-A", "-ww", "-o", "pid=,ppid=,args="], { encoding: "utf8" });
+  const line = list
+    .split("\n")
+    .map((text) => text.trim().split(/\s+/))
+    .find(([, of, ...args]) => Number(of) === parent && args.join(" ").includes("NetworkService"));
+  if (!line) throw new Error("Chrome has no network part");
+  return Number(line[0]);
+}
