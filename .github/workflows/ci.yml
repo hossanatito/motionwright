@@ -68,6 +68,9 @@ jobs:
       # As "pnpm test", but one package's failure keeps no other from being tested.
       - run: pnpm -r --no-bail test
         if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+      # The screens in a real browser, over a stand-in for the app. The Chrome is the machine's own.
+      - run: pnpm --filter @motionwright/desktop e2e
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
       - run: cargo fmt --all --check
         if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
       - run: cargo clippy --workspace --all-targets -- -D warnings
