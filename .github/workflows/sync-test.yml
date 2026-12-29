@@ -186,6 +186,42 @@ jobs:
             if (-not $part.windowThread.count) { throw 'The report does not say whether the window''s thread was held up.' }
           }
 
+      # Short, because this machine decodes in software either way: it can show that the argument
+      # reaches the second window's browser and which decoder that used, not what freezes a video.
+      - name: Find the cause, in short
+        timeout-minutes: 12
+        run: |
+          $report = Join-Path $env:REPORT_FOLDER 'cause.json'
+          $test = Start-Process $env:INSTALLED_APP -ArgumentList '--auto', "`"$report`"", '--find-cause', '--rounds', '1', '--seconds', '6' -PassThru
+          $null = $test.Handle # without this, PowerShell loses the exit code
+          $finished = $test.WaitForExit(10 * 60 * 1000)
+          if (-not $finished) { taskkill /PID $test.Id /T /F }
+
+          $text = Join-Path $env:REPORT_FOLDER 'cause.txt'
+          if (Test-Path $text) { Get-Content $text -Encoding utf8 | ForEach-Object { Write-Host $_ } }
+          if (-not $finished) { throw 'Finding the cause did not end within 10 minutes.' }
+          if (-not (Test-Path $report)) { throw "It ended with $($test.ExitCode) and wrote no report." }
+          if ($test.ExitCode -ne 0) { throw "It wrote a report but ended with $($test.ExitCode)." }
+          if (-not (Test-Path $text)) { throw 'Nothing was saved after the runs.' }
+          if ((Get-Item $text).Length -ge 40000) { throw "The text to copy has $((Get-Item $text).Length) bytes." }
+
+          $cause = Get-Content $report -Raw -Encoding utf8 | ConvertFrom-Json
+          if ($cause.stopped) { throw "It ended early: $($cause.stopped)" }
+          if ($cause.keptAwake -ne $true) { throw 'The computer was not kept awake.' }
+          if ($cause.checks.now.argument -ne $false) { throw 'The main window should run without the argument for software decoding.' }
+          $software = $cause.checks.software
+          if ($software.argument -ne $true) { throw 'The argument for software decoding is not in the second browser''s process.' }
+          if ($software.powerEfficient -ne $false) { throw "The second browser calls its decoding power efficient: '$($software.powerEfficient)'." }
+          foreach ($kind in 'live', 'live-software', 'rendered') {
+            $runs = @($cause.runs | Where-Object kind -eq $kind)
+            if ($runs.Count -ne 1) { throw "Expected one run of $kind, found $($runs.Count)." }
+            if ($runs[0].outcome -eq 'unusable') { throw "The run of $kind could not be used: $($runs[0].problem)" }
+            if (-not $runs[0].decoder.name) { throw "The browser did not name the decoder of the $kind run." }
+          }
+          foreach ($decoder in $software.decoder, ($cause.runs | Where-Object kind -eq 'live-software').decoder) {
+            if (-not $decoder.name -or $decoder.hardware -ne $false) { throw "The footage was not shown to be decoded in software: $($decoder | ConvertTo-Json -Compress)" }
+          }
+
       - name: Show the result
         if: always()
         run: |

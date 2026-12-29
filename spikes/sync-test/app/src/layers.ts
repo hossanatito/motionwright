@@ -103,6 +103,9 @@ export class VideoLayer implements Layer {
   readonly steering: Steering;
   readonly #frames = new FramesOnScreen();
   readonly #log = new VideoLog();
+  /** Told of every picture that comes, and how many ms its decoding took, when the browser says. */
+  onPicture: ((ms: number | undefined) => void) | null = null;
+  #held = false;
   /** The clock when it last asked the video to follow. */
   #clock: { position: number; at: number } | null = null;
 
@@ -119,10 +122,11 @@ export class VideoLayer implements Layer {
     video.preload = "auto";
     video.disablePictureInPicture = true;
     video.src = address;
-    const onFrame = (_now: number, { mediaTime, expectedDisplayTime }: VideoFrameCallbackMetadata) => {
+    const onFrame = (_now: number, { mediaTime, expectedDisplayTime, processingDuration }: VideoFrameCallbackMetadata) => {
       const frame = Math.round(mediaTime * FRAME_RATE);
       this.#frames.announce(frame, expectedDisplayTime);
       this.steering.announce(frame, expectedDisplayTime);
+      this.onPicture?.(processingDuration === undefined ? undefined : processingDuration * 1000);
       video.requestVideoFrameCallback(onFrame);
     };
     video.requestVideoFrameCallback(onFrame);
@@ -160,6 +164,19 @@ export class VideoLayer implements Layer {
   #counts() {
     const { totalVideoFrames, droppedVideoFrames } = this.element.getVideoPlaybackQuality();
     return { decoded: totalVideoFrames, dropped: droppedVideoFrames };
+  }
+
+  /** How many pictures were decoded since the video was made. */
+  get decoded(): number {
+    return this.#counts().decoded;
+  }
+
+  /** From now on the video plays as it is, whatever the clock says. */
+  hold(): void {
+    if (this.#held) return;
+    this.#held = true;
+    this.note("left alone from here on");
+    if (this.element.playbackRate !== 1) this.element.playbackRate = 1;
   }
 
   get shown(): number {
@@ -210,14 +227,14 @@ export class VideoLayer implements Layer {
     const now = performance.now();
     this.#clock = { position, at: now };
     this.noteIfStill();
-    if (video.seeking || video.ended) return;
+    if (this.#held || video.seeking || video.ended) return;
     const next = this.steering.decide({ now, position, currentTime: video.currentTime, rate: video.playbackRate });
     if (next === "seek") {
       video.onseeked = () => {
         this.steering.sought(performance.now());
         video.onseeked = null;
       };
-      const to = position + this.steering.aimSeconds;
+      const to = this.steering.target(position, video.duration);
       this.note(`jump asked, to ${to.toFixed(2)}, ${this.steering.jumpedBecause}`);
       video.playbackRate = 1;
       video.currentTime = to;

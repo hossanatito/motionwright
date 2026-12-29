@@ -3,6 +3,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 
+import type { PlayerEvent } from "./players.ts";
 import type { Machine } from "./report.ts";
 
 /** How the program answered the browser's requests for one file. */
@@ -43,6 +44,33 @@ export interface Host {
   /** Returns where the report was written. */
   saveReport(json: string): Promise<string>;
   finish(code: number): Promise<void>;
+
+  // The rest is for finding the cause of a freeze.
+
+  /** "software" in the second window, whose browser was started to decode video in software. */
+  role: "main" | "software";
+  /** Set when the program was started to find the cause by itself. */
+  autoCause: CauseSize | null;
+  /** Starts to listen anew to what this window's browser says of its players. Only those made from now on are told of in full. */
+  watchPlayers(): Promise<void>;
+  playerEvents(): Promise<PlayerEvent[]>;
+  /** Whether this window's browser process was started with the argument for software decoding. Null when that cannot be seen. */
+  softwareArgument(): Promise<boolean | null>;
+  /** From the main window: shows the second one in its place, has it do a task, and gives its answer. */
+  inSoftwareWindow(task: string): Promise<string>;
+  /** In the second window: waits for a task, and answers it. */
+  nextTask(): Promise<string>;
+  taskDone(answer: string): Promise<void>;
+  /** Keeps the computer awake and its screen on, or no longer. */
+  keepAwake(on: boolean): Promise<void>;
+  /** Replaces what was saved before of the same session, which is known by when it began. Returns where it is. */
+  saveCause(session: string, text: string): Promise<string>;
+}
+
+export interface CauseSize {
+  rounds: number;
+  /** Of each run. */
+  seconds: number;
 }
 
 declare global {
@@ -52,6 +80,9 @@ declare global {
     syncTestHost?: Host;
     /** Set by the program when it was started with `--auto`. */
     syncTestAuto?: boolean;
+    syncTestAutoCause?: CauseSize | null;
+    /** Set by the program in its second window. */
+    syncTestSoftware?: boolean;
   }
 }
 
@@ -70,6 +101,16 @@ const app: Host = {
   windowThreadWait: () => invoke("window_thread_wait"),
   saveReport: (json) => invoke("save_report", { json }),
   finish: (code) => invoke("finish", { code }),
+  role: window.syncTestSoftware ? "software" : "main",
+  autoCause: window.syncTestAutoCause ?? null,
+  watchPlayers: () => invoke("watch_players"),
+  playerEvents: () => invoke("player_events"),
+  softwareArgument: () => invoke("software_argument"),
+  inSoftwareWindow: (task) => invoke("in_software_window", { task }),
+  nextTask: () => invoke("next_task"),
+  taskDone: (answer) => invoke("task_done", { answer }),
+  keepAwake: (on) => invoke("keep_awake", { on }),
+  saveCause: (session, text) => invoke("save_cause", { session, text }),
 };
 
 export const host: Host = window.syncTestHost ?? app;

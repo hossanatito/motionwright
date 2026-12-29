@@ -13,6 +13,12 @@ const STALLED_AFTER_MS = 3 * FRAME_MS;
 /** Without enough frames for this long after a seek, they will not come by themselves. */
 const FLOWING_AFTER_MS = 3000;
 
+/** A jump goes no further ahead of the clock than this. One that takes longer lands behind, and near enough to try again from. */
+const FURTHEST_AIM_SECONDS = 3;
+/** After this many jumps in a row that all missed, the video first has to play evenly for a while. Each jump empties the decoder, so they may be what keeps it behind. */
+const MISSES_IN_A_ROW = 3;
+const EVEN_FOR_MS = 1000;
+
 /** How a video was kept on time during a run. Frames ahead of the clock are positive. */
 export interface SteeringNumbers {
   averageOffsetFrames: number;
@@ -45,8 +51,14 @@ export class Steering {
   #average: number | null = null;
   /** Since a seek: not enough frames have come yet to tell where it led. */
   #judging = false;
+  /** A seek was asked for and has not ended. */
+  #seeking = false;
+  /** How many seeks in a row led too far off, or to no frames. */
+  #missed = 0;
+  /** Since when new frames have come without a stop. */
+  #evenSince = 0;
   /** How far ahead of the clock the next seek should go, because the clock moves on until frames flow again. */
-  aimSeconds = 0.1;
+  #aimSeconds = 0.1;
   /** Why the last seek was asked for, for the report. */
   jumpedBecause: "no new frames" | "no frames after the last jump" | "too far off" = "too far off";
   #others: Steering[] = [];
@@ -70,11 +82,19 @@ export class Steering {
   begin(now: number): void {
     this.#forget(now);
     this.#judging = false;
+    this.#seeking = false;
+    this.#missed = 0;
   }
 
   /** The seek that `decide` asked for has ended. */
   sought(now: number): void {
     this.#forget(now);
+    this.#seeking = false;
+  }
+
+  /** Where the seek that `decide` asked for should go, in a clip of `length`, all in seconds. Never to the very end, where a video stops. */
+  target(position: number, length: number): number {
+    return Math.min(position + this.#aimSeconds, length - 0.5 / FRAME_RATE);
   }
 
   #forget(now: number): void {
@@ -97,6 +117,11 @@ export class Steering {
     while (this.#coming.length > 0 && this.#coming[0]!.at <= now) {
       const shown = this.#coming.shift()!;
       if (shown.at <= this.#since) continue;
+      if (this.#newest === null || shown.at - this.#newest.at > STALLED_AFTER_MS) {
+        this.#evenSince = shown.at;
+        // The first frame after a seek can stand alone for long, and then does not tell where the others are.
+        if (this.#judging) this.#recent = [];
+      }
       this.#recent.push(shown);
       this.#newest = shown;
       this.#noteOffset(aheadOf(shown));
@@ -105,11 +130,13 @@ export class Steering {
     }
     this.#recent = this.#recent.slice(-FRAMES_AVERAGED);
 
-    const next = this.#next(now, (currentTime - position) * FRAME_RATE, rate, position, aheadOf);
+    const wanted = this.#next(now, (currentTime - position) * FRAME_RATE, rate, position, aheadOf);
+    const next = wanted === "seek" && this.#missed >= MISSES_IN_A_ROW && !this.#playsEvenly(now) ? rate : wanted;
     if (next === "seek") {
       this.#counted.seeks++;
       this.#forget(now);
       this.#judging = true;
+      this.#seeking = true;
     } else if (next !== rate) {
       this.#counted.rateChanges++;
       this.#since = now;
@@ -118,16 +145,27 @@ export class Steering {
     return next;
   }
 
+  #playsEvenly(now: number): boolean {
+    return this.#newest !== null && now - this.#newest.at <= STALLED_AFTER_MS && now - this.#evenSince >= EVEN_FOR_MS;
+  }
+
   #next(now: number, claimed: number, rate: number, position: number, aheadOf: (shown: { frame: number; at: number }) => number): number | "seek" {
     this.#average = null;
+    if (this.#seeking) return rate;
     if (this.#judging) {
       // A seek empties the decoder, so its first frame can stand alone for a while. Another seek now
       // would only do the same again, and could go on for ever.
       this.jumpedBecause = "no frames after the last jump";
-      if (this.#recent.length < FRAMES_NEEDED) return now - this.#since > FLOWING_AFTER_MS ? "seek" : rate;
+      if (this.#recent.length < FRAMES_NEEDED) {
+        if (now - this.#since <= FLOWING_AFTER_MS) return rate;
+        this.#missed++;
+        return "seek";
+      }
       this.#judging = false;
+      const missedBy = this.#mean(aheadOf);
+      this.#missed = Math.abs(missedBy) > JUMP_FROM_FRAMES ? this.#missed + 1 : 0;
       // As far as it missed by, the next one has to go further, or less far.
-      this.aimSeconds = Math.max(0, this.aimSeconds - this.#mean(aheadOf) / FRAME_RATE);
+      this.#aimSeconds = Math.min(FURTHEST_AIM_SECONDS, Math.max(0, this.#aimSeconds - missedBy / FRAME_RATE));
     }
     // After a pause of the page the newest frame is old too, but then the next one is waiting to be shown.
     if (this.#newest !== null && now - this.#newest.at > STALLED_AFTER_MS && this.#coming.length === 0) {

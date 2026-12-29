@@ -59,7 +59,19 @@ At the top you will see one of these:
 
 The result holds the measurements, the date and time, and a description of your PC: processor, graphics chip, memory, screen, Windows version, whether it is plugged in and whether the sound is muted. It holds no name and no file of yours. Add whether you heard the clicks in time, and anything else you noticed.
 
-## 6. Remove them
+## 6. If the video froze: find the cause
+
+Only when the video stopped while the rest went on. It takes about 17 minutes and needs nobody.
+
+1. Plug the laptop in, leave it open, and close other programs. The sound may be off.
+2. Open the sync test and press **Find the cause**. It plays the same minute 15 times, in three different ways. It says which run it is at and how many minutes are left.
+3. Leave the laptop alone until the result appears. The window changes places with a second one now and then, and a run that freezes ends early; both are meant to happen. The screen stays on by itself.
+4. Press **Copy result** once and paste it in the chat. It holds all the runs.
+5. One time may not be enough. If the result says **please run it once more**, do that when it suits you and send that result too.
+
+If you have to stop, close the window. The finished runs are on your desktop, in **MotionWright freeze result**. Send that file instead.
+
+## 7. Remove them
 
 - **Windows 11:** **Settings → Apps → Installed apps**, find each name, press the three dots, then **Uninstall**.
 - **Windows 10:** **Settings → Apps → Apps & features**, press each name, then **Uninstall**.

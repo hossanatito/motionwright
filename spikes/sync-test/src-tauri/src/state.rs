@@ -1,10 +1,11 @@
-//! What Windows says about its sound and its power. Nothing means that it cannot tell.
+//! What Windows says about its sound and its power, where nothing means that it cannot tell, and
+//! asking it to stay awake.
 
 #[cfg(windows)]
-pub use on_windows::{on_battery, sound_muted, sound_output};
+pub use on_windows::{keep_awake, on_battery, sound_muted, sound_output};
 
 #[cfg(not(windows))]
-pub use elsewhere::{on_battery, sound_muted, sound_output};
+pub use elsewhere::{keep_awake, on_battery, sound_muted, sound_output};
 
 #[cfg(windows)]
 mod on_windows {
@@ -15,7 +16,10 @@ mod on_windows {
     use windows::Win32::System::Com::{
         CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
     };
-    use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    use windows::Win32::System::Power::{
+        ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, GetSystemPowerStatus,
+        SYSTEM_POWER_STATUS, SetThreadExecutionState,
+    };
 
     /// Whether there is anywhere to play sound.
     pub fn sound_output() -> Option<bool> {
@@ -50,6 +54,18 @@ mod on_windows {
         }
     }
 
+    /// Keeps the computer awake and its screen on, or no longer. Windows remembers this for the
+    /// thread that asks, so always ask on the same one, which must live on.
+    pub fn keep_awake(on: bool) -> bool {
+        let wanted = if on {
+            ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED
+        } else {
+            ES_CONTINUOUS
+        };
+        // SAFETY: it takes only flags. It gives the state before, or 0 when it failed.
+        unsafe { SetThreadExecutionState(wanted) }.0 != 0
+    }
+
     pub fn on_battery() -> Option<bool> {
         let mut status = SYSTEM_POWER_STATUS::default();
         // SAFETY: `status` is this call's own to write to.
@@ -64,6 +80,10 @@ mod on_windows {
 
 #[cfg(not(windows))]
 mod elsewhere {
+    pub fn keep_awake(_on: bool) -> bool {
+        false
+    }
+
     pub fn sound_output() -> Option<bool> {
         None
     }
@@ -79,6 +99,13 @@ mod elsewhere {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[cfg(windows)]
+    fn windows_can_be_kept_awake_and_let_go() {
+        assert!(super::keep_awake(true));
+        assert!(super::keep_awake(false));
+    }
+
     /// There is no telling what the machine that runs this is like, only that asking is safe.
     #[test]
     fn can_be_asked_again_and_again() {

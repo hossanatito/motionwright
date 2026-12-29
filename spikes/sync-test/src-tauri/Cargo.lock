@@ -1670,6 +1670,7 @@ name = "motionwright-sync-test"
 version = "0.0.0"
 dependencies = [
  "serde",
+ "serde_json",
  "sysinfo",
  "tauri",
  "tauri-build",

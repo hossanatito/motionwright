@@ -25,11 +25,13 @@ Set `PUPPETEER_SKIP_DOWNLOAD=1` before `npm ci` to stop a package fetching a sec
 
 ```
 npm run typecheck && npm run test:page
-node app/e2e/run.mjs --material <folder with 4-second material>              # checks the test in Chrome, and that it can fail
+node app/e2e/run.mjs --material <folder with 8-second material>              # checks the test in Chrome, and that it can fail
 node app/e2e/run.mjs --material app/public/material --once report.json       # one full run in Chrome
 npx tauri build --bundles nsis                                               # the installer, on Windows, with the material in place
 "MotionWright Sync Test.exe" --auto report.json                              # runs without a click
 ```
+
+"Find the cause" is a second button, for a PC on which the footage freezes. It plays the same minute in three ways, five times each: as in the test, with the footage decoded in software, and with rendered graphics. Nothing corrects the footage after its first stop. The runs in software happen in a second window with a browser of its own, because a browser takes `--disable-accelerated-video-decode` only when it starts. The browser itself says which decoder it used, and without proof of software decoding nothing is compared. By itself, and shorter: `--auto report.json --find-cause --rounds 1 --seconds 6`.
 
 The test hears its own clicks on their way to the sound output, not from the speakers, so it asks the person about those.
 

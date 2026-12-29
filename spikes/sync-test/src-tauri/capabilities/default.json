@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "What the test's window may call",
-  "windows": ["main"],
-  "permissions": ["allow-machine-info", "allow-capture", "allow-save-report", "allow-file-answers", "allow-watch-window-thread", "allow-window-thread-wait", "allow-finish"]
+  "description": "What the test's windows may call",
+  "windows": ["main", "software"],
+  "permissions": ["allow-machine-info", "allow-capture", "allow-save-report", "allow-file-answers", "allow-watch-window-thread", "allow-window-thread-wait", "allow-finish", "allow-watch-players", "allow-player-events", "allow-software-argument", "allow-in-software-window", "allow-next-task", "allow-task-done", "allow-keep-awake", "allow-save-cause"]
 }

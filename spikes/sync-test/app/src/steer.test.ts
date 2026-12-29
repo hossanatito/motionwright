@@ -70,7 +70,7 @@ class SimulatedVideo {
     const next = this.steering.decide({ now: at, position: at / 1000, currentTime: (this.#place + misleading) / 30, rate: this.#rate });
     if (next !== this.#rate) this.decisions.push({ at, next });
     this.#rate = next === "seek" ? 1 : next;
-    if (next === "seek") this.#seek = { doneAt: at + seekMs, to: at / FRAME_MS + this.steering.aimSeconds * 30 };
+    if (next === "seek") this.#seek = { doneAt: at + seekMs, to: this.steering.target(at / 1000, Infinity) * 30 };
     const standing = at < this.#heldUntil || (at >= stallAt && at < stallAt + stallMs);
     if (!standing) this.#place += (1000 / hz / FRAME_MS) * this.#rate;
   }
@@ -305,12 +305,67 @@ describe("Steering", () => {
       expect(lastOff).toBeLessThan(1500);
     });
 
-    it.each([40, 100, 500, 1000, 3000, 7000])("jumps no more often than needed after standing still for 1.5 seconds, when a jump takes %d ms", (seekMs) => {
-      for (const flowMs of [0, 50, 90, 120, 200, 500, 1000, 2000]) {
+    const flows = [0, 50, 90, 120, 200, 500, 1000, 2000];
+    /** A jump goes three seconds ahead at most and the rest is made up by speed, up to a second. So a slower one can never get there. */
+    const canGetThere = (seekMs: number, flowMs: number) => seekMs + flowMs < 4000;
+
+    it.each([40, 100, 500, 1000, 2000, 2500, 3000])("jumps no more often than needed after standing still for 1.5 seconds, when a jump takes %d ms", (seekMs) => {
+      for (const flowMs of flows.filter((flowMs) => canGetThere(seekMs, flowMs))) {
         const { jumps, lastOff } = hiccup(1500, seekMs, flowMs);
         // The first cannot know how long it will take. The second does.
         expect(jumps, `jumps, flowing after ${flowMs} ms`).toBeLessThanOrEqual(2);
         expect(lastOff, `last off, flowing after ${flowMs} ms`).toBeLessThan(4000 + 2 * (seekMs + flowMs));
+      }
+    });
+
+    it.each([2000, 2500, 3000, 7000])("keeps trying from close behind the clock when jumps are too slow to get there (%d ms and up)", (seekMs) => {
+      for (const flowMs of flows.filter((flowMs) => !canGetThere(seekMs, flowMs))) {
+        const video = new SimulatedVideo({ stallAt: 430, stallMs: 1500, seekMs, flowMs });
+        let furthestAhead = 0;
+        for (let at = 0; at < 60_000; at += 1000 / 60) {
+          video.refresh(at);
+          furthestAhead = Math.max(furthestAhead, video.shown - at / FRAME_MS);
+        }
+        expect(furthestAhead, `frames ahead, flowing after ${flowMs} ms`).toBeLessThanOrEqual(91);
+        const jumps = video.decisions.filter(({ next }) => next === "seek").map(({ at }) => at);
+        const soonest = Math.min(...jumps.slice(1).map((at, index) => at - jumps[index]!));
+        expect(soonest, `ms between jumps, flowing after ${flowMs} ms`).toBeGreaterThan(seekMs + flowMs);
+      }
+    });
+
+    it("lets footage play that starts to flow only after the time for trying again", () => {
+      // Every jump would empty the decoder once more just before its frames come, for ever.
+      const { jumps, lastOff } = hiccup(1500, 40, 3500);
+      expect(jumps).toBe(4);
+      expect(lastOff).toBeLessThan(20_000);
+    });
+
+    it.each([0, 1500])("jumps again after three misses only once the footage has played evenly for a second (stopping once more after %d ms)", (evenMs) => {
+      const steering = new Steering(60);
+      steering.begin(0);
+      const seeks: number[] = [];
+      let now = 0;
+      let frame = 0;
+      let framesUntil = Infinity;
+      let evenSince = 0;
+      // Every jump lands five seconds behind the clock.
+      for (now = 5000; now < 60_000 && seeks.length < 5; now += FRAME_MS) {
+        if (now < framesUntil) steering.announce(frame++, now);
+        else if (now > framesUntil + 300) [framesUntil, evenSince] = [Infinity, now];
+        const next = steering.decide({ now, position: now / 1000, currentTime: frame / 30, rate: 1 });
+        if (next !== "seek") continue;
+        seeks.push(now - evenSince);
+        steering.sought((now += 500));
+        frame = Math.round((now / 1000 - 5) * 30);
+        evenSince = now + FRAME_MS;
+        // After the third, it soon stands still again.
+        if (seeks.length === 3 && evenMs > 0) framesUntil = now + 500;
+      }
+      expect(seeks).toHaveLength(5);
+      for (const even of seeks.slice(1, 3)) expect(even).toBeLessThan(200);
+      for (const even of seeks.slice(3)) {
+        expect(even).toBeGreaterThan(990);
+        expect(even).toBeLessThan(1200);
       }
     });
 
@@ -320,6 +375,42 @@ describe("Steering", () => {
       const jumps = video.decisions.filter(({ next }) => next === "seek").map(({ at }) => at);
       expect(jumps.length).toBe(3);
       expect(jumps[1]! - jumps[0]!).toBeGreaterThan(3000);
+    });
+  });
+
+  describe("on the owner's laptop, where the decoder starved at 39.4 seconds", () => {
+    /** Second by second as in that log: asks to jump at `asked`, and shows `frame` and the next ones from `answered` on. */
+    const jump = (steering: Steering, answered: number, frame: number) => {
+      steering.sought(answered);
+      for (let index = 0; index < 3; index++) steering.announce(frame + index, answered + 1 + index * FRAME_MS);
+      const now = answered + 97;
+      return { now, position: now / 1000, currentTime: (frame + 3) / 30, rate: 1 };
+    };
+
+    it("never aims more than three seconds ahead of the clock, nor past the last frame", () => {
+      const steering = new Steering(60);
+      steering.begin(0);
+      showFrames(steering, 1, 6);
+      // The jump to 42.72 was asked at 42.202 and took 9.4 seconds. The next went to 61.09, past the end.
+      expect(steering.decide({ now: 42_202, position: 42.202, currentTime: 41.209, rate: 1 })).toBe("seek");
+      const after = jump(steering, 51_586, 1281);
+      expect(steering.decide(after)).toBe("seek");
+      const target = steering.target(after.position, 60);
+      expect(target).toBeGreaterThan(after.position);
+      expect(target).toBeLessThanOrEqual(after.position + 3);
+      expect(steering.target(59.5, 60)).toBeCloseTo(60 - 0.5 / 30, 5);
+      expect(steering.target(60, 60)).toBeLessThan(60);
+    });
+
+    it("asks for no jump while one is still being answered", () => {
+      const steering = new Steering(60);
+      steering.begin(0);
+      showFrames(steering, 1, 6);
+      expect(steering.decide({ now: 42_202, position: 42.202, currentTime: 41.209, rate: 1 })).toBe("seek");
+      for (let now = 42_219; now < 51_586; now += 100) {
+        expect(steering.decide({ now, position: now / 1000, currentTime: 42.717, rate: 1 })).toBe(1);
+      }
+      expect(steering.result().seeks).toBe(1);
     });
   });
 
