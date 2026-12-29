@@ -11,6 +11,7 @@ import type {
 import { FileAnswers, GraphicAnswers } from "./answers.ts";
 import { PlayClock } from "./clock.ts";
 import { GraphicLayer, type Layer, MediaLayer, type Moment } from "./layers.ts";
+import { LivePages } from "./pages.ts";
 import { LIVE_GRAPHICS } from "./playback.ts";
 import { keepFullRefresh, RefreshRate } from "./refresh.ts";
 import { clipsNear, covers, endOf, levels, type NearClip } from "./schedule.ts";
@@ -107,6 +108,7 @@ export function makeStage(
   let lastDrawn = 0;
   let lastRefresh = performance.now();
   let wasAway = false;
+  let hasRoom = true;
   /** What was last told of clips that have a problem. */
   const messages = new Map<ClipId, string>();
   const listeners = new Map<keyof StageEvents, Set<(payload: never) => void>>();
@@ -133,8 +135,8 @@ export function makeStage(
 
   // ---- What is on the stage ----
 
-  /** Whether nobody can see the window now. */
-  const isAway = (now: number) => document.hidden || now - lastRefresh > AWAY_AFTER_MS;
+  /** Whether nobody can see the stage now. The browser then draws no page that is in it. */
+  const isAway = (now: number) => document.hidden || now - lastRefresh > AWAY_AFTER_MS || !hasRoom;
 
   const redraw = () => {
     if (nextDraw !== 0 || isClosed) return;
@@ -159,6 +161,7 @@ export function makeStage(
     framesPerSecond,
     refresh: new RefreshRate(),
     group: new Set<Steering>(),
+    pages: new LivePages(),
     onChange: redraw,
   };
 
@@ -238,6 +241,7 @@ export function makeStage(
       style.opacity = String(isCovered ? levels(clip, frame).opacity : 1);
       layer.update(clip, moment);
     }
+    if (!isHidden) shared.pages.check(now);
     files.keepOnly(new Set(seen.flatMap(({ clip }) => mediaIdOf(clip))));
     graphics.keepOnly(new Set(seen.flatMap(({ clip }) => graphicIdOf(clip))));
     writeWords(near, now);
@@ -279,6 +283,7 @@ export function makeStage(
     const next = [width, height, across, down].join();
     if (next === size) return;
     size = next;
+    hasRoom = across > 0 && down > 0;
     const scale = Math.min(across / width, down / height) || 1;
     const [left, top] = [(across - width * scale) / 2, (down - height * scale) / 2];
     picture.style.width = `${width}px`;

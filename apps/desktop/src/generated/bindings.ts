@@ -321,9 +321,10 @@ export type GraphicPreview_Deserialize = {
 	key: string,
 	/**
 	 *  The page to show in a sandboxed frame. It speaks the messages of
-	 *  `docs/agreements/engine-interface.md`.
+	 *  `docs/agreements/engine-interface.md`. Nothing if there can be no live pages, because the
+	 *  computer let the app have no port. The render comes all the same.
 	 */
-	liveUrl: string,
+	liveUrl?: string | null,
 	/**
 	 *  The video that `GraphicRendered` would bring, if this key has been rendered already. No
 	 *  event follows then.
@@ -339,9 +340,10 @@ export type GraphicPreview_Serialize = {
 	key: string,
 	/**
 	 *  The page to show in a sandboxed frame. It speaks the messages of
-	 *  `docs/agreements/engine-interface.md`.
+	 *  `docs/agreements/engine-interface.md`. Nothing if there can be no live pages, because the
+	 *  computer let the app have no port. The render comes all the same.
 	 */
-	liveUrl: string,
+	liveUrl: string | null,
 	/**
 	 *  The video that `GraphicRendered` would bring, if this key has been rendered already. No
 	 *  event follows then.

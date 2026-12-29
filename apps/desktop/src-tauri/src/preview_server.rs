@@ -34,8 +34,8 @@ const CHUNK: usize = 256 * 1024;
 
 /// The app's state has one, as `State<'_, Arc<PreviewServer>>`.
 pub struct PreviewServer {
-    /// Nothing if the computer let us have no port.
-    port: Option<u16>,
+    /// If the computer let us have no port, why.
+    port: Result<u16, io::ErrorKind>,
     /// The file that keeps the port for the next start.
     last: Option<PathBuf>,
     /// The folder of each preview, by the random name that its address has.
@@ -63,7 +63,19 @@ impl PreviewServer {
     /// again if it is still free. It is one of the arguments of the window's browser, and WebView2
     /// refuses to start with other arguments while the browser of the last run is still ending.
     pub fn new(last: Option<&Path>) -> (Arc<PreviewServer>, Option<TcpListener>) {
-        let bind = |port: u16| TcpListener::bind((Ipv4Addr::LOCALHOST, port));
+        Self::with_port(last, |port| TcpListener::bind((Ipv4Addr::LOCALHOST, port)))
+    }
+
+    /// One that got no port.
+    #[cfg(test)]
+    pub fn without_port() -> Arc<PreviewServer> {
+        Self::with_port(None, |_| Err(io::ErrorKind::PermissionDenied.into())).0
+    }
+
+    fn with_port(
+        last: Option<&Path>,
+        bind: impl Fn(u16) -> io::Result<TcpListener>,
+    ) -> (Arc<PreviewServer>, Option<TcpListener>) {
         let last_port = last.and_then(|last| fs::read_to_string(last).ok()?.parse().ok());
         let listener = last_port
             .and_then(|port| bind(port).ok())
@@ -73,11 +85,8 @@ impl PreviewServer {
                 Ok((listener.local_addr()?.port(), listener))
             });
         let (port, listener) = match listener {
-            Ok((port, listener)) => (Some(port), Some(listener)),
-            Err(error) => {
-                log::error!("The preview server got no port: {:?}", error.kind());
-                (None, None)
-            }
+            Ok((port, listener)) => (Ok(port), Some(listener)),
+            Err(error) => (Err(error.kind()), None),
         };
         let folders = Mutex::default();
         let last = last.map(Path::to_owned);
@@ -89,9 +98,15 @@ impl PreviewServer {
         (Arc::new(server), listener)
     }
 
+    /// Why there is no server, if there is none. `new` cannot log it, because the log starts later.
+    pub fn refusal(&self) -> Option<String> {
+        let kind = self.port.err()?;
+        Some(format!("The preview server got no port: {kind:?}"))
+    }
+
     /// Only an app that goes on running does this. A second one ends before it serves anything.
     fn keep_port(&self) {
-        if let (Some(last), Some(port)) = (&self.last, self.port) {
+        if let (Some(last), Ok(port)) = (&self.last, self.port) {
             // Without the file only a start right after the last end can go wrong.
             let _ = last.parent().map(fs::create_dir_all);
             let _ = fs::write(last, port.to_string());
@@ -110,15 +125,16 @@ impl PreviewServer {
         }
         let dev_url = config.build.dev_url.as_ref().filter(|_| is_dev);
         let dev_host = dev_url.and_then(|url| Some((url.host_str()?, url.port()?)));
-        let args = browser_args(self.port, dev_host, is_decoding_in_software());
+        let args = browser_args(self.port.ok(), dev_host, is_decoding_in_software());
         for window in &mut config.app.windows {
             window.additional_browser_args = Some(args.clone());
         }
     }
 
-    /// Such as `http://127.0.0.1:50123`.
+    /// Such as `http://127.0.0.1:50123`. Nothing if there is no server.
     pub fn origin(&self) -> Option<String> {
-        self.port.map(|port| format!("http://127.0.0.1:{port}"))
+        let port = self.port.ok()?;
+        Some(format!("http://127.0.0.1:{port}"))
     }
 
     /// Serves the files of a folder, and nothing else, under a name that nobody can guess.
@@ -213,7 +229,7 @@ impl PreviewServer {
 
     fn is_addressed(&self, headers: &HeaderMap) -> bool {
         let mut hosts = headers.get_all(header::HOST).iter();
-        let ours = self.port.map(|port| format!("127.0.0.1:{port}"));
+        let ours = self.port.ok().map(|port| format!("127.0.0.1:{port}"));
         let host = hosts.next().and_then(|host| host.to_str().ok());
         ours.is_some() && host == ours.as_deref() && hosts.next().is_none()
     }
@@ -628,7 +644,30 @@ mod tests {
         assert_eq!(port_of(&third), port_of(&first));
         drop(listener);
         fs::write(&last, "nothing").unwrap();
-        assert!(PreviewServer::new(Some(&last)).0.port.is_some());
+        assert!(PreviewServer::new(Some(&last)).0.port.is_ok());
+    }
+
+    #[test]
+    fn an_app_without_a_port_starts_and_says_why() {
+        let server = PreviewServer::without_port();
+        assert_eq!(server.origin(), None);
+        let reason = "The preview server got no port: PermissionDenied";
+        assert_eq!(server.refusal().as_deref(), Some(reason));
+        assert_eq!(PreviewServer::new(None).0.refusal(), None);
+
+        // The window is closed off as ever, and may show no frames.
+        let config: Config = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let mut closed_off = config.clone();
+        server.close_off(&mut closed_off, false);
+        assert_eq!(closed_off.app.security.csp, config.app.security.csp);
+        let args = closed_off.app.windows[0].additional_browser_args.clone();
+        let args = args.unwrap();
+        for arg in ["--proxy-server=", "--host-resolver-rules="] {
+            assert!(args.contains(arg), "{arg} in {args}");
+        }
+        let folder = tempfile::tempdir().unwrap();
+        fs::write(folder.path().join("index.html"), "").unwrap();
+        assert!(server.open(folder.path(), "index.html").is_err());
     }
 
     #[test]

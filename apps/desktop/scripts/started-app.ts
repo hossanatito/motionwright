@@ -8,6 +8,7 @@ export const APP_DATA = join(process.env.LOCALAPPDATA ?? "", "org.motionwright.d
 const LOG = join(APP_DATA, "logs", "MotionWright.log");
 /** How many lines of what the app wrote are shown. The last ones say why it ended. */
 const LINES = 60;
+const END_LIMIT_MS = 30_000;
 
 export interface StartedApp {
   process: ChildProcess;
@@ -16,8 +17,11 @@ export interface StartedApp {
   hasEnded(): boolean;
   /** Throws if the app has ended or never began. */
   checkRunning(): void;
-  /** Ends it at once, and the programs that it started. Does nothing if it has ended. */
-  stop(): void;
+  /**
+   * Ends it, and the programs that it started, and waits until it is gone. Another copy started
+   * before that would find this one, and leave.
+   */
+  stop(): Promise<void>;
 }
 
 /** Starts a built MotionWright and keeps what it writes, for when a check fails. */
@@ -54,13 +58,18 @@ export function startApp(program: string, env: NodeJS.ProcessEnv = {}): StartedA
       if (hasEnded())
         throw new Error(`The app stopped with code ${app.exitCode ?? app.signalCode}`);
     },
-    stop() {
-      if (hasEnded()) return;
+    async stop() {
+      if (startError || hasEnded()) return;
       if (process.platform === "win32") {
         // WebView2 and the helper are separate programs that the app started.
         spawnSync("taskkill", ["/PID", String(app.pid), "/T", "/F"], { stdio: "ignore" });
       } else {
         app.kill();
+      }
+      const end = Date.now() + END_LIMIT_MS;
+      while (!hasEnded()) {
+        if (Date.now() > end) throw new Error("The app did not end when it was stopped.");
+        await sleep(50);
       }
     },
   };

@@ -217,7 +217,7 @@ impl CurrentProject {
 
     /// Opens a project in the place of the one that is open. If either cannot be done, the open
     /// one stays.
-    fn open(&self, folder: &Path) -> Result<ProjectState, String> {
+    pub(super) fn open(&self, folder: &Path) -> Result<ProjectState, String> {
         let _switching = lock(&self.switching);
         if let Ok(open) = self.get()
             && is_same_folder(open.folder(), folder)

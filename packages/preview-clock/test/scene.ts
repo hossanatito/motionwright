@@ -1,8 +1,8 @@
 // The project that most tests in a browser play, and what they ask of it.
-import { mkdir, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { browserScript, testContext } from "@motionwright/engine-api/test-tools";
-import { afterAll, afterEach, beforeAll } from "vitest";
+import { afterAll, afterEach, beforeAll, expect } from "vitest";
 import { type Trouble, temporaryFolder } from "./browser.ts";
 import { type Look, makeFootage, makeNoise, makePage, makeRender } from "./material.ts";
 import { type Opened, openStage } from "./open.ts";
@@ -17,6 +17,8 @@ export const title = graphic("title", frames);
 export const song = music("music", 26 * 30);
 
 export const page = "title/index.html";
+/** The page `loops/index.html` stops for good at this frame, and `never/index.html` at the first. */
+export const LOOPS_FROM = 100;
 export const isAt = (preview: Api, frame: number, ...names: string[]) => {
   const shown = preview.shown();
   return names.every((name) => shown[name] === frame);
@@ -36,6 +38,51 @@ export const off = (samples: Sample[]) =>
     Object.values(shown).some((frame) => Math.abs(frame - clock) > 1),
   ).length;
 
+/** A window that is drawn less often than this for a tenth of the time is on a slow computer. */
+const ENOUGH_HZ = 20;
+const SLOW_SHARE = 0.1;
+/** How far a video may fall behind there. From three seconds on it jumps. */
+const SLOW_LIMIT_SECONDS = 4;
+/** On GitHub's Windows and Linux machines what users are promised is always asked for in full. */
+const IS_ALWAYS_STRICT = Boolean(process.env.CI) && process.platform !== "darwin";
+
+/** Whether the computer kept up with the preview while these samples were taken. */
+export function keptUp(samples: Sample[]): boolean {
+  const [first, last] = [samples[0], samples.at(-1)];
+  if (!first || !last) throw new Error("The stage did not play.");
+  let late = 0;
+  let before = first.at;
+  for (const { at } of samples) {
+    if (at - before > 1000 / ENOUGH_HZ) late += at - before;
+    before = at;
+  }
+  const share = late / (last.at - first.at);
+  if (IS_ALWAYS_STRICT || share < SLOW_SHARE) return true;
+  const percent = Math.round(share * 100);
+  console.warn(`This computer drew too slowly ${percent}% of the time, so less is asked of it.`);
+  return false;
+}
+
+/**
+ * At most `most` of the samples may have a layer that is off. A computer that is too slow has to
+ * keep every layer moving, and not too far from the clock.
+ */
+export function expectOnTime(samples: Sample[], most: number): void {
+  if (keptUp(samples)) {
+    expect(off(samples)).toBeLessThan(most);
+    return;
+  }
+  const limit = SLOW_LIMIT_SECONDS * look.framesPerSecond;
+  for (const name of Object.keys(samples[0]?.shown ?? {})) {
+    const places = samples.flatMap(({ clock, shown }) => {
+      const frame = shown[name];
+      return frame === undefined ? [] : [{ frame, off: Math.abs(frame - clock) }];
+    });
+    expect(new Set(places.map(({ frame }) => frame)).size, name).toBeGreaterThan(1);
+    expect(Math.max(...places.map(({ off }) => off)), name).toBeLessThan(limit);
+  }
+}
+
 /** Makes the files before the tests of a file, and closes what each of them has opened. */
 export function useScene() {
   let folder = "";
@@ -44,11 +91,12 @@ export function useScene() {
     ({ folder, remove } = await temporaryFolder());
     const { ffmpegPath } = testContext();
     const followPage = await browserScript("follow-page");
-    await mkdir(join(folder, "title"));
     await Promise.all([
       makeFootage(ffmpegPath, join(folder, "field.mp4"), look, 0),
       makeRender(ffmpegPath, join(folder, "title.webm"), look, 1),
       makePage(join(folder, "title"), look, 1, followPage),
+      makePage(join(folder, "loops"), look, 2, followPage, LOOPS_FROM),
+      makePage(join(folder, "never"), look, 2, followPage, 0),
       makeNoise(join(folder, "music.wav"), 26),
       writeFile(
         join(folder, "photo.svg"),
@@ -73,10 +121,15 @@ export function useScene() {
     open,
     /** Footage at the back, a graphic over it, and music. */
     async openAll(
-      options: { liveGraphics?: boolean; rendered?: boolean; hasMusic?: boolean } = {},
+      options: {
+        liveGraphics?: boolean;
+        rendered?: boolean;
+        hasMusic?: boolean;
+        hasPage?: boolean;
+      } = {},
       trouble?: Trouble,
     ) {
-      const { liveGraphics = true, rendered = false, hasMusic = true } = options;
+      const { liveGraphics = true, rendered = false, hasMusic = true, hasPage = true } = options;
       const opened = await open(trouble);
       const { address } = opened.server;
       const state = project(look, {
@@ -96,7 +149,7 @@ export function useScene() {
           graphics: {
             title: {
               key: "first",
-              liveUrl: `${address}/title/index.html`,
+              liveUrl: hasPage ? `${address}/title/index.html` : null,
               renderedUrl: rendered ? `${address}/title.webm` : null,
             },
           },
