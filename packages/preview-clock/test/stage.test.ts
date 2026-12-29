@@ -1,83 +1,13 @@
 // The preview in a real Chrome, with real videos, pages and sound.
-import { mkdir } from "node:fs/promises";
-import { join } from "node:path";
-import { browserScript, testContext } from "@motionwright/engine-api/test-tools";
-import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
-import { temporaryFolder } from "./browser.ts";
-import { type Look, makeFootage, makeNoise, makePage, makeRender } from "./material.ts";
-import { type Opened, openStage } from "./open.ts";
+import { describe, expect, test, vi } from "vitest";
 import type { Api, Clip, Sample } from "./page.ts";
-import { clip, footage, graphic, music, project, track } from "./project.ts";
+import { clip, footage, graphic, project, track } from "./project.ts";
+import { field, frames, isAt, look, off, page, song, told, toldTimes, useScene } from "./scene.ts";
 
 // A busy computer takes its time to start Chrome.
 vi.setConfig({ testTimeout: 60_000 });
 
-const look: Look = { width: 640, height: 360, framesPerSecond: 30, seconds: 10 };
-const frames = look.framesPerSecond * look.seconds;
-let folder = "";
-let remove = async () => {};
-beforeAll(async () => {
-  ({ folder, remove } = await temporaryFolder());
-  const { ffmpegPath } = testContext();
-  const followPage = await browserScript("follow-page");
-  await mkdir(join(folder, "title"));
-  await Promise.all([
-    makeFootage(ffmpegPath, join(folder, "field.mp4"), look, 0),
-    makeRender(ffmpegPath, join(folder, "title.webm"), look, 1),
-    makePage(join(folder, "title"), look, 1, followPage),
-    makeNoise(join(folder, "music.wav"), 26),
-  ]);
-}, 120_000);
-afterAll(() => remove());
-
-let opened: Opened | undefined;
-afterEach(async () => {
-  await opened?.close();
-  opened = undefined;
-});
-
-const field = footage("field", frames);
-const title = graphic("title", frames);
-const song = music("music", 26 * 30);
-
-/** Footage at the back, a graphic over it, and music. */
-async function openAll(
-  options: { liveGraphics?: boolean; rendered?: boolean; hasMusic?: boolean } = {},
-) {
-  const { liveGraphics = true, rendered = false, hasMusic = true } = options;
-  opened = await openStage(folder, look);
-  const { address } = opened.server;
-  const state = project(look, {
-    ...{ media: [field, song], graphics: [title] },
-    tracks: [
-      track("footage", clip(field)),
-      track("graphics", clip(title)),
-      ...(hasMusic ? [track("sound", clip(song, { length: frames }))] : []),
-    ],
-  });
-  await opened.run(
-    (preview, state, answers, options) => preview.open(state, answers, options),
-    state,
-    {
-      views: { field: { videoUrl: `${address}/field.mp4` } },
-      sounds: { music: `${address}/music.wav` },
-      graphics: {
-        title: {
-          key: "first",
-          liveUrl: `${address}/title/index.html`,
-          renderedUrl: rendered ? `${address}/title.webm` : null,
-        },
-      },
-    },
-    { liveGraphics },
-  );
-  return opened;
-}
-const page = "title/index.html";
-const isAt = (preview: Api, frame: number, ...names: string[]) => {
-  const shown = preview.shown();
-  return names.every((name) => shown[name] === frame);
-};
+const { open, openAll } = useScene();
 
 describe("while it stands still", () => {
   test("every layer shows exactly the frame of the playhead", async () => {
@@ -99,20 +29,6 @@ describe("while it stands still", () => {
     expect(await photograph(0, 1)).toEqual([77, 77]);
   });
 });
-
-/** What the stage told of problems so far, in order. */
-const told = (preview: Api) =>
-  preview.events
-    .filter(({ event }) => event === "problem")
-    .map(({ payload }) => (payload as { message: string | null }).message);
-const toldTimes = (preview: Api, times: number) =>
-  preview.events.filter(({ event }) => event === "problem").length >= times;
-
-/** How many of the samples have a layer more than a frame from the playhead. */
-const off = (samples: Sample[]) =>
-  samples.filter(({ clock, shown }) =>
-    Object.values(shown).some((frame) => Math.abs(frame - clock) > 1),
-  ).length;
 
 describe("while it plays", () => {
   test.each([
@@ -277,8 +193,7 @@ describe("a graphic", () => {
 });
 
 test("clips that begin together are loaded one after the other, and in time", async () => {
-  opened = await openStage(folder, look);
-  const { run, until, server } = opened;
+  const { run, until, server } = await open();
   const names = ["one", "two", "three", "four"];
   const media = names.map((name) => footage(name, frames));
   const state = project(look, {
@@ -312,8 +227,7 @@ test("clips that begin together are loaded one after the other, and in time", as
 
 describe("what cannot be shown", () => {
   test("is named on the stage, and the rest still plays", async () => {
-    opened = await openStage(folder, look);
-    const { run, until, server } = opened;
+    const { run, until, server } = await open();
     const [gone, bad] = [footage("gone", frames), footage("bad", frames)];
     const broken = graphic("broken", frames);
     const state = project(look, {
@@ -363,8 +277,7 @@ describe("what cannot be shown", () => {
   });
 
   test("is not said of a clip that has only just been loaded or come back to", async () => {
-    opened = await openStage(folder, look);
-    const { run, until, server } = opened;
+    const { run, until, server } = await open();
     const [early, late] = [footage("early", frames), footage("late", frames)];
     const state = project(look, {
       media: [early, late],
@@ -407,8 +320,7 @@ describe("what cannot be shown", () => {
   });
 
   test("is still remembered when the playhead comes back to it, until it can be shown", async () => {
-    opened = await openStage(folder, look);
-    const { run, until, server } = opened;
+    const { run, until, server } = await open();
     const state = project(look, {
       ...{ media: [field], graphics: [] },
       tracks: [
@@ -503,8 +415,7 @@ describe("footage that stands still while it should play", () => {
 });
 
 test("footage that nothing can get going is named, and the sound goes on", async () => {
-  opened = await openStage(folder, look);
-  const { run, until, server } = opened;
+  const { run, until, server } = await open();
   const long = footage("field", 26 * 30);
   const state = project(look, {
     media: [long, song],
@@ -554,8 +465,7 @@ describe("the sound", () => {
     return worst;
   };
   const listen = async (own: Partial<Clip>, from: number, seconds: number, others: Clip[] = []) => {
-    opened = await openStage(folder, look);
-    const { run, server } = opened;
+    const { run, server } = await open();
     const one = clip(song, own);
     const url = `${server.address}/music.wav`;
     const heard = await run(

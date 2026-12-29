@@ -20,6 +20,15 @@ export interface Answers {
   graphics: Record<string, GraphicPreview | { error: string }>;
 }
 
+/** What the user sees of the footage: its own strip, read from the video or what covers it. */
+export interface Look {
+  clock: number;
+  /** Nothing if there is no picture. */
+  seen: number | null;
+  /** How many videos the stage has made by then. */
+  made: number;
+}
+
 export interface Sample {
   at: number;
   clock: number;
@@ -86,6 +95,27 @@ AudioBufferSourceNode.prototype.start = function (...args) {
   handed.started++;
   return startBuffer.apply(this, args);
 };
+
+/** Where the strip is in a picture, and how many squares it has. */
+interface Strip {
+  x: number;
+  y: number;
+  square: number;
+  width: number;
+}
+const reader = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+function readStrip(picture: HTMLVideoElement | HTMLCanvasElement, strip: Strip): number | null {
+  if (!reader) return null;
+  const { x, y, square, width } = strip;
+  reader.canvas.width = width;
+  reader.drawImage(picture, -x, -y - square / 2);
+  const { data } = reader.getImageData(0, 0, width, 1);
+  const bits = Array.from({ length: width / square }, (_, index) =>
+    (data[Math.round((index + 0.5) * square) * 4] ?? 0) > 128 ? 1 : 0,
+  );
+  if (bits[0] !== 1 || bits.at(-1) !== 0) return null;
+  return bits.slice(1, -1).reduce<number>((frame, bit) => frame * 2 + bit, 0);
+}
 
 let stage: Stage;
 let answers: Answers;
@@ -177,6 +207,22 @@ export const api = {
       shown[name] = frame ?? -1;
     }
     return shown;
+  },
+  /** Looks at the footage on every refresh until something is so, or the project stands still. */
+  async lookAt(name: string, strip: Strip, until: (look: Look) => boolean): Promise<Look[]> {
+    const looks: Look[] = [];
+    while (stage.playing) {
+      await new Promise(requestAnimationFrame);
+      const pictures = [
+        ...document.querySelectorAll<HTMLVideoElement>("#stage video[src], #stage canvas"),
+      ];
+      const top = pictures.findLast((one) => getComputedStyle(one).visibility !== "hidden");
+      const seen = top ? readStrip(top, strip) : null;
+      const look = { clock: stage.frame, seen, made: api.videosOf(name) };
+      looks.push(look);
+      if (until(look)) break;
+    }
+    return looks;
   },
   /** The words on the stage. */
   words: () => [...document.querySelectorAll("#stage p")].map((line) => line.textContent),
