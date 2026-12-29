@@ -322,6 +322,76 @@ async fn fades_and_see_through_graphics_have_the_right_colours() {
     }
 }
 
+/// Cameras film brighter and more colourful than the usual range has room for. Whatever happens to
+/// a clip in one stretch, the next one goes on with the same colours.
+#[tokio::test]
+async fn colours_beyond_the_usual_range_are_the_same_on_both_sides_of_a_joint() {
+    let mut film = Film::new();
+    let colours = [
+        [250, 90, 170],
+        [252, 170, 100],
+        [150, 246, 128],
+        [6, 128, 248],
+    ];
+    let bright = film.file("bright.mp4", MediaKind::Video, |to| {
+        let part = |i: usize| {
+            let [a, b, c, d] = colours.map(|colour| colour[i]);
+            format!("if(lt(X\\,W/4)\\,{a}\\,if(lt(X\\,W/2)\\,{b}\\,if(lt(X\\,W*3/4)\\,{c}\\,{d})))")
+        };
+        let look = format!(
+            "-f lavfi -i nullsrc=s=320x180:r=30:d=3,format=yuv420p,geq=lum={}:cb={}:cr={} \
+             {X264} -color_range tv -colorspace bt709 -color_trc bt709 -color_primaries bt709",
+            part(0),
+            part(1),
+            part(2)
+        );
+        ffmpeg(&[], &look, to);
+    });
+    let behind = film.numbered("behind.mp4", 180, RATE, X264);
+    // Its left half cannot be seen.
+    let logo = film.file("logo.png", MediaKind::Image, |to| {
+        let look = "-f lavfi -i nullsrc=s=320x180,format=rgba,\
+                    geq=r=255:g=255:b=255:a=255*gte(X\\,160) -frames:v 1";
+        ffmpeg(&[], look, to);
+    });
+    let matte = film.drawn(json!({ "kind": "wipe", "length": 8 }), 8);
+    // So many quick cuts, which nobody sees, that there is a joint every second or so.
+    let cuts = (0..45).map(|n| Clip {
+        trim_start: n * 4,
+        ..clip(behind, n * 4, 4)
+    });
+    film.track(TrackKind::Footage, cuts.collect());
+    let faded = Clip {
+        fade_in: 6,
+        fade_out: 6,
+        ..clip(bright, 0, 60)
+    };
+    let revealed = clip(bright, 60, 60).revealed_by(matte, 8);
+    film.track(
+        TrackKind::Footage,
+        vec![faded, revealed, clip(bright, 120, 60)],
+    );
+    film.track(TrackKind::Footage, vec![clip(logo, 130, 25)]);
+    let helper = helper(&[]).await;
+    let made = film.export_with(&helper).await.unwrap();
+
+    let flags = lines_of(&made, "v:0", "packet=flags");
+    let begins = flags.iter().filter(|line| line.contains('K')).count();
+    assert!(begins > 5, "{begins} stretches");
+    let pictures = Pictures::of(&made);
+    for frame in 0..180 {
+        let changes = [0..6, 54..68].iter().any(|range| range.contains(&frame));
+        let covered = (130..155).contains(&frame);
+        for (n, colour) in colours.into_iter().enumerate() {
+            if changes || covered && n >= 2 {
+                continue;
+            }
+            let found = pictures.at(frame, (n as f64 + 0.5) / 4.0, 0.5);
+            assert_colour(found, colour, 2, &format!("{n} at {frame}"));
+        }
+    }
+}
+
 /// Clicks at each of these samples. They last 50 milliseconds, because a change of speed that keeps
 /// the pitch can leave out shorter ones.
 fn clicks(at: &[usize], samples: usize) -> Vec<i16> {

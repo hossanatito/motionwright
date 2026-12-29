@@ -482,7 +482,9 @@ impl Artist {
         if commands.is_empty() && first == 1.0 {
             return None;
         }
-        let set = format!("lutyuv@fade{number}=a='round(val*{first:.6})'");
+        // By itself this filter brings the colours into the usual range as well. A stretch without a
+        // fade does not, and the colours of one clip would differ between them.
+        let set = format!("lutyuv@fade{number}=y=val:u=val:v=val:a='round(val*{first:.6})'");
         Some(match commands.is_empty() {
             true => set,
             false => format!("sendcmd=c='{}',{set}", commands.join(";")),
