@@ -328,6 +328,50 @@ describe("what cannot be shown", () => {
     expect(await run((preview) => preview.words())).toEqual(expected.slice(1));
   });
 
+  test("is not said of a clip that has only just been loaded or come back to", async () => {
+    opened = await openStage(folder, look);
+    const { run, until, server } = opened;
+    const [early, late] = [footage("early", frames), footage("late", frames)];
+    const state = project(look, {
+      media: [early, late],
+      tracks: [track("footage", clip(early), clip(late, { start: 400 }))],
+    });
+    const views = {
+      early: { videoUrl: `${server.address}/field.mp4` },
+      late: { videoUrl: `${server.address}/field.mp4?late` },
+    };
+    await run(
+      (preview, state, answers) => preview.open(state, answers, { liveGraphics: true }),
+      state,
+      { views, sounds: {}, graphics: {} },
+    );
+    await until("the first frame", isAt, 0, "field.mp4");
+    // By now a video would be called lost that had been waited for since the beginning.
+    await run((preview) => preview.stage.play());
+    await until("the end of the clip", (preview) => preview.stage.frame > 315);
+    await run((preview) => preview.stage.pause());
+    await run((preview) => preview.stage.seek(20));
+    await until("the first clip again", isAt, 20, "field.mp4");
+    await run((preview) => preview.stage.seek(600));
+    await until("the second clip", isAt, 200, "field.mp4");
+    expect(await run(told)).toEqual([]);
+  });
+
+  test("is not said while the user drags the playhead on and on", async () => {
+    const { run, until } = await openAll();
+    await until("the first frame", isAt, 0, "field.mp4", page);
+    await run(async (preview) => {
+      for (const start = performance.now(); performance.now() - start < 9000; ) {
+        preview.stage.seek(Math.floor(performance.now() / 10) % 300);
+        await new Promise(requestAnimationFrame);
+      }
+      preview.stage.seek(7);
+    });
+    await until("frame 7", isAt, 7, "field.mp4", page);
+    expect(await run(told)).toEqual([]);
+    expect(await run((preview) => preview.videosOf("field.mp4"))).toBe(1);
+  });
+
   test("is still remembered when the playhead comes back to it, until it can be shown", async () => {
     opened = await openStage(folder, look);
     const { run, until, server } = opened;

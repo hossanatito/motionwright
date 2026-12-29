@@ -36,6 +36,8 @@ export class Film {
   #wanted = 0;
   #asked: number | undefined;
   #shown: number | undefined;
+  /** It stands still, and the frame to show has yet to come. */
+  #isWaiting = false;
   /** It follows the clock. */
   #isPlaying = false;
   /** It has yet to go to where the clock is, once it has loaded far enough. */
@@ -75,26 +77,31 @@ export class Film {
     this.#stand();
     const last = this.#options.sourceLength - 1;
     this.#wanted = Math.max(0, Math.min(sourceFrame(clip, timelineFrame), last));
-    this.#seekToWanted(now);
+    if (this.isShown) this.#isWaiting = false;
+    else if (!this.#isWaiting) {
+      this.#isWaiting = true;
+      this.#rescue.begin(now);
+    }
+    this.#seekToWanted();
   }
 
   #stand(): void {
     if (!this.#isPlaying) return;
     this.#isPlaying = false;
+    this.#isWaiting = false;
     this.#options.group.delete(this.#steering);
     this.#video.pause();
     this.#asked = undefined;
     this.#shown = undefined;
   }
 
-  #seekToWanted(now: number): void {
+  #seekToWanted(): void {
     const video = this.#video;
     // Both are asked again once that has ended. Meanwhile only the newest wish is kept.
     if (video.readyState < HTMLMediaElement.HAVE_METADATA || video.seeking) return;
     if (this.#asked === this.#wanted) return;
     this.#asked = this.#wanted;
     this.#shown = undefined;
-    this.#rescue.begin(now);
     video.currentTime = this.#secondOf(this.#wanted + 0.5);
   }
 
@@ -224,9 +231,8 @@ export class Film {
 
     const goOn = () => {
       if (isOld()) return;
-      const now = performance.now();
-      if (this.#isPlaying) this.#steering.sought(now);
-      else this.#seekToWanted(now);
+      if (this.#isPlaying) this.#steering.sought(performance.now());
+      else this.#seekToWanted();
     };
     const fail = () => {
       if (isOld()) return;
@@ -239,12 +245,15 @@ export class Film {
       goOn();
     });
     video.addEventListener("seeked", () => {
+      // While the user drags the playhead, the frame to show is always a newer one.
+      if (!isOld() && !this.#isPlaying) this.#rescue.begin(performance.now());
       goOn();
       // The frame is on the screen one or two refreshes later.
       requestAnimationFrame(() =>
         requestAnimationFrame(() => {
           if (isOld() || this.#isPlaying || video.seeking) return;
           this.#shown = this.#asked;
+          this.#isWaiting = false;
           this.element.querySelector("canvas")?.remove();
           onChange();
         }),
