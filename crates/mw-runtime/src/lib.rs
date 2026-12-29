@@ -1,11 +1,15 @@
 //! Starting, watching and stopping the programs MotionWright runs.
 
+mod download;
 mod helper;
 mod job;
 mod protocol;
+mod tool_folder;
 mod tools;
 
+pub use download::{Download, DownloadError, Downloader};
 pub use helper::{Helper, HelperConfig, HelperError};
 pub use job::Job;
 pub use protocol::{HelperInfo, PROTOCOL_VERSION, Progress};
+pub use tool_folder::{ChromePin, Fetching, FfmpegPin, ToolFolder, ToolPins};
 pub use tools::{ToolError, Tools, run_tool};

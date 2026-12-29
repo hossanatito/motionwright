@@ -6,11 +6,16 @@ license.workspace = true
 publish = false
 
 [dependencies]
+log.workspace = true
+# The system's own TLS, so that certificates the computer trusts are trusted here too.
+reqwest = { version = "0.13.5", default-features = false, features = ["native-tls", "system-proxy"] }
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.11.3"
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "process", "rt", "sync", "time"] }
 tokio-util.workspace = true
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"
