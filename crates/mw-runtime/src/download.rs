@@ -14,12 +14,10 @@ use tokio::task::spawn_blocking;
 use tokio::time::sleep;
 use zip::ZipArchive;
 
+use crate::files;
+
 /// How a ZIP file begins.
 const ZIP_START: &[u8] = b"PK\x03\x04";
-/// How long to go on trying to give an unpacked folder its name. Antivirus software can hold on
-/// to new files for a while, and Windows then refuses.
-const RENAME_TRIES: u32 = 40;
-const RENAME_PAUSE: Duration = Duration::from_millis(250);
 
 /// One exact file: a ZIP with a program in it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -31,6 +29,9 @@ pub struct Download {
     pub bytes: u64,
     /// In small letters.
     pub sha256: String,
+    /// Files in the ZIP that nothing here needs.
+    #[serde(default, rename = "leaveOut")]
+    pub leave_out: Vec<String>,
 }
 
 /// Why a program could not be fetched. The messages are shown to users, and `detail` is for the
@@ -187,7 +188,7 @@ async fn fetch_rest(
         }
         StatusCode::PARTIAL_CONTENT | StatusCode::RANGE_NOT_SATISFIABLE => {
             // The server cannot carry on from here, so the next try starts again.
-            tokio::fs::remove_file(part).await.map_err(saving)?;
+            remove(part).await.map_err(saving)?;
             let detail = "The server did not carry on where it was asked to.".into();
             let name = download.name.clone();
             return Err(DownloadError::NoConnection { name, detail });
@@ -213,7 +214,7 @@ async fn fetch_rest(
         there += chunk.len() as u64;
         if there > download.bytes {
             drop(file);
-            tokio::fs::remove_file(part).await.map_err(saving)?;
+            remove(part).await.map_err(saving)?;
             return Err(not_the_file(download, "It is too long.".into()));
         }
         file.write_all(&chunk).await.map_err(saving)?;
@@ -234,6 +235,11 @@ async fn fetch_rest(
         }),
         None => Ok(()),
     }
+}
+
+async fn remove(part: &Path) -> io::Result<()> {
+    let part = part.to_owned();
+    spawn_blocking(move || files::remove_file(&part)).await?
 }
 
 async fn next(
@@ -307,24 +313,29 @@ fn unpack_now(
     let saving = |error: io::Error| DownloadError::saving(download, &error);
     let found = sha256_of(part).map_err(saving)?;
     if found != download.sha256 {
-        fs::remove_file(part).map_err(saving)?;
+        files::remove_file(part).map_err(saving)?;
         let name = download.name.clone();
         return Err(DownloadError::WrongChecksum { name, found });
     }
 
     let unpacking = folder.with_added_extension("unpacking");
     let unpacked = extract(download, part, &unpacking, programs)
-        .and_then(|()| put_in_place(&unpacking, folder).map_err(saving));
+        .and_then(|()| files::remove_folder(folder).map_err(saving))
+        .and_then(|()| files::rename(&unpacking, folder).map_err(saving));
     if let Err(error) = unpacked {
         // The first error says more than one from cleaning up.
-        let _ = fs::remove_dir_all(&unpacking);
+        let _ = files::remove_folder(&unpacking);
         // The right file, but it cannot be used. Another try would only find the same.
         if matches!(error, DownloadError::CannotUnpack { .. }) {
-            let _ = fs::remove_file(part);
+            let _ = files::remove_file(part);
         }
         return Err(error);
     }
-    fs::remove_file(part).map_err(saving)
+    if let Err(error) = files::remove_file(part) {
+        // The program is in place. This is tried again after the next download.
+        log::warn!("{} could not be deleted: {error}", part.display());
+    }
+    Ok(())
 }
 
 fn sha256_of(path: &Path) -> io::Result<String> {
@@ -354,7 +365,7 @@ fn extract(
         detail,
     };
 
-    remove_folder(folder).map_err(saving)?;
+    files::remove_folder(folder).map_err(saving)?;
     fs::create_dir_all(folder).map_err(saving)?;
     let file = fs::File::open(part).map_err(saving)?;
     let mut zip = ZipArchive::new(file).map_err(|error| refused(error.to_string()))?;
@@ -370,6 +381,9 @@ fn extract(
         let Some(path) = path_inside(&name).filter(|_| !entry.is_symlink()) else {
             return Err(refused(format!("It holds a wrong path: {name}")));
         };
+        if download.leave_out.contains(&name) {
+            continue;
+        }
         let path = folder.join(path);
         if entry.is_dir() {
             fs::create_dir_all(path).map_err(saving)?;
@@ -402,30 +416,42 @@ fn path_inside(name: &str) -> Option<PathBuf> {
         .collect()
 }
 
-fn put_in_place(from: &Path, to: &Path) -> io::Result<()> {
-    remove_folder(to)?;
-    let mut tried = 1;
-    loop {
-        match fs::rename(from, to) {
-            Err(error) if error.kind() == ErrorKind::PermissionDenied && tried < RENAME_TRIES => {
-                tried += 1;
-                std::thread::sleep(RENAME_PAUSE);
-            }
-            done => return done,
-        }
-    }
-}
-
-fn remove_folder(folder: &Path) -> io::Result<()> {
-    match fs::remove_dir_all(folder) {
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-        done => done,
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
+
     use super::*;
+
+    fn download(file: &[u8]) -> Download {
+        let hash = Sha256::digest(file);
+        Download {
+            name: "Chrome".into(),
+            version: "1".into(),
+            url: String::new(),
+            bytes: file.len() as u64,
+            sha256: hash.iter().map(|byte| format!("{byte:02x}")).collect(),
+            leave_out: Vec::new(),
+        }
+    }
+
+    /// The program is there and right, so the user has no use for hearing of this.
+    #[test]
+    fn a_zip_that_cannot_be_deleted_is_no_failure() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("chrome-1");
+        fs::create_dir(&folder).unwrap();
+        let mut zip = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        zip.start_file("chrome.exe", options).unwrap();
+        zip.write_all(b"program").unwrap();
+        let file = zip.finish().unwrap().into_inner();
+        // It lies in the folder that is replaced, so it is gone when it is to be deleted.
+        let part = folder.join("file.part");
+        fs::write(&part, &file).unwrap();
+        unpack_now(&download(&file), &part, &folder, &["chrome.exe".into()]).unwrap();
+        assert_eq!(fs::read(folder.join("chrome.exe")).unwrap(), b"program");
+    }
 
     #[test]
     fn only_paths_inside_the_folder_are_unpacked() {
@@ -453,13 +479,7 @@ mod tests {
 
     #[test]
     fn a_full_disk_is_told_from_other_trouble() {
-        let download = Download {
-            name: "Chrome".into(),
-            version: String::new(),
-            url: String::new(),
-            bytes: 1,
-            sha256: String::new(),
-        };
+        let download = download(b"");
         let told = |code| DownloadError::saving(&download, &io::Error::from_raw_os_error(code));
         let (full, denied): (&[i32], i32) = if cfg!(windows) {
             // ERROR_HANDLE_DISK_FULL and ERROR_DISK_FULL, then ERROR_ACCESS_DENIED.

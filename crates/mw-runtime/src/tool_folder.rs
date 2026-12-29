@@ -4,8 +4,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use tokio::task::spawn_blocking;
 
 use crate::download::{Download, DownloadError, Downloader, arrived, unpack};
+use crate::files;
 use crate::tools::Tools;
 
 /// The exact programs MotionWright needs, as `tools.json` names them. The paths are inside each
@@ -128,7 +130,10 @@ impl ToolFolder {
         for item in &missing {
             unpack(item.download, &item.part, &item.folder, &item.programs).await?;
         }
-        self.delete_all_but(&items);
+        let (path, keep) = (self.path.clone(), items.map(|item| item.folder));
+        let clearing = spawn_blocking(move || delete_all_but(&path, &keep));
+        // It fails only if the work panics, and then there is just more left to clear away.
+        let _ = clearing.await;
         self.tools().ok_or_else(|| DownloadError::CannotSave {
             name: self.pins.chrome.download.name.clone(),
             detail: "A program was gone again at once.".into(),
@@ -161,23 +166,23 @@ impl ToolFolder {
             folder: self.path.join(name),
         }
     }
+}
 
-    /// Clears away what earlier versions of the app left. What cannot be deleted now is tried
-    /// again after the next download.
-    fn delete_all_but(&self, items: &[Item]) {
-        for entry in fs::read_dir(&self.path).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if items.iter().any(|item| item.folder == path) {
-                continue;
-            }
-            let deleted = if path.is_dir() {
-                fs::remove_dir_all(&path)
-            } else {
-                fs::remove_file(&path)
-            };
-            if let Err(error) = deleted {
-                log::warn!("{} could not be deleted: {error}", path.display());
-            }
+/// Clears away what earlier versions of the app left. What cannot be deleted now is tried again
+/// after the next download.
+fn delete_all_but(folder: &Path, keep: &[PathBuf]) {
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if keep.contains(&path) {
+            continue;
+        }
+        let deleted = if path.is_dir() {
+            files::remove_folder(&path)
+        } else {
+            files::remove_file(&path)
+        };
+        if let Err(error) = deleted {
+            log::warn!("{} could not be deleted: {error}", path.display());
         }
     }
 }

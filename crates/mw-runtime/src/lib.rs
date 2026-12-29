@@ -1,6 +1,7 @@
 //! Starting, watching and stopping the programs MotionWright runs.
 
 mod download;
+mod files;
 mod helper;
 mod job;
 mod process_group;

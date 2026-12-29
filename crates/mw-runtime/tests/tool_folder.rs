@@ -182,6 +182,7 @@ fn download(name: &str, address: &str, file: &[u8]) -> Download {
         url: address.into(),
         bytes: file.len() as u64,
         sha256: format!("{:x}", HexOf(&Sha256::digest(file))),
+        leave_out: Vec::new(),
     }
 }
 
@@ -575,6 +576,42 @@ async fn a_file_without_the_program_is_refused() {
             if detail.contains("chrome.exe")),
         "{error:?}"
     );
+}
+
+/// FFmpeg comes with a player as large as itself, which nothing here uses.
+#[tokio::test]
+async fn a_file_that_is_not_needed_is_left_out() {
+    let mut setting = Setting::new([Reply::File(chrome_zip())]).await;
+    let unwanted = "chrome-win64/locales/Zoë.pak";
+    setting.folder.pins.chrome.download.leave_out = vec![unwanted.into()];
+    let tools = setting.fetch().await.unwrap();
+    assert!(tools.chrome.is_file());
+    assert!(
+        !setting
+            .folder
+            .path()
+            .join("chrome-1.2.3")
+            .join(unwanted)
+            .exists()
+    );
+}
+
+/// Deleting can stop half-way, and what is left must not pass for a program that is ready.
+#[tokio::test]
+async fn an_older_version_gets_another_name_before_it_is_deleted() {
+    let setting = Setting::new([Reply::File(chrome_zip())]).await;
+    let path = setting.folder.path();
+    // An earlier try to delete one stopped half-way too.
+    for old in [
+        "chrome-1.0.0",
+        "chrome-1.0.0.deleting",
+        "chrome-0.9.0.deleting",
+    ] {
+        std::fs::create_dir_all(path.join(old)).unwrap();
+        std::fs::write(path.join(old).join("chrome.exe"), "old").unwrap();
+    }
+    setting.fetch().await.unwrap();
+    assert!(setting.is_complete());
 }
 
 #[tokio::test]
