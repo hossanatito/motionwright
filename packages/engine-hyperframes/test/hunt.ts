@@ -79,7 +79,7 @@ puppeteer.launch = async (options) => {
         return answer;
       } catch (error) {
         // The plugin has given up on it and ended its Chrome.
-        tell("NEVER ENDED, given up on");
+        tell("given up on");
         throw error;
       }
     };
@@ -131,7 +131,7 @@ async function look(
   } catch (error) {
     said = error instanceof Error ? error.message : String(error);
   }
-  const isStall = logged.some((line) => line.includes("did not load in time"));
+  const isStall = logged.some((line) => /did not (load|draw) in time/.test(line));
   const isOdd = !isStall && (refusal ? !said?.includes(refusal) : said !== undefined);
   if (isStall) row.stalls++;
   if (isOdd) row.odd++;
