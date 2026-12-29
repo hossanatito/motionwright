@@ -97,8 +97,8 @@ impl HelperHost {
         self.finished.notify_one();
     }
 
-    /// Stops the helper for good, because the app is closing. Windows does not end the
-    /// programs an app started when the app ends.
+    /// Stops the helper for good, because the app is closing. This gives its jobs time to clean up,
+    /// which they would not get if the app just ended.
     pub async fn stop(&self) {
         // The window is not told, because it is closing too.
         self.now.send_replace(Now::Closing);
