@@ -9,7 +9,8 @@
     "./settings": "./src/settings.ts",
     "./follow-page": "./src/follow-page.ts",
     "./follow-host": "./src/follow-host.ts",
-    "./conformance": "./src/conformance.ts"
+    "./conformance": "./src/conformance.ts",
+    "./test-tools": "./src/test-tools.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

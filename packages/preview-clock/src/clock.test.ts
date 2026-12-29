@@ -53,7 +53,7 @@ describe("the clock", () => {
 
   test("runs on the system timer without sound", () => {
     const clock = new PlayClock();
-    clock.startAt(500, 3, 0);
+    clock.startAt(500, 3);
     expect(clock.source).toBe("system");
     expect(clock.position(1500)).toBeCloseTo(4, 6);
   });
@@ -85,6 +85,14 @@ describe("the clock", () => {
     const late = clock.position(1900);
     expect(late).toBeCloseTo(1, 2);
     expect(clock.position(2010)).toBeGreaterThanOrEqual(late);
+  });
+
+  test("can take over from the system timer without a leap", () => {
+    const clock = new PlayClock(new Output().read);
+    clock.startAt(3004, 41);
+    expect(clock.position(3004)).toBeCloseTo(41, 9);
+    expect(clock.position(4004)).toBeCloseTo(42, 9);
+    expect(clock.outputAt(41)).toBeCloseTo(3.004, 9);
   });
 
   test("gives the moment of the output at which a second of the timeline is heard", () => {

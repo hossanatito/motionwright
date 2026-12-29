@@ -32,14 +32,18 @@ export class PlayClock {
     this.source = read ? "sound" : "system";
   }
 
-  /** `second` of the timeline is heard at `output` of the sound output; without sound, now. */
-  startAt(now: number, second: number, output: number): void {
-    this.#start = { second, output };
+  /**
+   * `second` of the timeline is heard at `output` seconds of the sound output, or now if that is
+   * left out. Without sound it is always now.
+   */
+  startAt(now: number, second: number, output?: number): void {
     this.#furthest = -Infinity;
     this.#moved = { at: now, raw: -1, second };
     const reading = this.#read?.(now);
     if (!reading) return;
     this.#useReport = reading.outputTime > 0 && reading.outputAt > 0;
+    this.#start = { second, output: 0 };
+    this.#start.output = output ?? this.#heard(reading, now) - second;
     this.#moved.second = this.#heard(reading, now);
   }
 
