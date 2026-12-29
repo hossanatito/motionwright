@@ -1,0 +1,674 @@
+//! Whole exports, whose MP4 is held against the plan frame by frame.
+
+mod common;
+
+use common::*;
+use mw_export::{ExportPlan, Shown, Source, plan};
+use mw_project::*;
+use serde_json::json;
+use tokio_util::sync::CancellationToken;
+
+const RATE: FrameRate = FrameRate { num: 30, den: 1 };
+const NTSC: FrameRate = FrameRate {
+    num: 30_000,
+    den: 1001,
+};
+const X264: &str = "-c:v libx264 -preset ultrafast -crf 10 -g 40";
+
+fn number(band: usize) -> serde_json::Value {
+    json!({ "kind": "number", "band": band })
+}
+
+fn of(source: ClipSource) -> Source {
+    match source {
+        ClipSource::Media { media_id } => Source::Media(media_id),
+        ClipSource::Graphic { graphic_id } => Source::Graphic(graphic_id),
+    }
+}
+
+/// The front layer that shows one of these.
+fn front(plan: &ExportPlan, frame: usize, sources: &[ClipSource]) -> Option<Shown> {
+    let mut shown = plan.shown(frame as Frames).into_iter();
+    shown.rfind(|shown| sources.iter().any(|source| of(*source) == shown.source))
+}
+
+#[tokio::test]
+async fn every_frame_shows_what_the_plan_says() {
+    let mut film = Film::new();
+    // The keys of the first are far apart, so clips begin in the middle of what depends on them.
+    let plain = film.numbered("plain.mp4", 200, RATE, &format!("{X264} -bf 3"));
+    let slow_file = FrameRate { num: 24, den: 1 };
+    let other_rate = film.numbered("24 a second.mkv", 60, slow_file, X264);
+    let stream = film.numbered("camera.ts", 90, RATE, X264);
+    let title = film.drawn(number(2), 40);
+    let matte = film.drawn(json!({ "kind": "wipe", "length": 10 }), 10);
+
+    let trimmed = Clip {
+        trim_start: 95,
+        ..clip(plain, 0, 40)
+    };
+    let fast = Clip {
+        trim_start: 7,
+        speed_percent: 230,
+        ..clip(plain, 40, 60)
+    };
+    let slow = Clip {
+        trim_start: 33,
+        speed_percent: 40,
+        ..clip(plain, 100, 50)
+    };
+    let converted = Clip {
+        trim_start: 5,
+        ..clip(other_rate, 160, 60)
+    };
+    let late = Clip {
+        trim_start: 50,
+        ..clip(stream, 220, 30)
+    };
+    let short_title = Clip {
+        trim_start: 10,
+        ..clip(title, 20, 70)
+    };
+    let fast_title = Clip {
+        speed_percent: 150,
+        ..clip(title, 90, 60)
+    };
+    let film_length = 250;
+    // Two that overlap, and one that only touches the last.
+    let over = clip(plain, 0, 60).revealed_by(matte, 10);
+    film.track(
+        TrackKind::Footage,
+        vec![trimmed, fast, slow, converted, late],
+    );
+    film.track(TrackKind::Graphics, vec![short_title, fast_title]);
+    film.track(TrackKind::Footage, vec![over]);
+    film.document.project.tracks[2].hidden = true;
+
+    let plan = plan(&film.document, 1);
+    assert_eq!(plan.length, film_length);
+    let mut told = Vec::new();
+    let helper = helper(&[]).await;
+    let made = film
+        .export_as(1, &helper, CancellationToken::new(), |now| told.push(now))
+        .await
+        .unwrap();
+    assert_eq!(made, film.target());
+
+    let pictures = Pictures::of(&made);
+    assert_eq!(pictures.count(), film_length as usize);
+    let videos = [plain, other_rate, stream];
+    for frame in 0..pictures.count() {
+        let Some(shown) = front(&plan, frame, &videos) else {
+            assert!((150..160).contains(&frame));
+            assert_colour(pictures.at(frame, 0.5, 0.1), [16, 128, 128], 1, "a gap");
+            continue;
+        };
+        let mut expected = shown.source_frame as usize;
+        if shown.source == of(other_rate) {
+            // The last picture at or before that moment.
+            expected = expected * 24 / 30;
+        }
+        assert_eq!(
+            pictures.number(frame, VIDEO_BAND),
+            expected,
+            "frame {frame}"
+        );
+        let below = pictures.at(frame, 0.5, 0.5);
+        match front(&plan, frame, &[title]) {
+            Some(title) => {
+                let found = pictures.number(frame, 2);
+                assert_eq!(found, title.source_frame as usize, "title at {frame}");
+            }
+            None => assert_colour(below, [100, 128, 128], 3, "no title"),
+        }
+    }
+
+    // How the file is made.
+    let video = asked(
+        &made,
+        "v:0",
+        "stream=codec_name,profile,pix_fmt,color_range,color_space,color_transfer,\
+         color_primaries,nb_frames,r_frame_rate,start_time:format=duration",
+    );
+    for (name, expected) in [
+        ("codec_name", "h264"),
+        ("profile", "High"),
+        ("pix_fmt", "yuv420p"),
+        ("color_range", "tv"),
+        ("color_space", "bt709"),
+        ("color_transfer", "bt709"),
+        ("color_primaries", "bt709"),
+        ("nb_frames", "250"),
+        ("r_frame_rate", "30/1"),
+        ("start_time", "0.000000"),
+        ("duration", "8.333333"),
+    ] {
+        assert_eq!(video[name], expected, "{name}");
+    }
+    let sound = asked(
+        &made,
+        "a:0",
+        "stream=codec_name,profile,sample_rate,channels,start_time,duration",
+    );
+    for (name, expected) in [
+        ("codec_name", "aac"),
+        ("profile", "LC"),
+        ("sample_rate", "48000"),
+        ("channels", "2"),
+        ("start_time", "0.000000"),
+        ("duration", "8.333333"),
+    ] {
+        assert_eq!(sound[name], expected, "{name}");
+    }
+    // It can play before all of it has arrived.
+    let bytes = std::fs::read(&made).unwrap();
+    let find = |name: &[u8]| bytes.windows(4).position(|four| four == name).unwrap();
+    assert!(find(b"moov") < find(b"mdat"));
+
+    // It told how far it was, and never went back.
+    let share = |now: &mw_export::Progress| match now {
+        mw_export::Progress::Rendering(share) => *share,
+        mw_export::Progress::Combining(share) => 1.0 + share,
+    };
+    let shares = Vec::from_iter(told.iter().map(share));
+    assert!(shares.is_sorted(), "{told:?}");
+    assert_eq!(shares.first(), Some(&0.0));
+    assert_eq!(shares.last(), Some(&2.0));
+}
+
+#[tokio::test]
+async fn a_transition_reveals_the_new_clip_over_the_old_one() {
+    let mut film = Film::new();
+    let source = film.numbered("a.mp4", 120, RATE, X264);
+    let white = film.file("white.mp4", MediaKind::Video, |to| {
+        let look = "-f lavfi -i color=white:s=320x180:r=30:d=2 -pix_fmt yuv420p";
+        ffmpeg(&[], &format!("{look} {X264}"), to);
+    });
+    let matte = film.drawn(json!({ "kind": "wipe", "length": 8 }), 8);
+    // The first new clip overlaps the old one. The second only touches it, and is held.
+    film.track(
+        TrackKind::Footage,
+        vec![
+            clip(source, 0, 40),
+            clip(white, 24, 26).revealed_by(matte, 16),
+            Clip {
+                trim_start: 60,
+                ..clip(source, 50, 20)
+            },
+            clip(white, 70, 30).revealed_by(matte, 8),
+        ],
+    );
+    let helper = helper(&[]).await;
+    let made = film.export_with(&helper).await.unwrap();
+    let pictures = Pictures::of(&made);
+    let (new, old) = ([235, 128, 128], [100, 128, 128]);
+    // White goes to the right by an eighth of the picture each frame of the matte. Two frames of
+    // the first transition share one of them.
+    for (start, each) in [(24, 2), (70, 1)] {
+        for i in 0..8 * each {
+            let edge = (i / each + 1) as f64 / 8.0;
+            let frame = start + i;
+            let about = format!("frame {frame}");
+            assert_colour(pictures.at(frame, edge - 0.04, 0.6), new, 4, &about);
+            if edge < 1.0 {
+                assert_colour(pictures.at(frame, edge + 0.04, 0.6), old, 4, &about);
+            }
+        }
+    }
+    // The lowest bit is on the right, where the old clip is seen the longest.
+    let last_bits = |frame: usize| pictures.number(frame, VIDEO_BAND) % 4;
+    for frame in [70, 73, 75] {
+        assert_eq!(last_bits(frame), 79 % 4, "held at {frame}");
+    }
+    assert_eq!(last_bits(28), 0);
+    assert_eq!(last_bits(29), 1);
+    assert_colour(pictures.at(40, 0.5, 0.1), new, 2, "after the transition");
+}
+
+#[tokio::test]
+async fn fades_and_see_through_graphics_have_the_right_colours() {
+    let mut film = Film::new();
+    // Orange, as old cameras store it and as new ones do. In BT.709 both are the same.
+    let mut orange = |name: &str, matrix: &str| {
+        film.file(name, MediaKind::Video, |to| {
+            let look = format!(
+                "-f lavfi -i color=0xE08030:s=320x180:r=30:d=2,format=gbrp,\
+                 scale=out_color_matrix={matrix}:out_range=tv,format=yuv420p {X264} \
+                 -colorspace {matrix} -color_range tv"
+            );
+            ffmpeg(&[], &look, to);
+        })
+    };
+    let (old, new) = (orange("old.mp4", "smpte170m"), orange("new.mp4", "bt709"));
+    let photo = film.file("photo.jpg", MediaKind::Image, |to| {
+        let look = "-f lavfi -i color=0xE08030:s=320x180,format=yuvj444p -frames:v 1 -q:v 1";
+        ffmpeg(&[], look, to);
+    });
+    // White, half of which can be seen through. Where nothing is seen, its colour is black.
+    let cut_out = film.file("logo.png", MediaKind::Image, |to| {
+        let look = "-f lavfi -i nullsrc=s=16x9,format=rgba,\
+                    geq=r=255*gte(X\\,8):g=255*gte(X\\,8):b=255*gte(X\\,8):a=128*gte(X\\,8)";
+        ffmpeg(&[], &format!("{look} -frames:v 1"), to);
+    });
+    // White again, from not at all on the left to fully on the right.
+    let glow = json!({ "kind": "see-through", "colour": [235, 128, 128] });
+    let glow = film.drawn(glow, 10);
+    let faded = Clip {
+        fade_in: 10,
+        fade_out: 5,
+        ..clip(new, 30, 20)
+    };
+    film.track(
+        TrackKind::Footage,
+        vec![
+            clip(old, 0, 10),
+            clip(new, 10, 10),
+            clip(photo, 20, 10),
+            faded,
+            clip(new, 50, 20),
+        ],
+    );
+    film.track(
+        TrackKind::Graphics,
+        vec![clip(glow, 50, 10), clip(cut_out, 60, 10)],
+    );
+    let helper = helper(&[]).await;
+    let made = film.export_with(&helper).await.unwrap();
+    let pictures = Pictures::of(&made);
+
+    let orange = [138, 83, 173];
+    for frame in [5, 15, 25] {
+        assert_colour(pictures.at(frame, 0.5, 0.5), orange, 2, &format!("{frame}"));
+    }
+    let mix = |share: f64, over: [u8; 3], under: [u8; 3]| -> [u8; 3] {
+        std::array::from_fn(|part| {
+            (f64::from(over[part]) * share + f64::from(under[part]) * (1.0 - share)).round() as u8
+        })
+    };
+    let black = [16, 128, 128];
+    for (frame, share) in [
+        (30, 0.0),
+        (33, 0.3),
+        (39, 0.9),
+        (42, 1.0),
+        (47, 0.6),
+        (49, 0.2),
+    ] {
+        let expected = mix(share, orange, black);
+        assert_colour(
+            pictures.at(frame, 0.5, 0.5),
+            expected,
+            3,
+            &format!("{frame}"),
+        );
+    }
+    // An edge has no fringe if each place is the mixture that its alpha says.
+    let white = [235, 128, 128];
+    for tenth in 0..=10 {
+        let x = f64::from(tenth) / 10.0;
+        let found = pictures.at(55, x, 0.5);
+        assert_colour(found, mix(x, white, orange), 4, &format!("alpha {x}"));
+    }
+    // Making the picture larger mixes places that can be seen with some that cannot.
+    for place in 0..=20 {
+        let x = 0.4 + f64::from(place) / 100.0;
+        let [y, u, _] = pictures.at(65, x, 0.5);
+        let share = (f64::from(u) - 83.0) / 45.0;
+        assert!((-0.06..0.56).contains(&share), "{share} at {x}");
+        let expected = mix(share.clamp(0.0, 1.0), white, orange)[0];
+        assert!(y.abs_diff(expected) <= 6, "{y}, not {expected} at {x}");
+    }
+}
+
+/// Clicks at each of these samples. They last 50 milliseconds, because a change of speed that keeps
+/// the pitch can leave out shorter ones.
+fn clicks(at: &[usize], samples: usize) -> Vec<i16> {
+    let mut sound = vec![0; samples];
+    for start in at {
+        for (index, sample) in sound[*start..*start + 2400].iter_mut().enumerate() {
+            *sample = if index / 12 % 2 == 0 { 24_000 } else { -24_000 };
+        }
+    }
+    sound
+}
+
+/// Where clicks begin.
+fn found(sound: &[i16]) -> Vec<usize> {
+    let mut found: Vec<usize> = Vec::new();
+    for (at, sample) in sound.iter().enumerate() {
+        if sample.unsigned_abs() > 8000 && found.last().is_none_or(|last| at - last > 7000) {
+            found.push(at);
+        }
+    }
+    found
+}
+
+#[tokio::test]
+async fn every_click_is_heard_at_its_time() {
+    for rate in [RATE, NTSC] {
+        let mut film = Film::new();
+        film.document.project.frame_rate = rate;
+        let starts = Vec::from_iter((0..10).map(|n| n * 24_000 + 5000));
+        let mut sound = |name: &str| {
+            let source = film.file(name, MediaKind::Audio, |to| {
+                write_wav(to, &clicks(&starts, 240_000));
+            });
+            film.document.project.media.last_mut().unwrap().has_audio = true;
+            source
+        };
+        let (source, other) = (sound("clicks.wav"), sound("more clicks.wav"));
+        // They start and end at frames that are no multiple of a block of AAC, which has 1024
+        // samples.
+        let clips = [
+            Clip {
+                trim_start: 7,
+                ..clip(source, 3, 50)
+            },
+            Clip {
+                trim_start: 20,
+                speed_percent: 200,
+                volume_percent: 150,
+                ..clip(source, 61, 47)
+            },
+            Clip {
+                trim_start: 11,
+                ..clip(other, 109, 28)
+            },
+        ];
+        film.track(TrackKind::Sound, clips.to_vec());
+        let helper = helper(&[]).await;
+        let made = film.export_with(&helper).await.unwrap();
+
+        let a_frame = 48_000.0 * f64::from(rate.den) / f64::from(rate.num);
+        let mut expected = Vec::new();
+        for clip in &clips {
+            let speed = f64::from(clip.speed_percent) / 100.0;
+            for start in &starts {
+                let frame = (*start as f64 / a_frame - f64::from(clip.trim_start)) / speed;
+                if (0.0..f64::from(clip.length)).contains(&frame) {
+                    expected.push((f64::from(clip.start) + frame) * a_frame);
+                }
+            }
+        }
+        let heard = heard(&made);
+        let found = found(&heard);
+        assert_eq!(found.len(), expected.len(), "{found:?}, not {expected:?}");
+        for (found, expected) in found.iter().zip(&expected) {
+            let off = (*found as f64 - expected).abs();
+            assert!(off < a_frame, "{found} is not {expected}");
+        }
+        // Nothing is heard where nothing is.
+        let gap = |from: f64, to: f64| &heard[(from * a_frame) as usize..(to * a_frame) as usize];
+        for gap in [gap(0.0, 3.0), gap(53.5, 60.5)] {
+            assert!(gap.iter().all(|sample| sample.unsigned_abs() < 200));
+        }
+        let length = 137.0 * a_frame;
+        let duration: f64 = asked(&made, "a:0", "stream=duration")["duration"]
+            .parse()
+            .unwrap();
+        assert!((duration * 48_000.0 - length).abs() < 2.0, "{duration}");
+    }
+}
+
+#[tokio::test]
+async fn sounds_are_as_loud_as_the_plan_says() {
+    let mut film = Film::new();
+    let steady = film.file("steady.wav", MediaKind::Audio, |to| {
+        // A tone that is a whole number of samples long, so that its loudness is easy to measure.
+        let tone = (0..240_000).map(|n| if n / 40 % 2 == 0 { 12_000 } else { -12_000 });
+        write_wav(to, &tone.collect::<Vec<i16>>());
+    });
+    film.document.project.media[0].has_audio = true;
+    let faded = Clip {
+        volume_percent: 50,
+        fade_in: 30,
+        fade_out: 15,
+        ..clip(steady, 0, 60)
+    };
+    film.track(TrackKind::Sound, vec![faded]);
+    film.track(
+        TrackKind::Sound,
+        vec![clip(steady, 70, 30), clip(steady, 90, 30)],
+    );
+    film.track(
+        TrackKind::Sound,
+        vec![Clip {
+            volume_percent: 200,
+            ..clip(steady, 130, 10)
+        }],
+    );
+    let plan = plan(&film.document, 1);
+    let helper = helper(&[]).await;
+    let made = film.export_with(&helper).await.unwrap();
+    let heard = heard(&made);
+    let loudness = |frame: f64| {
+        let middle = (frame * 1600.0) as usize;
+        let part = &heard[middle - 400..middle + 400];
+        let sum: f64 = part.iter().map(|sample| f64::from(sample.abs())).sum();
+        sum / part.len() as f64 / 12_000.0
+    };
+    for frame in [2, 15, 29, 40, 50, 58, 65, 75, 92, 100, 105, 115, 125, 135] {
+        let time = f64::from(frame) + 0.5;
+        let is_on = |piece: &&mw_export::SoundPiece| {
+            let clip = &piece.clip;
+            (clip.start..clip.start + clip.length).contains(&frame)
+        };
+        let pieces = plan.sounds.iter().filter(is_on);
+        // Two that overlap carry the same tone, but not in step, so they are only told apart
+        // from silence.
+        let expected: f64 = pieces.clone().map(|piece| piece.gain(time)).sum();
+        let found = loudness(time);
+        if pieces.count() < 2 {
+            assert!(
+                (found - expected).abs() < 0.08,
+                "{found}, not {expected} at {frame}"
+            );
+        } else {
+            assert!(found > 0.3 && found < 1.1, "{found} at {frame}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn tall_square_and_twice_the_size() {
+    for (width, height, scale) in [(180, 320, 1), (180, 180, 1), (320, 180, 2)] {
+        let mut film = Film::new();
+        let size = &mut film.document.project.sizes[0];
+        (size.width, size.height) = (width, height);
+        // Four times as wide as high: red, green, blue and white.
+        let wide = film.file("wide.mp4", MediaKind::Video, |to| {
+            let look = "-f lavfi -i color=red:s=320x80:r=30:d=1,\
+                        drawbox=x=80:w=80:c=lime:t=fill,drawbox=x=160:w=80:c=blue:t=fill,\
+                        drawbox=x=240:w=80:c=white:t=fill,scale=out_color_matrix=bt709 \
+                        -pix_fmt yuv420p -colorspace bt709";
+            ffmpeg(&[], &format!("{look} {X264}"), to);
+        });
+        let title = film.drawn(number(4), 10);
+        let whole = Clip {
+            fit: Fit::Contain,
+            ..clip(wide, 10, 10)
+        };
+        film.track(TrackKind::Footage, vec![clip(wide, 0, 10), whole]);
+        film.track(TrackKind::Graphics, vec![clip(title, 0, 20)]);
+        let helper = helper(&[]).await;
+        let no_cancel = CancellationToken::new();
+        let made = film.export_as(scale, &helper, no_cancel, |_| {}).await;
+        let pictures = Pictures::of(&made.unwrap());
+        assert_eq!(pictures.width, (width * scale) as usize);
+        assert_eq!(pictures.height, (height * scale) as usize);
+        assert_eq!(pictures.number(7, 4), 7);
+
+        let named = [
+            [63, 102, 240],
+            [173, 42, 26],
+            [32, 240, 118],
+            [235, 128, 128],
+        ];
+        let shape = f64::from(width) / f64::from(height);
+        // The part of the file that is seen, and what it shows there.
+        let seen = |place: f64| named[((0.5 + (place - 0.5) * shape / 4.0) * 4.0) as usize];
+        for place in [0.03, 0.4, 0.6, 0.97] {
+            let about = format!("{width}×{height} at {place}");
+            assert_colour(pictures.at(5, place, 0.5), seen(place), 4, &about);
+            assert_colour(pictures.at(5, place, 0.03), seen(place), 4, &about);
+        }
+        // The whole file, with nothing above it.
+        let bar = shape / 4.0;
+        for (index, colour) in named.into_iter().enumerate() {
+            let place = (index as f64 + 0.5) / 4.0;
+            assert_colour(pictures.at(15, place, 0.5), colour, 4, "all of it");
+            let above = 0.5 - bar / 2.0 - 0.02;
+            assert_colour(pictures.at(15, place, above), [16, 128, 128], 2, "above");
+            let inside = 0.5 - bar / 2.0 + 0.02;
+            assert_colour(pictures.at(15, place, inside), colour, 6, "just inside");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_broken_rate_does_not_drift() {
+    let mut film = Film::new();
+    film.document.project.frame_rate = NTSC;
+    let same = film.numbered("same.mov", 100, NTSC, X264);
+    let film_rate = FrameRate {
+        num: 24_000,
+        den: 1001,
+    };
+    let cinema = film.numbered("cinema.mp4", 80, film_rate, X264);
+    let title = film.drawn(number(2), 100);
+    let late = Clip {
+        trim_start: 33,
+        ..clip(same, 0, 66)
+    };
+    film.track(TrackKind::Footage, vec![late, clip(cinema, 66, 90)]);
+    film.track(TrackKind::Graphics, vec![clip(title, 1, 100)]);
+    let helper = helper(&[]).await;
+    let made = film.export_with(&helper).await.unwrap();
+    let pictures = Pictures::of(&made);
+    assert_eq!(pictures.count(), 156);
+    for frame in 0..156 {
+        let expected = if frame < 66 {
+            frame + 33
+        } else {
+            (frame - 66) * 24 / 30
+        };
+        assert_eq!(pictures.number(frame, VIDEO_BAND), expected, "{frame}");
+        if (1..101).contains(&frame) {
+            assert_eq!(pictures.number(frame, 2), frame - 1);
+        }
+    }
+    let times = lines_of(&made, "v:0", "stream=time_base:frame=pts");
+    assert!(times.contains(&"time_base=1/30000".to_owned()));
+    let times = times.iter().filter_map(|line| line.strip_prefix("pts="));
+    let expected = (0..156).map(|frame| (frame * 1001).to_string());
+    assert!(times.map(str::to_owned).eq(expected));
+}
+
+/// So many files are not read at once, so the picture is drawn in stretches that are joined.
+#[tokio::test]
+async fn many_clips_are_joined_without_a_seam() {
+    let mut film = Film::new();
+    film.document.project.frame_rate = NTSC;
+    let source = film.numbered("many.mp4", 300, NTSC, &format!("{X264} -bf 3"));
+    let title = film.drawn(number(2), 60);
+    // Each clip shows other frames than the one before it.
+    let clips = (0..45).map(|n| Clip {
+        trim_start: n * 97 % 290,
+        ..clip(source, n * 7, 7)
+    });
+    film.track(TrackKind::Footage, clips.collect());
+    film.track(TrackKind::Graphics, vec![clip(title, 40, 250)]);
+    let plan = plan(&film.document, 1);
+    let helper = helper(&[]).await;
+    let made = film.export_with(&helper).await.unwrap();
+    let pictures = Pictures::of(&made);
+    assert_eq!(pictures.count(), 315);
+    for frame in 0..315 {
+        let shown = front(&plan, frame, &[source]).unwrap().source_frame;
+        assert_eq!(
+            pictures.number(frame, VIDEO_BAND),
+            shown as usize,
+            "{frame}"
+        );
+        if let Some(shown) = front(&plan, frame, &[title]) {
+            assert_eq!(pictures.number(frame, 2), shown.source_frame as usize);
+        }
+    }
+    let times = lines_of(&made, "v:0", "frame=pts");
+    let times = times.iter().filter_map(|line| line.strip_prefix("pts="));
+    assert!(
+        times
+            .map(str::to_owned)
+            .eq((0..315).map(|n| (n * 1001).to_string()))
+    );
+}
+
+#[tokio::test]
+async fn no_name_is_read_as_anything_but_a_name() {
+    let mut film = Film::new();
+    let mut names = vec![
+        "-i 100%d [a];'b',(c)=~ #1.mp4",
+        "Größe 日本 🎬 it's, 50% {off}.mp4",
+        "concat;a&b^c$(x)`y`!.mkv",
+    ];
+    if cfg!(unix) {
+        names.push("http:\\\\|x:y?*\"<>.mp4");
+    }
+    let mut clips = Vec::new();
+    for (index, name) in names.iter().enumerate() {
+        let source = film.numbered(name, 20 + index, RATE, X264);
+        clips.push(Clip {
+            trim_start: 9,
+            ..clip(source, index as Frames * 10, 10)
+        });
+    }
+    let logo = film.file("%03d.png", MediaKind::Image, |to| {
+        // FFmpeg would write a numbered series to this name.
+        let plain = to.with_file_name("plain.png");
+        let look = "-f lavfi -i color=white:s=320x180 -frames:v 1";
+        ffmpeg(&[], look, &plain);
+        std::fs::rename(plain, to).unwrap();
+    });
+    let length = clips.len() as Frames * 10;
+    clips.push(clip(logo, length, 5));
+    film.track(TrackKind::Footage, clips);
+    film.document.project.name = "a';[0:v]null[x]".into();
+    let helper = helper(&[]).await;
+    let mut places = film.places();
+    // The project's folder and the MP4 have such names too.
+    let odd = tempfile::tempdir().unwrap();
+    let folder = odd.path().join("it's 100% [mine], - ünï 🎬");
+    copy(&places.project, &folder);
+    places.project = folder;
+    places.to = odd.path().join("-y %d 'final', cut[1] 🎬.mp4");
+    let to = places.to.clone();
+    let tools = tools();
+    let work = mw_export::export(
+        plan(&film.document, 1),
+        places,
+        &tools,
+        &helper,
+        CancellationToken::new(),
+        |_| {},
+    );
+    assert_eq!(work.await.unwrap(), to);
+    let pictures = Pictures::of(&to);
+    for frame in 0..length as usize {
+        assert_eq!(pictures.number(frame, VIDEO_BAND), 9 + frame % 10);
+    }
+    let last = pictures.at(length as usize + 2, 0.5, 0.5);
+    assert_colour(last, [235, 128, 128], 2, "the picture");
+}
+
+fn copy(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let to = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy(&entry.path(), &to);
+        } else {
+            std::fs::copy(entry.path(), to).unwrap();
+        }
+    }
+}

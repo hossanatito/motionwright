@@ -9,11 +9,10 @@ publish = false
 log.workspace = true
 mw-project = { path = "../mw-project" }
 mw-runtime = { path = "../mw-runtime" }
-serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11.3"
 thiserror.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "macros", "rt"] }
 tokio-util.workspace = true
 uuid.workspace = true
 
@@ -21,6 +20,7 @@ uuid.workspace = true
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_Storage_FileSystem",
     "Win32_System_Power",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
@@ -28,4 +28,5 @@ windows-sys = { version = "0.61.2", features = [
 
 [dev-dependencies]
 tempfile = "3.27.0"
-tokio = { workspace = true, features = ["rt-multi-thread"] }
+serde.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "time"] }

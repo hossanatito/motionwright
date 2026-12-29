@@ -1,8 +1,8 @@
 //! What is seen and heard at every frame of the timeline. Nothing here looks at a file.
 
 use mw_project::{
-    Clip, ClipId, ClipSource, Document, Fit, FrameRate, Frames, Graphic, GraphicId, MediaId,
-    MediaItem, MediaKind, Track, TrackKind,
+    Clip, ClipId, ClipSource, Document, FrameRate, Frames, Graphic, GraphicId, MediaId, MediaItem,
+    MediaKind, Track, TrackKind,
 };
 
 use crate::timing::{fade, source_frame};
