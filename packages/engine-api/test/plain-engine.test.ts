@@ -197,7 +197,8 @@ test.each(["start", "page"] as const)(
       if (ignores === "page") await vi.waitUntil(() => chrome.last, 30_000);
       setTimeout(() => cancel.abort(), 100);
       const late = new Promise((done) => setTimeout(done, 5000, "it was still waiting"));
-      expect(await Promise.race([outcome, late])).toMatchObject({ name: "RenderCancelled" });
+      const stopped = { name: "RenderCancelled", stopped: true };
+      expect(await Promise.race([outcome, late])).toMatchObject(stopped);
       if (ignores === "page") expect(chromeEnded()).toBe(true);
     }
   },
@@ -259,7 +260,8 @@ test.each(["stop", "everything"] as const)(
         busy.on = true;
         cancel.abort();
         const late = new Promise((done) => setTimeout(done, 4000, "it was still waiting"));
-        expect(await Promise.race([outcome, late])).toMatchObject({ name: "RenderCancelled" });
+        const running = { name: "RenderCancelled", stopped: false };
+        expect(await Promise.race([outcome, late])).toMatchObject(running);
         // What is left behind has to be findable in the log.
         const reason = ignores === "stop" ? "Programs had not ended" : "The work had not stopped";
         expect(logged.splice(0).join("\n")).toContain(reason);

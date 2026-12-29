@@ -58,7 +58,8 @@ export function testContext(): EngineContext {
   // Empty, as the fonts belong to the app. An engine that needs them puts its own folder here.
   const fontsDir = join(tmpdir(), "motionwright-no-fonts");
   mkdirSync(fontsDir, { recursive: true });
-  return { chromePath, ffmpegPath, ffprobePath, fontsDir, workDir: tmpdir(), log() {} };
+  const paths = { chromePath, ffmpegPath, ffprobePath, fontsDir, workDir: tmpdir() };
+  return { ...paths, log() {}, logGraphic() {} };
 }
 
 function chromePlaces(): string[] {

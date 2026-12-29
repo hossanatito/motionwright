@@ -2,9 +2,10 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -16,6 +17,7 @@ use tokio::time::{sleep, timeout};
 
 use crate::Job;
 use crate::job::Waiting;
+use crate::process_group::{Kind, ProcessGroup};
 use crate::protocol::{
     CANCELLED, HelperInfo, Incoming, JobProgress, NOT_STOPPED, PROTOCOL_VERSION,
 };
@@ -27,9 +29,14 @@ const STOP_GRACE: Duration = Duration::from_secs(7);
 pub(crate) const KILL_GRACE: Duration = Duration::from_secs(2);
 /// How long a helper whose input or output has stopped working has to exit by itself.
 const EXIT_GRACE: Duration = Duration::from_secs(1);
-/// How long to keep reading what a helper wrote after it has exited. Only a program it
-/// started itself could keep its output open longer.
+/// How long to keep reading what a helper wrote after it has exited.
 const DRAIN_GRACE: Duration = Duration::from_millis(500);
+/// How often the time is looked at while a ping is not answered. A computer that was asleep
+/// skips at most one of these steps, so waking up does not look like a stuck helper.
+const PING_STEP: Duration = Duration::from_secs(1);
+/// The target of log messages with whatever else the helper printed. They are for a developer's
+/// screen, and must never be kept in a file.
+pub const HELPER_OUTPUT: &str = "output of the helper";
 /// How many lines of a program's log are kept to explain why it stopped.
 const LOG_LINES: usize = 20;
 
@@ -44,6 +51,24 @@ pub struct HelperConfig {
     pub env: Vec<(String, String)>,
     /// How long starting the helper and hearing its hello may take.
     pub start_timeout: Duration,
+    /// How often a helper that has work is asked whether it still answers.
+    pub ping_every: Duration,
+    /// How long it may take to answer that before it counts as stuck and is ended.
+    pub ping_limit: Duration,
+}
+
+impl HelperConfig {
+    /// The usual settings for a helper.
+    pub fn new(node: PathBuf, script: PathBuf) -> HelperConfig {
+        HelperConfig {
+            node,
+            script,
+            env: Vec::new(),
+            start_timeout: Duration::from_secs(15),
+            ping_every: Duration::from_secs(10),
+            ping_limit: Duration::from_secs(30),
+        }
+    }
 }
 
 /// Why the helper could not do something. The messages are shown to users.
@@ -60,6 +85,9 @@ pub enum HelperError {
     /// `last_log` holds the last lines the helper logged, one per line.
     #[error("The video engine stopped unexpectedly.")]
     Stopped { code: Option<i32>, last_log: String },
+    /// It has been ended, with all that it started.
+    #[error("The graphics helper stopped answering.")]
+    Stuck,
     #[error(
         "The video engine does not match this version of MotionWright (expected version \
          {expected}, found version {found}). Installing MotionWright again should fix this."
@@ -81,6 +109,8 @@ pub(crate) type Answer = Result<Value, HelperError>;
 #[derive(Default)]
 pub(crate) struct State {
     pub waiting: HashMap<u64, Waiting>,
+    /// Set before the process is ended for being stuck.
+    stuck: bool,
     /// Set once the process has ended. Every later request gets this error.
     pub ended: Option<HelperError>,
 }
@@ -92,23 +122,55 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A running helper. Dropping it kills the process.
-pub struct Helper {
-    info: HelperInfo,
-    next_id: AtomicU64,
+/// Where work for a helper goes in.
+#[derive(Clone)]
+struct Line {
+    next_id: Arc<AtomicU64>,
     state: Shared,
     /// Lines for the writer task. `None` closes the helper's input.
     input: mpsc::UnboundedSender<Option<Vec<u8>>>,
+}
+
+impl Line {
+    fn job(&self, method: &str, params: Value) -> Job {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        Job::start(id, method, params, self.state.clone(), self.input.clone())
+    }
+}
+
+/// It works once.
+type KillSwitch = Mutex<Option<oneshot::Sender<()>>>;
+
+fn kill(switch: &KillSwitch) {
+    if let Some(kill) = lock(switch).take() {
+        let _ = kill.send(());
+    }
+}
+
+/// A running helper. Dropping it kills the process, and every program that it started.
+pub struct Helper {
+    info: HelperInfo,
+    line: Line,
     ended: watch::Receiver<bool>,
     /// Sending on this, or dropping it, kills the process.
-    kill: Option<oneshot::Sender<()>>,
+    kill: Arc<KillSwitch>,
 }
 
 impl Helper {
     /// Starts the helper and waits for it to say hello.
     pub async fn start(config: HelperConfig) -> Result<Helper, HelperError> {
         let limit = config.start_timeout;
-        Helper::start_with(move || Helper::spawn(&config), limit).await
+        let (every, longest) = (config.ping_every, config.ping_limit);
+        let helper = Helper::start_with(move || Helper::spawn(&config), limit).await?;
+        let (line, ended) = (helper.line.clone(), helper.ended.clone());
+        tokio::spawn(notice_stuck(
+            line,
+            ended,
+            Arc::downgrade(&helper.kill),
+            every,
+            longest,
+        ));
+        Ok(helper)
     }
 
     async fn start_with(
@@ -152,8 +214,11 @@ impl Helper {
 
     /// Asks the helper to do something that takes long, and gives back a hold on the work.
     pub fn job(&self, method: &str, params: Value) -> Job {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        Job::start(id, method, params, self.state.clone(), self.input.clone())
+        self.line.job(method, params)
+    }
+
+    pub fn has_stopped(&self) -> bool {
+        *self.ended.borrow()
     }
 
     /// Resolves when the process has ended.
@@ -163,18 +228,16 @@ impl Helper {
     }
 
     /// Closes the helper's input, which asks it to exit, and kills it if it has not
-    /// exited seven seconds later.
-    pub async fn stop(mut self) {
-        let _ = self.input.send(None);
+    /// exited seven seconds later. Requests that others still make then fail.
+    pub async fn stop(&self) {
+        let _ = self.line.input.send(None);
         if timeout(STOP_GRACE, self.stopped()).await.is_err() {
             self.kill().await;
         }
     }
 
-    async fn kill(&mut self) {
-        if let Some(kill) = self.kill.take() {
-            let _ = kill.send(());
-        }
+    async fn kill(&self) {
+        kill(&self.kill);
         let _ = timeout(KILL_GRACE, self.stopped()).await;
     }
 
@@ -220,17 +283,15 @@ impl Helper {
             .env("DO_NOT_TRACK", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        #[cfg(windows)]
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            .stderr(Stdio::piped());
 
-        let mut child = command.spawn().map_err(|error| {
-            HelperError::CannotStart(format!(
-                "A program it needs could not be run: {} ({error})",
-                node.display()
-            ))
-        })?;
+        let (mut child, group) =
+            ProcessGroup::spawn(Kind::Helper, &mut command).map_err(|error| {
+                HelperError::CannotStart(format!(
+                    "A program it needs could not be run: {} ({error})",
+                    node.display()
+                ))
+            })?;
         let (Some(stdin), Some(stdout), Some(stderr)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
         else {
@@ -250,7 +311,7 @@ impl Helper {
         let answers = tokio::spawn(read_answers(stdout, state.clone(), broken.clone()));
         let logs = tokio::spawn(read_log(stderr, log.clone()));
         tokio::spawn(watch_process(
-            child,
+            (child, group),
             killed,
             broken,
             [answers, logs],
@@ -261,11 +322,13 @@ impl Helper {
 
         Ok(Helper {
             info: HelperInfo::default(),
-            next_id: AtomicU64::new(1),
-            state,
-            input,
+            line: Line {
+                next_id: Arc::new(AtomicU64::new(1)),
+                state,
+                input,
+            },
             ended,
-            kill: Some(kill),
+            kill: Arc::new(Mutex::new(Some(kill))),
         })
     }
 }
@@ -335,7 +398,27 @@ async fn read_answers(stdout: impl AsyncRead + Unpin, state: Shared, broken: Arc
 }
 
 async fn read_log(stderr: impl AsyncRead + Unpin, log: Arc<Mutex<VecDeque<String>>>) {
-    for_each_line(stderr, |line| keep_line(&mut lock(&log), line)).await;
+    for_each_line(stderr, |line| {
+        keep_line(&mut lock(&log), line);
+        pass_on(&String::from_utf8_lossy(line));
+    })
+    .await;
+}
+
+/// How a line begins that the helper itself has written.
+const OWN_LINE: &str = "[helper] ";
+
+/// Passes a line on to the app's log. Under the name `helper` go only words that are the helper's
+/// own. The others can hold the user's text, such as a headline that a graphic printed or that an
+/// error quotes, and the log file must not hold any. They go under `HELPER_OUTPUT`.
+fn pass_on(line: &str) {
+    if let Some(own) = line.strip_prefix(OWN_LINE) {
+        log::info!(target: "helper", "{own}");
+    } else {
+        let length = line.len();
+        log::info!(target: "helper", "(a line of {length} bytes that is not the helper's own)");
+        log::info!(target: HELPER_OUTPUT, "{line}");
+    }
 }
 
 /// Adds a line to a log that keeps only the last few.
@@ -346,10 +429,47 @@ pub(crate) fn keep_line(log: &mut VecDeque<String>, line: &[u8]) {
     log.push_back(String::from_utf8_lossy(line).into_owned());
 }
 
+/// Pings the helper while it has work, and has it ended if it does not answer in time. A helper
+/// that does nothing is left alone, so that the computer can rest.
+async fn notice_stuck(
+    line: Line,
+    mut ended: watch::Receiver<bool>,
+    // Weak, because dropping the helper has to drop the switch.
+    switch: Weak<KillSwitch>,
+    every: Duration,
+    longest: Duration,
+) {
+    let watching = async {
+        loop {
+            sleep(every).await;
+            if lock(&line.state).waiting.is_empty() {
+                continue;
+            }
+            let mut answer = pin!(line.job("helper/ping", Value::Null).finished());
+            let mut waited = Duration::ZERO;
+            // Any answer will do, also a refusal.
+            while timeout(PING_STEP.min(longest), &mut answer).await.is_err() {
+                waited += PING_STEP.min(longest);
+                if waited >= longest {
+                    lock(&line.state).stuck = true;
+                    if let Some(switch) = switch.upgrade() {
+                        kill(&switch);
+                    }
+                    return;
+                }
+            }
+        }
+    };
+    tokio::select! {
+        _ = ended.wait_for(|ended| *ended) => {}
+        () = watching => {}
+    }
+}
+
 /// Waits for the process to end, ending it if asked to or if it can no longer be talked to,
 /// then fails every request still waiting.
 async fn watch_process(
-    mut child: Child,
+    (mut child, group): (Child, ProcessGroup),
     killed: oneshot::Receiver<()>,
     broken: Arc<Notify>,
     readers: [JoinHandle<()>; 2],
@@ -370,10 +490,12 @@ async fn watch_process(
     let status = match exited {
         Some(status) => status,
         None => {
-            let _ = child.start_kill();
+            group.end();
             child.wait().await
         }
     };
+    // What it started, such as Chrome, would otherwise stay, and keep its output open.
+    group.end();
 
     // Deliver what the helper wrote before it ended.
     for mut reader in readers {
@@ -382,11 +504,15 @@ async fn watch_process(
         }
     }
 
-    let error = HelperError::Stopped {
-        code: status.ok().and_then(|status| status.code()),
-        last_log: Vec::from_iter(lock(&log).iter().cloned()).join("\n"),
-    };
     let mut state = lock(&state);
+    let error = if state.stuck {
+        HelperError::Stuck
+    } else {
+        HelperError::Stopped {
+            code: status.ok().and_then(|status| status.code()),
+            last_log: Vec::from_iter(lock(&log).iter().cloned()).join("\n"),
+        }
+    };
     for (_, waiting) in state.waiting.drain() {
         waiting.answer(Err(error.clone()));
     }
@@ -419,11 +545,9 @@ mod tests {
     fn silent() -> Helper {
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/silent.mjs");
         Helper::spawn(&HelperConfig {
-            node: "node".into(),
-            script,
             // The port is never listened on, which the fixture does not mind.
             env: vec![("PORT".into(), "9".into())],
-            start_timeout: PATIENCE,
+            ..HelperConfig::new("node".into(), script)
         })
         .expect("node should run")
     }

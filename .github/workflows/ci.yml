@@ -58,9 +58,25 @@ jobs:
           cache: pnpm
 
       - run: pnpm install --frozen-lockfile
+        id: packages
+      # Each check below runs even if one before it failed: the run is still red, and shows all
+      # that is wrong at once.
       - run: pnpm lint
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
       - run: pnpm typecheck
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
       - run: pnpm test
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
       - run: cargo fmt --all --check
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+      # Without --no-fail-fast, one failure keeps the tests of the other packages from running.
+      - run: cargo test --workspace --no-fail-fast
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+
+      # What tools.json names is fetched from the internet as on a user's computer, and run.
+      # It is told also when another test failed, because it says something of its own.
+      - name: Fetch the real Chrome and FFmpeg
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' && runner.os == 'Windows' }}
+        run: cargo test -p motionwright-desktop -- --ignored the_real_

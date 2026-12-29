@@ -19,10 +19,8 @@ fn fixture(name: &str) -> PathBuf {
 
 fn config(name: &str) -> HelperConfig {
     HelperConfig {
-        node: PathBuf::from("node"),
-        script: fixture(name),
-        env: Vec::new(),
         start_timeout: PATIENCE,
+        ..HelperConfig::new("node".into(), fixture(name))
     }
 }
 
@@ -426,6 +424,143 @@ async fn dropping_helper_ends_process() {
     let connection = timeout(PATIENCE, listener.accept()).await.unwrap().unwrap();
     drop(helper);
     closed(connection.0).await;
+}
+
+/// A helper that is asked often whether it is stuck, and soon taken to be.
+fn impatient() -> HelperConfig {
+    HelperConfig {
+        ping_every: Duration::from_millis(100),
+        ping_limit: Duration::from_millis(1500),
+        ..config("good.mjs")
+    }
+}
+
+#[tokio::test]
+async fn a_stuck_helper_is_ended_and_its_jobs_fail() {
+    let (listener, port) = listen().await;
+    let mut config = impatient();
+    config.env.push(port);
+    let helper = start(config).await;
+    let connection = timeout(PATIENCE, listener.accept()).await.unwrap().unwrap();
+
+    let waiting = helper.job("wait", Value::Null);
+    let asked = Instant::now();
+    let stuck = helper.job("get-stuck", Value::Null);
+    for job in [waiting, stuck] {
+        let error = finish(job).await.unwrap_err();
+        assert!(matches!(error, HelperError::Stuck), "{error:?}");
+        assert_eq!(error.to_string(), "The graphics helper stopped answering.");
+    }
+    assert!(asked.elapsed() >= Duration::from_millis(1400));
+    closed(connection.0).await;
+    timeout(PATIENCE, helper.stopped()).await.unwrap();
+    let later = ask(&helper, "echo", Value::Null).await;
+    assert!(matches!(later, Err(HelperError::Stuck)), "{later:?}");
+}
+
+/// A cancel is no way out for a helper that is stuck: it does not hear it.
+#[tokio::test]
+async fn a_cancelled_job_of_a_stuck_helper_ends_too() {
+    let helper = start(impatient()).await;
+    let job = helper.job("get-stuck", Value::Null);
+    job.cancel();
+    let outcome = finish(job).await;
+    assert!(matches!(outcome, Err(HelperError::Stuck)), "{outcome:?}");
+}
+
+/// A render can take many minutes without a word. The helper still answers pings.
+#[tokio::test]
+async fn a_long_job_is_not_taken_for_a_stuck_helper() {
+    let helper = start(impatient()).await;
+    let long = timeout(
+        Duration::from_secs(4),
+        helper.job("wait", Value::Null).finished(),
+    );
+    assert!(long.await.is_err(), "the job ended");
+    let pings = ask(&helper, "pings-so-far", Value::Null).await.unwrap();
+    assert!(pings.as_u64() >= Some(10), "{pings}");
+}
+
+#[tokio::test]
+async fn a_helper_without_work_is_left_alone() {
+    let helper = start(impatient()).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    // Asking this is work, so one ping may have come with it.
+    let pings = ask(&helper, "pings-so-far", Value::Null).await.unwrap();
+    assert!(pings.as_u64() <= Some(1), "{pings}");
+}
+
+/// Collects what is logged for the user's log file, from every test in this program.
+struct Collected(std::sync::Mutex<Vec<String>>);
+
+impl log::Log for Collected {
+    fn enabled(&self, _: &log::Metadata) -> bool {
+        true
+    }
+
+    fn log(&self, record: &log::Record) {
+        if record.target() == "helper" {
+            self.0.lock().unwrap().push(record.args().to_string());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+static COLLECTED: Collected = Collected(std::sync::Mutex::new(Vec::new()));
+
+/// What the helper prints can hold the user's own text, which the log file must not. So only
+/// lines that the helper marks as its own are kept.
+#[tokio::test]
+async fn only_the_helpers_own_lines_are_logged() {
+    log::set_logger(&COLLECTED).unwrap();
+    log::set_max_level(log::LevelFilter::Trace);
+    let helper = start(config("good.mjs")).await;
+    let lines = [
+        "[helper] first of these lines",
+        "hyperframes: Graphic: secret two",
+        "[FrameCapture] page unresponsive, secret stack",
+        "Error: secret headline",
+        "    at secret (secret.js:1:2)",
+        // The helper marks what a page says line by line, so a page cannot begin a line itself.
+        "hyperframes: a page says",
+        "hyperframes: [helper] secret",
+        " [helper] secret",
+        "[helper]secret",
+        "[helper] last of these lines, Zoë",
+    ];
+    ask(&helper, "log", json!(lines.join("\n"))).await.unwrap();
+
+    let has_come = async {
+        loop {
+            let logged = COLLECTED.0.lock().unwrap().clone();
+            let first = logged.iter().position(|line| line.contains("first of"));
+            let last = logged.iter().position(|line| line.contains("last of"));
+            if let (Some(first), Some(last)) = (first, last) {
+                return logged[first..=last].to_vec();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let logged = timeout(PATIENCE, has_come).await.unwrap();
+    let mut expected = vec!["first of these lines".to_string()];
+    for line in &lines[1..9] {
+        let length = line.len();
+        expected.push(format!(
+            "(a line of {length} bytes that is not the helper's own)"
+        ));
+    }
+    expected.push("last of these lines, Zoë".into());
+    // The tests run side by side, and the helpers of others print too.
+    let mut left = expected.iter().peekable();
+    for line in &logged {
+        left.next_if(|next| *next == line);
+    }
+    assert_eq!(left.next(), None, "{logged:#?}");
+    let all = COLLECTED.0.lock().unwrap().join("\n");
+    for word in ["secret", "hyperframes", "FrameCapture", "Error"] {
+        assert!(!all.contains(word), "{all}");
+    }
 }
 
 /// The app runs these on any thread. This fails to compile if that stops being possible.

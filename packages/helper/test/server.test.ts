@@ -1,4 +1,5 @@
 import { PassThrough } from "node:stream";
+import { RenderCancelled } from "@motionwright/engine-api";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createServer, type Handler } from "../src/server.ts";
 
@@ -158,6 +159,11 @@ describe("helper server", () => {
     id,
     error: { code: -32001, message: "cancelled" },
   });
+  const gaveUpReply = (id: number) => ({
+    jsonrpc: "2.0",
+    id,
+    error: { code: -32002, message: "gave up waiting" },
+  });
 
   /** A handler that does not stop when told to: the test says when it is over. */
   function stubbornHandler() {
@@ -193,7 +199,7 @@ describe("helper server", () => {
     expect(t.received).toMatchObject([{ id: 1 }, { id: 2, result: "next" }]);
   });
 
-  it("answers after 6 seconds if a cancelled handler does not settle", async () => {
+  it("answers -32002 after 6 seconds if a cancelled handler does not settle", async () => {
     vi.useFakeTimers();
     const { running, handler } = stubbornHandler();
     const t = start({ echo, stubborn: handler });
@@ -205,12 +211,37 @@ describe("helper server", () => {
     await vi.advanceTimersByTimeAsync(2999);
     expect(t.received).toEqual([]);
     await vi.advanceTimersByTimeAsync(1);
-    expect(t.received).toEqual([cancelledReply(1)]);
+    expect(t.received).toEqual([gaveUpReply(1)]);
     running.finish("too late");
     t.send(cancel(1));
     t.send(request(2, "echo", "next"));
     await settle();
     expect(t.received).toMatchObject([{ id: 1 }, { id: 2, result: "next" }]);
+  });
+
+  it("answers -32002 at once when a cancelled handler says that something still runs", async () => {
+    const t = start({
+      left: (_params, job) =>
+        new Promise((_resolve, reject) => {
+          job.signal.addEventListener("abort", () =>
+            // As it comes from an engine with its own copy of the class.
+            reject(Object.assign(new Error(), { name: "RenderCancelled", stopped: false })),
+          );
+        }),
+      ended: (_params, job) =>
+        new Promise((_resolve, reject) => {
+          job.signal.addEventListener("abort", () => reject(new RenderCancelled()));
+        }),
+    });
+    t.send(request(1, "left"));
+    t.send(request(2, "ended"));
+    t.send(cancel(1));
+    t.send(cancel(2));
+    const replies = [...(await t.replies(2))].sort((a, b) => Number(a.id) - Number(b.id));
+    expect(replies).toMatchObject([
+      { id: 1, error: { code: -32002 } },
+      { id: 2, error: { code: -32001 } },
+    ]);
   });
 
   it("waits for cancelled jobs to settle before closed resolves", async () => {
@@ -245,7 +276,7 @@ describe("helper server", () => {
     expect(closed).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
     expect(closed).toBe(true);
-    expect(t.received).toEqual([cancelledReply(1)]);
+    expect(t.received).toEqual([gaveUpReply(1)]);
   });
 
   it("is closed at once when no job is running", async () => {

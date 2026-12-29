@@ -14,7 +14,8 @@ const output = new Writable({
 process.stdout.on("error", (error) => output.destroy(error));
 
 const { createServer } = await import("./server.ts");
-await createServer({ input: process.stdin, output, handlers: {} }).closed;
+const { engineHandlers } = await import("./engines.ts");
+await createServer({ input: process.stdin, output, handlers: engineHandlers() }).closed;
 
 // By now every job has been answered: each has stopped, or has had its time to. Exit once those
 // answers have left, without waiting for handlers that are still running.

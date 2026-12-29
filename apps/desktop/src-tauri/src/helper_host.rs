@@ -1,29 +1,37 @@
 //! Keeps the Node helper running and knows how it is doing.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use mw_runtime::{Helper, HelperConfig, HelperError};
+use mw_runtime::{Helper, HelperConfig, HelperError, end_all};
 use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{Notify, watch};
-use tokio::time::{sleep, timeout};
 
 use crate::commands::app::HelperStatus;
 
-/// How long closing the app may wait for the helper. A little longer than the 7 seconds
+/// How long closing the app may wait for its programs. A little longer than the 7 seconds
 /// `Helper::stop` gives the helper to leave before killing it, and short enough that everything
 /// is gone within the 10 seconds that `check-window.ps1` allows.
 const STOP_LIMIT: Duration = Duration::from_secs(8);
-/// How long a helper that has been dropped is given to be killed.
-const KILL_PAUSE: Duration = Duration::from_millis(200);
+/// A helper that ran this long before it stopped is started again. One that stops sooner after a
+/// restart would most likely go on doing so.
+const STEADY: Duration = Duration::from_secs(60);
 
 pub struct HelperHost {
-    status: Mutex<HelperStatus>,
+    now: watch::Sender<Now>,
     changes: UnboundedSender<HelperStatus>,
+    steady: Duration,
     retry: Notify,
     closing: watch::Sender<bool>,
     finished: Notify,
+}
+
+enum Now {
+    Starting,
+    Ready(Arc<Helper>),
+    Failed { reason: String },
+    Closing,
 }
 
 impl HelperHost {
@@ -31,8 +39,9 @@ impl HelperHost {
     pub fn new() -> (HelperHost, UnboundedReceiver<HelperStatus>) {
         let (changes, receiver) = unbounded_channel();
         let host = HelperHost {
-            status: Mutex::new(HelperStatus::Starting),
+            now: watch::Sender::new(Now::Starting),
             changes,
+            steady: STEADY,
             retry: Notify::new(),
             closing: watch::Sender::new(false),
             finished: Notify::new(),
@@ -41,14 +50,33 @@ impl HelperHost {
     }
 
     pub fn status(&self) -> HelperStatus {
-        self.lock().clone()
+        status(&self.now.borrow())
+    }
+
+    /// The helper that runs now, after waiting for one that is starting. The error is a sentence
+    /// for the user.
+    ///
+    /// Ask for it again for each piece of work, and do not keep it: a helper that has stopped is
+    /// replaced by a new one, and the old one refuses all work.
+    pub async fn helper(&self) -> Result<Arc<Helper>, String> {
+        let mut now = self.now.subscribe();
+        // One that has just stopped is about to be replaced.
+        let settled = |now: &Now| match now {
+            Now::Starting => false,
+            Now::Ready(helper) => !helper.has_stopped(),
+            Now::Failed { .. } | Now::Closing => true,
+        };
+        match now.wait_for(settled).await.as_deref() {
+            Ok(Now::Ready(helper)) => Ok(helper.clone()),
+            Ok(Now::Failed { reason }) => Err(reason.clone()),
+            _ => Err("MotionWright is closing.".into()),
+        }
     }
 
     /// Starts the helper again if it has failed.
     pub fn retry(&self) {
-        let mut status = self.lock();
-        if matches!(*status, HelperStatus::Failed { .. }) {
-            self.change(&mut status, HelperStatus::Starting);
+        let asked = self.change_if(|now| matches!(now, Now::Failed { .. }), || Now::Starting);
+        if asked {
             self.retry.notify_one();
         }
     }
@@ -56,10 +84,8 @@ impl HelperHost {
     /// Starts the helper and looks after it until `stop` is called.
     pub async fn run(&self, config: HelperConfig) {
         while let Some(error) = self.run_until_it_fails(&config).await {
-            // This has the paths and what the system said, which the user is not shown.
-            eprintln!("The helper failed: {error:?}");
             let reason = reason(&error);
-            self.set(HelperStatus::Failed { reason });
+            self.set(Now::Failed { reason });
             tokio::select! {
                 () = self.retry.notified() => {}
                 () = self.closing() => break,
@@ -68,11 +94,19 @@ impl HelperHost {
         self.finished.notify_one();
     }
 
-    /// Stops the helper for good, because the app is closing. Windows does not end the
-    /// programs an app started when the app ends.
+    /// Ends every program of ours for good, because the app is closing: the helper, and tools
+    /// such as FFmpeg. The app must not end before this has.
     pub async fn stop(&self) {
+        end_all(self.stop_helper(), STOP_LIMIT).await;
+    }
+
+    /// Stops the helper for good. This gives its jobs time to clean up, which they would not get
+    /// if the app just ended.
+    async fn stop_helper(&self) {
+        // The window is not told, because it is closing too.
+        self.now.send_replace(Now::Closing);
         self.closing.send_replace(true);
-        let _ = timeout(STOP_LIMIT, self.finished.notified()).await;
+        self.finished.notified().await;
     }
 
     async fn closing(&self) {
@@ -80,30 +114,29 @@ impl HelperHost {
         let _ = self.closing.subscribe().wait_for(|closing| *closing).await;
     }
 
-    /// Restarts the helper the first time it stops. A helper that cannot start at all is not
-    /// tried again, because the user would wait twice as long to hear about it. The answer is
-    /// `None` if the app is closing.
+    /// Starts the helper again when it stops, unless it does so soon after a restart. One that is
+    /// stuck is always started again: it took a while to notice, so this cannot go round fast. A
+    /// helper that cannot start at all is not tried again, because the user would wait twice as
+    /// long to hear about it. The answer is `None` if the app is closing.
     async fn run_until_it_fails(&self, config: &HelperConfig) -> Option<HelperError> {
-        let mut restarted = false;
+        let mut restarted = None::<Instant>;
         loop {
             let started = tokio::select! {
+                // First, because a start that fails while the app is closing is no failure.
+                biased;
+                // The unfinished start is dropped, which kills the process. `stop` sees to it
+                // that this has happened before the app ends.
+                () = self.closing() => return None,
                 started = Helper::start(config.clone()) => started,
-                () = self.closing() => {
-                    // The unfinished start has been dropped, which kills the process, but
-                    // only while the app is still there to do it.
-                    sleep(KILL_PAUSE).await;
-                    return None;
-                }
             };
             let helper = match started {
-                Ok(helper) => helper,
-                Err(error) => return Some(error),
+                Ok(helper) => Arc::new(helper),
+                Err(error) => {
+                    log_failure(&error);
+                    return Some(error);
+                }
             };
-            let info = helper.info();
-            self.set(HelperStatus::Ready {
-                helper_version: info.helper_version.clone(),
-                node_version: info.node_version.clone(),
-            });
+            self.set(Now::Ready(helper.clone()));
 
             let stopped = tokio::select! {
                 error = why_it_stopped(&helper) => Some(error),
@@ -113,28 +146,56 @@ impl HelperHost {
                 helper.stop().await;
                 return None;
             };
-            if restarted {
+            log_failure(&error);
+            let too_soon = restarted.is_some_and(|then| then.elapsed() < self.steady);
+            if too_soon && !matches!(error, HelperError::Stuck) {
                 return Some(error);
             }
-            restarted = true;
-            self.set(HelperStatus::Starting);
+            restarted = Some(Instant::now());
+            self.set(Now::Starting);
         }
     }
 
-    fn set(&self, new: HelperStatus) {
-        self.change(&mut self.lock(), new);
+    fn set(&self, new: Now) {
+        // Once the app is closing, nothing else counts.
+        self.change_if(|now| !matches!(now, Now::Closing), || new);
     }
 
-    /// Sends the change while the status is still locked, so that changes arrive in the order
-    /// they happen.
-    fn change(&self, status: &mut HelperStatus, new: HelperStatus) {
-        *status = new.clone();
-        // This fails only if nobody listens.
-        let _ = self.changes.send(new);
+    /// Sends the change while the state is still locked, so that changes arrive in the order they
+    /// happen.
+    fn change_if(&self, wanted: impl FnOnce(&Now) -> bool, new: impl FnOnce() -> Now) -> bool {
+        self.now.send_if_modified(|now| {
+            if !wanted(now) {
+                return false;
+            }
+            *now = new();
+            // This fails only if nobody listens.
+            let _ = self.changes.send(status(now));
+            true
+        })
     }
+}
 
-    fn lock(&self) -> MutexGuard<'_, HelperStatus> {
-        self.status.lock().unwrap_or_else(PoisonError::into_inner)
+fn status(now: &Now) -> HelperStatus {
+    match now {
+        Now::Starting | Now::Closing => HelperStatus::Starting,
+        Now::Ready(helper) => HelperStatus::Ready {
+            helper_version: helper.info().helper_version.clone(),
+            node_version: helper.info().node_version.clone(),
+        },
+        Now::Failed { reason } => HelperStatus::Failed {
+            reason: reason.clone(),
+        },
+    }
+}
+
+/// What the user is not told: the paths, and what the system said. What the helper itself said is
+/// left out, because that can hold the user's own text.
+fn log_failure(error: &HelperError) {
+    match error {
+        HelperError::Stopped { code, .. } => log::error!("The helper stopped with code {code:?}"),
+        HelperError::Remote { code, .. } => log::error!("The helper refused with code {code}"),
+        error => log::error!("The helper failed: {error:?}"),
     }
 }
 
@@ -195,14 +256,17 @@ mod tests {
     use std::time::Duration;
 
     use mw_runtime::{HelperConfig, HelperError};
+    use serde_json::Value;
     use tokio::io::AsyncReadExt;
     use tokio::net::{TcpListener, TcpStream};
     use tokio::sync::mpsc::UnboundedReceiver;
     use tokio::task::JoinHandle;
     use tokio::time::timeout;
 
-    use super::{HelperHost, reason};
+    use super::{HelperHost, STEADY, reason};
     use crate::commands::app::HelperStatus;
+
+    const PATIENCE: Duration = Duration::from_secs(20);
 
     /// Says hello, then stops with an error if there is a file named `crash` beside it.
     /// It removes that file first when it is empty, so it stops only once.
@@ -229,14 +293,19 @@ mod tests {
 
     impl Running {
         fn start(folder: &Path) -> Running {
-            let (host, changes) = HelperHost::new();
+            Running::start_with(folder, STEADY, |_| {})
+        }
+
+        fn start_with(
+            folder: &Path,
+            steady: Duration,
+            change: impl FnOnce(&mut HelperConfig),
+        ) -> Running {
+            let (mut host, changes) = HelperHost::new();
+            host.steady = steady;
             let host = Arc::new(host);
-            let config = HelperConfig {
-                node: "node".into(),
-                script: folder.join("helper.mjs"),
-                env: Vec::new(),
-                start_timeout: Duration::from_secs(10),
-            };
+            let mut config = HelperConfig::new("node".into(), folder.join("helper.mjs"));
+            change(&mut config);
             let task = tokio::spawn({
                 let host = host.clone();
                 async move { host.run(config).await }
@@ -249,7 +318,7 @@ mod tests {
         }
 
         async fn next(&mut self) -> HelperStatus {
-            timeout(Duration::from_secs(20), self.changes.recv())
+            timeout(PATIENCE, self.changes.recv())
                 .await
                 .expect("the status did not change")
                 .expect("the host went away")
@@ -324,6 +393,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn restarts_again_a_helper_that_ran_well_in_between() {
+        let folder = folder_with(&[("helper.mjs", HELPER), ("crash", "every time")]);
+        let mut running = Running::start_with(folder.path(), Duration::ZERO, |_| {});
+        for _ in 0..3 {
+            assert_eq!(running.next().await, ready());
+            assert_eq!(running.next().await, HelperStatus::Starting);
+        }
+    }
+
+    /// Says hello and answers `echo`, but `block` keeps it from ever answering again.
+    const BLOCKING_HELPER: &str = r#"
+        import { createInterface } from "node:readline";
+        createInterface({ input: process.stdin }).on("line", (text) => {
+          const { id, method } = JSON.parse(text);
+          if (method === "block") {
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+          }
+          const result = { protocol: 1, helperVersion: "9.8.7", nodeVersion: "v1.2.3" };
+          process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n");
+        });
+    "#;
+
+    /// Whoever asks for the helper gets one that works, also right after the last one was stuck.
+    #[tokio::test]
+    async fn a_stuck_helper_is_replaced_every_time() {
+        let folder = folder_with(&[("helper.mjs", BLOCKING_HELPER)]);
+        let mut running = Running::start_with(folder.path(), STEADY, |config| {
+            config.ping_every = Duration::from_millis(100);
+            config.ping_limit = Duration::from_secs(1);
+        });
+        for _ in 0..3 {
+            let helper = running.host.helper().await.unwrap();
+            helper.request("echo", Value::Null).await.unwrap();
+            let stuck = timeout(PATIENCE, helper.request("block", Value::Null)).await;
+            let stuck = stuck.expect("it should be noticed").unwrap_err();
+            assert_eq!(stuck.to_string(), "The graphics helper stopped answering.");
+            assert_eq!(running.next().await, ready());
+            assert_eq!(running.next().await, HelperStatus::Starting);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_helper_is_waited_for_until_it_has_started_or_failed() {
+        let folder = folder_with(&[]);
+        let mut running = Running::start(folder.path());
+        let refused = timeout(PATIENCE, running.host.helper()).await.unwrap();
+        assert_eq!(Err(running.next_failure().await), refused.map(|_| ()));
+
+        std::fs::write(folder.path().join("helper.mjs"), HELPER).unwrap();
+        running.host.retry();
+        let helper = timeout(PATIENCE, running.host.helper()).await.unwrap();
+        assert_eq!(helper.unwrap().info().helper_version, "9.8.7");
+
+        running.host.stop_helper().await;
+        let refused = timeout(PATIENCE, running.host.helper()).await.unwrap();
+        assert_eq!(
+            refused.map(|_| ()),
+            Err("MotionWright is closing.".to_string())
+        );
+    }
+
+    #[tokio::test]
     async fn retry_starts_a_failed_helper_once() {
         let folder = folder_with(&[]);
         let mut running = Running::start(folder.path());
@@ -382,7 +513,7 @@ mod tests {
         assert_eq!(running.next().await, ready());
         let (connection, _) = listener.accept().await.unwrap();
 
-        running.host.stop().await;
+        running.host.stop_helper().await;
         assert!((&mut running.task).await.is_ok(), "the host still runs");
         ends(connection).await;
         assert!(running.has_no_more_changes().await);
@@ -400,7 +531,7 @@ mod tests {
         let folder = folder_with(&[("helper.mjs", &script)]);
         let mut running = Running::start(folder.path());
         assert_eq!(running.next().await, ready());
-        running.host.stop().await;
+        running.host.stop_helper().await;
         assert!(folder.path().join("cleaned").exists());
     }
 
@@ -412,7 +543,7 @@ mod tests {
         let running = Running::start(folder.path());
         let (connection, _) = listener.accept().await.unwrap();
 
-        running.host.stop().await;
+        running.host.stop_helper().await;
         ends(connection).await;
     }
 
@@ -421,7 +552,7 @@ mod tests {
         let folder = folder_with(&[]);
         let mut running = Running::start(folder.path());
         running.next_failure().await;
-        timeout(Duration::from_secs(1), running.host.stop())
+        timeout(Duration::from_secs(1), running.host.stop_helper())
             .await
             .expect("stopping took too long");
     }

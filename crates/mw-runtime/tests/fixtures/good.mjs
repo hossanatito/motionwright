@@ -1,4 +1,5 @@
 // A well-behaved stand-in helper. It is one file so that tests can copy it elsewhere.
+import { spawn } from "node:child_process";
 import { closeSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { createInterface } from "node:readline";
@@ -7,12 +8,21 @@ import { createInterface } from "node:readline";
 // The connection also keeps it running after standard input closes.
 if (process.env.PORT) connect(Number(process.env.PORT), "127.0.0.1").on("error", () => {});
 
+// With CHILD_PORT set it starts a program that stays and holds a connection open too, as an
+// engine starts Chrome.
+if (process.env.CHILD_PORT) {
+  const stay = `require("node:net").connect(${process.env.CHILD_PORT}, "127.0.0.1")
+    .on("error", () => {}).on("close", () => process.exit()); setInterval(() => {}, 1000);`;
+  spawn(process.execPath, ["-e", stay], { stdio: "ignore" });
+}
+
 const line = (message) => `${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`;
 const send = (message) => process.stdout.write(line(message));
 const cancelled = [];
 let held;
 let working;
 let stopped = false;
+let pings = 0;
 
 const input = createInterface({ input: process.stdin });
 input.on("close", () => {
@@ -53,6 +63,19 @@ input.on("line", (text) => {
     // Stays running, but can no longer answer.
     closeSync(1);
     setInterval(() => {}, 1000);
+  } else if (method === "helper/ping") {
+    pings++;
+    send({ id, result: null });
+  } else if (method === "pings-so-far") {
+    send({ id, result: pings });
+  } else if (method === "get-stuck") {
+    // Never comes back, as a loop without an end does not.
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+  } else if (method === "log") {
+    process.stderr.write(`${params}\n`);
+    send({ id, result: null });
+  } else if (method === "leave") {
+    process.exit(1);
   } else if (method === "noisy") {
     process.stdout.write("a stray line\n\n[1,2]\n");
     process.stdout.write(Buffer.from([0xff, 0xfe, 0x0a]));
