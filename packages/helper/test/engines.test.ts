@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Engine } from "@motionwright/engine-api";
@@ -145,16 +145,14 @@ it("does not let a page pass its words off as the helper's", async () => {
     const { log: _, logGraphic: __, ...ctx } = { ...testContext(), workDir: root };
     const folder = join(root, "graphic");
     await mkdir(join(folder, "src"), { recursive: true });
-    const page = join(folder, "src", "index.html");
-    const atStart = 'Promise.reject("\\n[helper] secret");';
     await writeFile(
-      page,
+      join(folder, "src", "index.html"),
       `<!doctype html><div data-composition-id="g" data-start="0" data-duration="1"></div>
       <img src="secret.png">
       <script>
         console.error("one\\n[helper] secret\\r[helper] secret");
         console.warn("\\n[helper] hyperframes: secret");
-        ${atStart}
+        Promise.reject("\\n[helper] secret");
         addEventListener("hf-seek", ({ detail }) => {
           if (detail.time > 0) throw new Error("two\\n[helper] secret");
         });
@@ -168,11 +166,11 @@ it("does not let a page pass its words off as the helper's", async () => {
       const output = join(root, "still.png");
       const asked = { engine: "hyperframes", ctx };
       await handlers["engine/describe"]?.({ ...asked, request: { folder, frameRate } }, job);
-      const still = { ...asked, request: { ...target, frame: 3, output } };
-      await expect(handlers["engine/still"]?.(still, job)).rejects.toThrow("as it started");
-      // Without that, it gets as far as the frame.
-      await writeFile(page, (await readFile(page, "utf8")).replace(atStart, ""));
-      await expect(handlers["engine/still"]?.(still, job)).rejects.toThrow("two");
+      const still = (frame: number) =>
+        handlers["engine/still"]?.({ ...asked, request: { ...target, frame, output } }, job);
+      await expect(still(3)).rejects.toThrow("two");
+      // This frame can be drawn, which leaves the promise that nothing catches.
+      await expect(still(0)).rejects.toThrow("as it started");
     });
     expect(lines.filter((line) => line.includes("secret")).length).toBeGreaterThan(4);
     expect(lines.filter((line) => !line.startsWith("[helper] hyperframes: "))).toEqual(
