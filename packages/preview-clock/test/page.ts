@@ -271,6 +271,16 @@ export const api = {
     }
     return samples;
   },
+  /** Plays until this many different frames of a file have been on the screen. */
+  async watchFrames(name: string, count: number): Promise<number> {
+    const seen = new Set<number>();
+    while (seen.size < count && stage.playing) {
+      await new Promise(requestAnimationFrame);
+      const frame = api.shown()[name];
+      if (frame !== undefined) seen.add(frame);
+    }
+    return seen.size;
+  },
   watchFor: (ms: number) => new Promise<void>((done) => setTimeout(done, ms)),
   /** What was handed to the sound output so far, and what was taken back before its time. */
   sound: () => ({ ...handed }),
