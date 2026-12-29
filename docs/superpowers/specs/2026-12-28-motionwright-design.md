@@ -34,7 +34,7 @@ The owner wants it built in phases whose parts can be built in parallel by sub-a
 - **One developer, no deadline.** Every phase must leave `main` working.
 - **Licences.** The app is Apache 2.0. HyperFrames (Apache 2.0) ships inside it. Remotion is not open source, so it is downloaded only when the user turns it on. FFmpeg and Chrome are downloaded as separate programs on first launch, never linked into the app.
 - **Remotion goes ahead before its makers are asked.** The owner is the only user until release, and will confirm with Remotion before then that an open-source app may offer it as an add-on. No release that offers Remotion ships without that answer. If the answer is no, Phase 5's Remotion part is dropped; nothing in Phases 1 to 4 depends on it.
-- **The test machine** is the owner's Windows PC with a 10th-generation Intel Core i5, which is close to the PRD's "ordinary laptop".
+- **The test machine** is the owner's Windows 11 laptop with an 11th-generation Intel Core i7, 16 GB of memory and Intel's built-in graphics. It is somewhat faster than the PRD's "ordinary laptop", so a pass on it leaves slower PCs to be tried before release.
 - **Pinned versions.** HyperFrames is locked to one tested version (0.10.80 at the time of writing) and upgraded on purpose.
 
 ## Approaches
