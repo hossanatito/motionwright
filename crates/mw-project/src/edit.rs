@@ -1,5 +1,5 @@
-//! The changes to the timeline and the hand edits to graphics. Applying them
-//! comes later.
+//! The changes to the timeline and the hand edits to graphics. `apply.rs` makes
+//! them.
 
 use serde::{Deserialize, Serialize};
 

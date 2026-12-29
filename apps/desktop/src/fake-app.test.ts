@@ -54,9 +54,67 @@ test("makes a new project with four empty tracks, in the asked shape", async () 
   ]);
 });
 
+test("a project that cannot be saved stays open, unless it is closed as it is", async () => {
+  const { folder: other } = await app.createProject("Other", "wide");
+  await app.openProject(LAUNCH);
+  const saves = await heard("onSaveChanged");
+  const reason = "The disk is full.";
+  app.send("saveChanged", { state: "failed", reason });
+  for (const leave of [
+    () => app.closeProject(false),
+    () => app.createProject("Spring", "wide"),
+    () => app.openProject(other),
+  ]) {
+    await expect(leave()).rejects.toThrow(reason);
+  }
+  expect(await app.recentProjects()).toHaveLength(2);
+  // Edits go on, and so does the failure.
+  const edits = [{ type: "renameProject" as const, name: "Spring" }];
+  await app.applyEdit({ label: "Rename", edits });
+  await vi.waitFor(() =>
+    expect(saves().slice(1)).toEqual([{ state: "saving" }, { state: "failed", reason }]),
+  );
+
+  await app.closeProject(true);
+  await expect(app.undo()).rejects.toThrow("No project is open.");
+  // What was not saved is there again.
+  app.send("saveChanged", { state: "saved" });
+  expect((await app.openProject(LAUNCH)).project.name).toBe("Spring");
+  await app.closeProject(false);
+});
+
+test("acts out closing the app while the project cannot be saved", async () => {
+  await app.openProject(LAUNCH);
+  const blocked = await heard("onQuitBlocked");
+  app.send("quitBlocked", { reason: "The disk is full." });
+  expect(blocked()).toEqual([{ reason: "The disk is full." }]);
+  await app.quitBlockedShown();
+  expect((await app.undo()).folder).toBe(LAUNCH);
+  await app.quitWithoutSaving();
+  await expect(app.undo()).rejects.toThrow("No project is open.");
+});
+
+test("lists a graphic only while something uses it, or if it was copied just now", async () => {
+  const { graphics, project } = await app.openProject(LAUNCH);
+  const track = project.tracks[1]?.id ?? "";
+  const names = (state: ProjectState) => state.graphics.map(({ name }) => name);
+  expect(names(await app.addGraphic("end-card", track, 900))).toEqual([
+    "Title",
+    "Wipe",
+    "End card",
+  ]);
+  expect(names(await app.undo())).toEqual(["Title", "Wipe"]);
+  expect(names(await app.redo())).toEqual(["Title", "Wipe", "End card"]);
+  await app.undo();
+  await app.copyGraphic(graphics[0]?.id ?? "");
+  expect(names(await app.undo())).toEqual(["Title", "Wipe", "Title"]);
+  await app.closeProject(false);
+  expect(names(await app.openProject(LAUNCH))).toEqual(["Title", "Wipe"]);
+});
+
 test("needs an open project for work on one", async () => {
   await app.openProject(LAUNCH);
-  await app.closeProject();
+  await app.closeProject(false);
   await expect(app.undo()).rejects.toThrow("No project is open.");
   await expect(app.chooseMedia()).rejects.toThrow("No project is open.");
 });
@@ -142,10 +200,12 @@ test("a copied graphic is there at once, and is not a step of its own", async ()
       { type: "setGraphicValue", graphicId: copy, settingId: "headline", value: "Hi" },
     ],
   });
-  expect(pointed.graphics[0]).toEqual(title);
-  expect(pointed.graphics[2]?.values.headline).toBe("Hi");
+  // Nothing shows the first one any more, so it is not listed until the step is undone.
+  expect(pointed.graphics.map(({ id }) => id)).toEqual([opened.graphics[1]?.id, copy]);
+  expect(pointed.graphics[1]?.values.headline).toBe("Hi");
   const undone = await app.undo();
   expect(undone.project).toEqual(opened.project);
+  expect(undone.graphics[0]).toEqual(title);
   expect(undone.graphics[2]?.values).toEqual(title?.values);
 });
 
@@ -193,7 +253,7 @@ test("closing the project cancels its imports, and each one says so last", async
   const imports = await heard("onImportChanged");
   await app.importMedia(["song.wav", "logo.png"]);
   expect(imports().map(({ state }) => state)).toEqual(["copying"]);
-  await app.closeProject();
+  await app.closeProject(false);
   const cancelled = () => imports().filter(({ state }) => state === "cancelled");
   await vi.waitFor(() => expect(cancelled()).toHaveLength(2));
   expect(cancelled().map(({ file }) => file)).toEqual(["song.wav", "logo.png"]);
@@ -345,7 +405,7 @@ test("renders what was asked for last first, and nothing that has changed since"
 
     await type("Hello again");
     await app.prepareGraphic(title);
-    await app.closeProject();
+    await app.closeProject(false);
     await vi.advanceTimersByTimeAsync(5000);
     expect(renders()).toHaveLength(3);
   } finally {
