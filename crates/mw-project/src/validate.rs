@@ -447,7 +447,7 @@ fn is_colour(text: &str) -> bool {
 
 /// A relative path with `/` separators that stays inside the folder it starts
 /// from and names an ordinary file on Windows.
-fn is_safe_path(path: &str) -> bool {
+pub(crate) fn is_safe_path(path: &str) -> bool {
     path.split('/').all(|part| {
         !part.is_empty()
             // Windows drops these, so ".. " would become "..".
@@ -458,7 +458,7 @@ fn is_safe_path(path: &str) -> bool {
 }
 
 /// Windows opens a device, not a file, for names such as `CON` and `nul.txt`.
-fn is_device_name(part: &str) -> bool {
+pub(crate) fn is_device_name(part: &str) -> bool {
     let stem = part.split('.').next().unwrap_or(part);
     let stem = stem.trim_end_matches(' ').to_ascii_uppercase();
     if matches!(
