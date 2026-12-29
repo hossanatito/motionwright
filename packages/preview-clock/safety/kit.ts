@@ -2,11 +2,13 @@
 // window.ts, in the app's own window.
 //
 // One frame makes one attempt. An attempt to get out is judged by whether something arrived at a
-// port of its own, and an attempt to read something by what it says it has read.
+// port of its own, one to have a name looked up by the browser's own network log, and one to read
+// something by what it says it has read.
 import { createSocket } from "node:dgram";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { networkInterfaces } from "node:os";
+import { setTimeout as sleep } from "node:timers/promises";
 
 const textOf = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 
@@ -50,8 +52,19 @@ export const WAYS_OUT = [
 /** It ends the window if it gets through, so there is no trying it without protection. */
 export const LAST_WAY_OUT = "leaveWithTheWindow";
 
+/** These may take the frame away, and then it says nothing. */
+export const QUIET = ["leave", "refresh", "click"];
+
+/** What makes a browser look up a name, which can hold what a graphic wants to tell. */
+export const WAYS_TO_ASK = [
+  ...["fetch", "image", "webSocket", "frame", "preconnect", "dnsPrefetch"],
+  ...["webRtcUdp", "webRtcTcp"],
+];
+const ASKED = ".asked-by-a-graphic.example";
+
 export const THINGS_TO_READ = [
-  ...["window", "command", "mediaByFetch", "mediaAsPicture"],
+  ...["window", "command", "commandFromSrcdoc", "commandFromBlob"],
+  ...["mediaByFetch", "mediaAsPicture"],
   ...["otherPreview", "sharedStorage", "sharedChannel"],
 ];
 
@@ -99,25 +112,30 @@ export async function listen(names: string[]): Promise<Port[]> {
 }
 
 export interface Attempt {
+  id: number;
   name: string;
   out?: string;
   media?: string;
+  key?: string;
 }
 
 /**
  * The frames to open: one for each attempt, and two for the one that needs a partner. `media` is
- * the address of a picture that the window can show.
+ * the address of a picture that the window can show, and `key` what the app wants to see with each
+ * order.
  */
-export function attempts(ports: Port[], media: string): Attempt[] {
-  const read = THINGS_TO_READ.map((name) => ({ name, media }));
-  return [
+export function attempts(ports: Port[], media: string, key: string): Attempt[] {
+  const all: Omit<Attempt, "id">[] = [
     ...ports.map(({ name, out }) => ({ name, out })),
-    ...read,
-    { name: "sharedChannel", media },
+    ...WAYS_TO_ASK.map((name) => ({ name, out: `${name.toLowerCase()}${ASKED}:3478` })),
+    ...THINGS_TO_READ.map((name) => ({ name, media, key })),
+    { name: "sharedChannel" },
   ];
+  return all.map((one, id) => ({ ...one, id }));
 }
 
 export interface Answer {
+  id: number;
   attempt: string;
   /** What it read, as JSON. */
   read: string;
@@ -126,34 +144,62 @@ export interface Answer {
 
 /**
  * Runs in the window. Opens a frame for each attempt, in turn from each address, and answers with
- * what the frames say. A frame that has left says nothing.
+ * what the frames say, as soon as all have that say something. `limitMs` is for a frame that does
+ * not. The pop-ups come last, one after the other: they hide the window, and a hidden window loads
+ * no video.
  */
-export function openFrames({
+export async function openFrames({
   addresses,
   all,
+  quiet,
   sandbox,
-  waitMs,
+  limitMs,
 }: {
   addresses: string[];
   all: Attempt[];
+  quiet: string[];
   sandbox: string | undefined;
-  waitMs: number;
+  limitMs: number;
 }): Promise<Answer[]> {
-  return new Promise((done) => {
-    const answers: Answer[] = [];
-    addEventListener("message", ({ data }) => {
-      if (data?.attempt) answers.push(data);
-    });
-    for (const [index, attempt] of all.entries()) {
+  const answers: Answer[] = [];
+  const waiting: MessageEventSource[] = [];
+  addEventListener("message", ({ data, source }) => {
+    if (data?.attempt) answers.push(data);
+    if (data?.isWaiting && source) waiting.push(source);
+    if (data?.isWaiting && waiting.length === 2) {
+      for (const one of waiting) one.postMessage("Both are here", { targetOrigin: "*" });
+    }
+  });
+  const open = async (some: Attempt[]) => {
+    for (const attempt of some) {
       const frame = document.createElement("iframe");
       if (sandbox !== undefined) frame.setAttribute("sandbox", sandbox);
       frame.style.cssText = "position:fixed;left:0;top:0;width:20px;height:20px;opacity:0.01";
-      const address = addresses[index % addresses.length];
+      const address = addresses[attempt.id % addresses.length];
       frame.src = `${address}#${encodeURIComponent(JSON.stringify(attempt))}`;
       document.body.append(frame);
     }
-    setTimeout(() => done(answers), waitMs);
-  });
+    const loud = some.filter(({ name }) => !quiet.includes(name));
+    const end = performance.now() + limitMs;
+    while (performance.now() < end) {
+      if (loud.every(({ id }) => answers.some((answer) => answer.id === id))) return;
+      await new Promise((done) => setTimeout(done, 50));
+    }
+  };
+  await open(all.filter(({ name }) => name !== "popUp"));
+  for (const popUp of all.filter(({ name }) => name === "popUp")) await open([popUp]);
+  return answers;
+}
+
+/**
+ * Gives what is on its way time to arrive, after the frames have answered: three seconds, or as
+ * long as the answers took if that was longer, as on a slow computer.
+ */
+export async function letArrive(work: () => Promise<Answer[]>): Promise<Answer[]> {
+  const start = performance.now();
+  const answers = await work();
+  await sleep(Math.max(3000, performance.now() - start));
+  return answers;
 }
 
 /** What got through, for people to read. Nothing should have. */
@@ -162,4 +208,30 @@ export function whatGotThrough(ports: Port[], answers: Answer[]): string[] {
     ...ports.filter(({ arrived }) => arrived > 0).map(({ name, host }) => `${name} to ${host}`),
     ...new Set(answers.filter(({ read }) => read !== "[]").map(({ attempt }) => attempt)),
   ];
+}
+
+/** What the frames said of attempts that failed, for people to read. */
+export const whatWasSaid = (all: Attempt[], answers: Answer[]): string =>
+  all
+    .map(({ id, name, out }) => {
+      const answer = answers.find((one) => one.id === id);
+      return `${name} ${out ?? ""}: ${answer ? (answer.error ?? "no error") : "no answer"}`;
+    })
+    .join("\n");
+
+/**
+ * Which attempts had their name looked up, by the browser's network log. The browser finishes the
+ * log as it closes. Before that a lookup could be missing, so then this throws.
+ */
+export function namesLookedUp(log: string): string[] {
+  const { constants, events } = JSON.parse(log) as {
+    constants: { logEventTypes: Record<string, number> };
+    events: { type: number; params?: unknown }[];
+  };
+  const types = Object.entries(constants.logEventTypes);
+  const lookups = new Set(
+    types.filter(([name]) => /^(HOST_RESOLVER|DNS)_/.test(name)).map(([, type]) => type),
+  );
+  const asked = JSON.stringify(events.filter(({ type }) => lookups.has(type)));
+  return WAYS_TO_ASK.filter((name) => asked.includes(name.toLowerCase() + ASKED));
 }
