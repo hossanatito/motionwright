@@ -35,23 +35,46 @@ impl Disk for RealDisk {}
 /// place, so that there is always a whole file: the old one or the new one.
 pub(crate) fn replace_file(disk: &dyn Disk, path: &Path, text: &str) -> io::Result<()> {
     let new = new_name(path);
-    let replaced = write_new(disk, &new, text).and_then(|()| {
-        patiently(|| disk.rename(&new, path))?;
+    if exists(path) || !exists(&new) {
+        return replace_through(disk, &new, path, text);
+    }
+    // The file itself is gone, so `.new` may be the last whole copy. It stays until there is
+    // another.
+    replace_through(disk, &with_end(path, ".newer"), path, text)?;
+    // If it cannot be deleted now, the next save does it.
+    let _ = fs::remove_file(new);
+    Ok(())
+}
+
+fn replace_through(disk: &dyn Disk, new: &Path, path: &Path, text: &str) -> io::Result<()> {
+    let written = write_new(disk, new, text);
+    let is_whole = written.is_ok();
+    let replaced = written.and_then(|()| {
+        patiently(|| disk.rename(new, path))?;
         flush_folder(path);
         Ok(())
     });
-    if replaced.is_err() {
-        // Nothing reads it, but a full disk needs the room. If it cannot be deleted now, the
+    if replaced.is_err() && (exists(path) || !is_whole) {
+        // Nothing needs it, but a full disk needs the room. If it cannot be deleted now, the
         // next save does it.
-        let _ = fs::remove_file(&new);
+        let _ = fs::remove_file(new);
     }
     replaced
 }
 
-fn new_name(path: &Path) -> PathBuf {
+/// Where a save writes a file before it takes the place of the old one.
+pub(crate) fn new_name(path: &Path) -> PathBuf {
+    with_end(path, ".new")
+}
+
+fn with_end(path: &Path, end: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
-    name.push(".new");
+    name.push(end);
     name.into()
+}
+
+fn exists(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
 }
 
 fn write_new(disk: &dyn Disk, path: &Path, text: &str) -> io::Result<()> {
@@ -63,6 +86,34 @@ fn write_new(disk: &dyn Disk, path: &Path, text: &str) -> io::Result<()> {
     let mut file = patiently(|| OpenOptions::new().write(true).create_new(true).open(path))?;
     disk.write(&mut file, text.as_bytes())?;
     disk.flush(&file)
+}
+
+/// Writes a file under the first of the names for 1, 2, 3 and so on that is not taken. The
+/// answer is that name.
+pub(crate) fn write_free(
+    disk: &dyn Disk,
+    folder: &Path,
+    name: impl Fn(u32) -> String,
+    bytes: &[u8],
+) -> io::Result<String> {
+    for name in (1..).map(name) {
+        let path = folder.join(&name);
+        let mut file = match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            file => file?,
+        };
+        let written = disk
+            .write(&mut file, bytes)
+            .and_then(|()| disk.flush(&file));
+        if let Err(error) = written {
+            drop(file);
+            // Half a copy is of no use to anyone.
+            let _ = fs::remove_file(&path);
+            return Err(error);
+        }
+        return Ok(name);
+    }
+    unreachable!("numbers do not run out")
 }
 
 /// Makes the new name last through a power cut. NTFS writes such changes down in order by

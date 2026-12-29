@@ -1,11 +1,14 @@
 //! The project rules: what can only be checked with the whole folder at hand. None of them
 //! stops a project from opening.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use crate::disk::is_there;
-use crate::{ClipSource, Document, GraphicId, MediaKind, Problem, SettingKind, SettingValue};
+use crate::{
+    Clip, ClipId, ClipSource, Document, Graphic, GraphicId, MediaKind, Problem, SettingKind,
+    SettingValue,
+};
 
 /// A graphic's folder that could not be used.
 #[derive(Debug, Clone)]
@@ -15,6 +18,31 @@ pub(crate) struct Unusable {
     /// If it could be read at all.
     pub id: Option<GraphicId>,
     pub message: String,
+}
+
+/// The clips whose graphic, or whose transition's, is not in the document or is too short.
+pub(crate) fn clips_without_graphic(document: &Document) -> BTreeSet<ClipId> {
+    let Document { project, graphics } = document;
+    let clips = project.tracks.iter().flat_map(|track| &track.clips);
+    let without = clips.filter(|clip| {
+        let shows_nothing = match &clip.source {
+            ClipSource::Media { .. } => false,
+            ClipSource::Graphic { graphic_id } => {
+                let graphic = graphics.get(graphic_id);
+                graphic.is_none_or(|graphic| runs_past(clip, graphic))
+            }
+        };
+        let matte = clip.transition_in.map(|transition| transition.matte);
+        shows_nothing || matte.is_some_and(|matte| !graphics.contains_key(&matte))
+    });
+    without.map(|clip| clip.id).collect()
+}
+
+fn runs_past(clip: &Clip, graphic: &Graphic) -> bool {
+    // In hundredths of a frame, so that speed needs no rounding.
+    let needed = u128::from(clip.trim_start) * 100
+        + u128::from(clip.length) * u128::from(clip.speed_percent);
+    needed > u128::from(graphic.length) * 100
 }
 
 /// What the project rules find. `folders` has the name of each graphic's folder.
@@ -84,10 +112,7 @@ pub(crate) fn find_problems(
                 ClipSource::Graphic { graphic_id } => match graphics.get(graphic_id) {
                     None => add(format!("{path}.source"), no_graphic(graphic_id)),
                     Some(graphic) => {
-                        // In hundredths of a frame, so that speed needs no rounding.
-                        let needed = u128::from(clip.trim_start) * 100
-                            + u128::from(clip.length) * u128::from(clip.speed_percent);
-                        if needed > u128::from(graphic.length) * 100 {
+                        if runs_past(clip, graphic) {
                             add(
                                 format!("{path}.length"),
                                 "The clip is longer than its graphic, which holds its last frame."

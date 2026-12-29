@@ -10,6 +10,7 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 specta = { version = "=2.0.0-rc.29", optional = true, features = ["derive", "uuid1"] }
 thiserror.workspace = true
+time = { version = "0.3.55", features = ["local-offset"] }
 uuid.workspace = true
 
 [dev-dependencies]

@@ -7,7 +7,7 @@
 //!
 //! Each line also has a fingerprint of the file it replaces and of the one it makes. If a file
 //! on the disk is neither, something else has changed it since, such as a folder that is kept
-//! in step between two computers. The journal then no longer belongs to it and is put aside.
+//! in step between two computers. The journal then no longer belongs to that file.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -17,7 +17,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::disk::{Disk, patiently};
+use crate::disk::{Disk, patiently, replace_file, write_free};
+use crate::names::is_same_file;
 
 /// One line.
 #[derive(Debug, Serialize, Deserialize)]
@@ -25,11 +26,12 @@ pub(crate) struct Entry {
     pub files: Vec<ChangedFile>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct ChangedFile {
     /// The path from the project's folder, with `/` separators.
     pub file: String,
-    /// The fingerprint of the file on the disk when the line was written.
+    /// The fingerprint of the file on the disk when the line was written. Empty if there was
+    /// none.
     pub was: String,
     /// The fingerprint of the file that a save makes of `content`.
     pub is: String,
@@ -37,20 +39,101 @@ pub(crate) struct ChangedFile {
 }
 
 /// Tells texts apart. It is written down, so it may never change: 64-bit FNV-1a.
-pub(crate) fn fingerprint(text: &str) -> String {
-    let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+pub(crate) fn fingerprint(text: impl AsRef<[u8]>) -> String {
+    let bytes = text.as_ref().iter();
+    let hash = bytes.fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
     });
     format!("{hash:016x}")
 }
 
-/// What the journal says the files should hold.
-pub(crate) enum Recovered {
-    Nothing,
-    /// The newest content of each file it names.
-    Files(BTreeMap<String, String>),
-    /// It is about other versions of the files.
-    Foreign,
+/// What a journal says about one file.
+pub(crate) struct Latest {
+    /// The last change. Its content is the newest.
+    pub change: ChangedFile,
+    /// The fingerprints of every version it tells of.
+    pub known: Vec<String>,
+}
+
+/// A journal as it was found.
+pub(crate) struct Found {
+    path: PathBuf,
+    bytes: Vec<u8>,
+    entries: Vec<Entry>,
+    /// Where the last whole line ends.
+    length: u64,
+}
+
+impl Found {
+    pub fn read(path: &Path) -> io::Result<Self> {
+        let bytes = match patiently(|| fs::read(path)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+            bytes => bytes?,
+        };
+        let (entries, length) = read_entries(&bytes);
+        let path = path.to_owned();
+        Ok(Self {
+            path,
+            bytes,
+            entries,
+            length,
+        })
+    }
+
+    /// Whether it holds more than can be read. A torn last line is only what a crash leaves.
+    /// More lines after one that cannot be read are not.
+    pub fn is_damaged(&self) -> bool {
+        self.bytes[self.length as usize..].contains(&b'\n')
+    }
+
+    /// The newest of each file it names. `files` are those that the project has now: on Windows
+    /// a folder may have had the letters of its name changed from small to large.
+    pub fn latest(&self, files: &[&str]) -> BTreeMap<String, Latest> {
+        let mut latest: BTreeMap<String, Latest> = BTreeMap::new();
+        for change in self.entries.iter().flat_map(|entry| &entry.files) {
+            let mut change = change.clone();
+            if let Some(file) = files.iter().find(|file| is_same_file(file, &change.file)) {
+                change.file = (*file).to_owned();
+            }
+            let versions = [change.was.clone(), change.is.clone()];
+            match latest.get_mut(&change.file) {
+                Some(latest) => {
+                    latest.known.extend(versions);
+                    latest.change = change;
+                }
+                None => {
+                    let known = versions.into();
+                    latest.insert(change.file.clone(), Latest { change, known });
+                }
+            }
+        }
+        latest
+    }
+
+    /// Keeps a copy of all of it for whoever wants to look. The answer is the copy's name.
+    pub fn keep_copy(&self, disk: &dyn Disk) -> io::Result<String> {
+        let name = |number| match number {
+            1 => "journal-unused.jsonl".to_owned(),
+            _ => format!("journal-unused-{number}.jsonl"),
+        };
+        let folder = self.path.parent().unwrap_or(Path::new(""));
+        write_free(disk, folder, name, &self.bytes)
+    }
+
+    /// Goes on with the journal after the last line that can be read.
+    pub fn go_on(self) -> io::Result<Journal> {
+        Journal::open(&self.path, self.length)
+    }
+
+    /// Goes on with a journal that holds only this, for a journal of which a copy was kept.
+    pub fn start_again(self, disk: &dyn Disk, files: Vec<ChangedFile>) -> io::Result<Journal> {
+        let mut line = String::new();
+        if !files.is_empty() {
+            line = serde_json::to_string(&Entry { files })? + "\n";
+        }
+        replace_file(disk, &self.path, &line)?;
+        Journal::open(&self.path, line.len() as u64)
+    }
 }
 
 pub(crate) struct Journal {
@@ -60,37 +143,12 @@ pub(crate) struct Journal {
 }
 
 impl Journal {
-    /// Reads the journal that a crash may have left, and opens it for more. `on_disk` holds the
-    /// text of each file that the project has. `usable` is asked whether what was found can be
-    /// used; if not, the journal counts as foreign.
-    pub fn open(
-        path: &Path,
-        on_disk: &BTreeMap<String, String>,
-        usable: impl FnOnce(&BTreeMap<String, String>) -> bool,
-    ) -> io::Result<(Self, Recovered)> {
-        let bytes = match patiently(|| fs::read(path)) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
-            bytes => bytes?,
-        };
-        let (entries, mut length) = read_entries(&bytes);
-        let recovered = match recover(entries, on_disk) {
-            Recovered::Files(files) if !usable(&files) => Recovered::Foreign,
-            recovered => recovered,
-        };
-        // A torn last line is what a crash leaves. More lines after one that cannot be read are
-        // not, so they are kept for whoever wants to look.
-        let unread = &bytes[length as usize..];
-        if matches!(recovered, Recovered::Foreign) {
-            patiently(|| fs::rename(path, free_name(path)))?;
-            length = 0;
-        } else if unread.contains(&b'\n') {
-            fs::write(free_name(path), &bytes)?;
-        }
+    fn open(path: &Path, length: u64) -> io::Result<Self> {
         let file = patiently(|| {
             let mut options = OpenOptions::new();
             options.write(true).create(true).truncate(false).open(path)
         })?;
-        Ok((Self { file, length }, recovered))
+        Ok(Self { file, length })
     }
 
     /// Adds a line. After a failure the journal is as it was before.
@@ -110,15 +168,17 @@ impl Journal {
         Ok(())
     }
 
-    /// Empties the journal, once all that it holds is saved. It must be empty on the disk
-    /// before the next save, or a power cut could bring back what is older than that save.
-    pub fn clear(&mut self, disk: &dyn Disk) -> io::Result<()> {
-        if self.file.metadata()?.len() > 0 {
-            patiently(|| disk.cut(&self.file, 0))?;
-            self.length = 0;
-            disk.flush(&self.file)?;
+    /// Empties the journal, once all that it holds is saved. The answer is a file to flush:
+    /// the journal must be empty on the disk before the next save, or a power cut could bring
+    /// back what is older than that save. Flushing may take long, and lines may be added
+    /// meanwhile.
+    pub fn clear(&mut self, disk: &dyn Disk) -> io::Result<Option<File>> {
+        if self.file.metadata()?.len() == 0 {
+            return Ok(None);
         }
-        Ok(())
+        disk.cut(&self.file, 0)?;
+        self.length = 0;
+        self.file.try_clone().map(Some)
     }
 }
 
@@ -134,38 +194,4 @@ fn read_entries(bytes: &[u8]) -> (Vec<Entry>, u64) {
         length += line.len() as u64;
     }
     (entries, length)
-}
-
-fn recover(entries: Vec<Entry>, on_disk: &BTreeMap<String, String>) -> Recovered {
-    let mut known: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut newest = BTreeMap::new();
-    for changed in entries.into_iter().flat_map(|entry| entry.files) {
-        // The folder of a graphic may have been deleted since.
-        if on_disk.contains_key(&changed.file) {
-            let known = known.entry(changed.file.clone()).or_default();
-            known.extend([changed.was, changed.is]);
-            newest.insert(changed.file, changed.content.to_string());
-        }
-    }
-    let belongs =
-        |(file, known): (&String, &Vec<String>)| known.contains(&fingerprint(&on_disk[file]));
-    if newest.is_empty() {
-        Recovered::Nothing
-    } else if known.iter().all(belongs) {
-        Recovered::Files(newest)
-    } else {
-        Recovered::Foreign
-    }
-}
-
-/// `journal-unused.jsonl` beside the journal, or the first with a number that is not taken.
-fn free_name(path: &Path) -> PathBuf {
-    let name = |number| match number {
-        1 => "journal-unused.jsonl".to_owned(),
-        _ => format!("journal-unused-{number}.jsonl"),
-    };
-    let mut paths = (1..).map(|number| path.with_file_name(name(number)));
-    paths
-        .find(|path| !path.exists())
-        .expect("numbers do not run out")
 }

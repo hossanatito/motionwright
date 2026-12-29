@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use common::*;
@@ -23,6 +23,7 @@ const PROJECT: &str = "motionwright.json";
 const TITLE_FILE: &str = "graphics/title-a1b2/graphic.json";
 const WIPE_FILE: &str = "graphics/wipe-c3d4/graphic.json";
 const JOURNAL: &str = ".motionwright/history/journal.jsonl";
+const UNUSED: &str = ".motionwright/history/journal-unused.jsonl";
 
 fn wide() -> OutputSize {
     OutputSize {
@@ -484,6 +485,16 @@ fn a_journal_damaged_in_the_middle_gives_back_what_comes_before_and_is_kept() {
 
     let project = open(&folder);
     assert_eq!(project.document(), first);
+    assert_eq!(
+        messages(&project),
+        [(
+            UNUSED.to_owned(),
+            format!(
+                "Some changes that were not saved could not be read, because their record is \
+                 damaged. It was kept as {UNUSED}."
+            )
+        )]
+    );
     // What could not be read does not get in the way of new lines.
     project.apply(&rename("Fourth")).unwrap();
     drop(project);
@@ -494,40 +505,259 @@ fn a_journal_damaged_in_the_middle_gives_back_what_comes_before_and_is_kept() {
 }
 
 /// Such as when a folder is kept in step between two computers, and the project was edited on
-/// the other one after this one crashed.
+/// the other one after this one crashed. What belongs to the other file still comes back.
 #[test]
-fn a_journal_about_other_versions_of_the_files_is_put_aside() {
-    let (_temporary, folder) = example_folder();
-    for file in [PROJECT, TITLE_FILE] {
-        let count = unused_journals(&folder).len();
+fn only_the_file_that_was_changed_elsewhere_loses_its_unsaved_changes_and_that_is_said() {
+    for changed in [PROJECT, TITLE_FILE] {
+        let (_temporary, folder) = example_folder();
         let project = open(&folder);
-        let name = format!("Lost with {file}");
-        project.apply(&rename_and_set_headline(&name)).unwrap();
+        project.apply(&rename_and_set_headline("Mine")).unwrap();
+        let mine = project.document();
         drop(project);
-        let elsewhere = read(&folder, file).replacen("\"name\": \"", "\"name\": \"Other ", 1);
-        fs::write(folder.join(file), &elsewhere).unwrap();
+        let elsewhere = read(&folder, changed).replacen("\"name\": \"", "\"name\": \"Other ", 1);
+        fs::write(folder.join(changed), &elsewhere).unwrap();
+        let journal = read(&folder, JOURNAL);
 
         let project = open(&folder);
-        assert_ne!(project.document().project.name, name);
-        project.close().unwrap();
-        assert_eq!(read(&folder, file), elsewhere);
+        let mut expected = Document::clone(&mine);
+        if changed == PROJECT {
+            expected.project = parse_project(&elsewhere).unwrap();
+        } else {
+            let title = parse_graphic(&elsewhere).unwrap();
+            expected.graphics.insert(title.id, title);
+        }
+        assert_eq!(*project.document(), expected, "{changed}");
         let kept = unused_journals(&folder);
-        assert_eq!(kept.len(), count + 1);
-        let texts = kept.iter().map(|kept| fs::read_to_string(kept).unwrap());
-        assert!(texts.into_iter().any(|text| text.contains(&name)));
+        assert_eq!(kept.len(), 1);
+        assert_eq!(fs::read_to_string(&kept[0]).unwrap(), journal);
+        let found = messages(&project);
+        assert_message(
+            &found,
+            UNUSED,
+            &format!(
+                "Some changes that were not saved could not be put back, because another program \
+                 has changed {changed} since. They were kept as {UNUSED}."
+            ),
+        );
+        assert_eq!(found.len(), 1);
+
+        // What did come back is safe from the next crash too, before it is saved.
+        drop(project);
+        let project = open(&folder);
+        assert_eq!(*project.document(), expected, "{changed}");
+        project.close().unwrap();
+        assert_eq!(read(&folder, changed), elsewhere);
+        assert_eq!(unused_journals(&folder), kept);
+        assert_eq!(messages(&open(&folder)), []);
     }
 }
 
-fn unused_journals(folder: &Path) -> Vec<PathBuf> {
+/// The clip was pointed at a copy of its graphic, and the copy's folder did not make it to this
+/// computer. Half of that would leave a clip that shows nothing.
+#[test]
+fn unsaved_changes_that_only_fit_together_are_put_aside_together() {
+    let (_temporary, folder) = example_folder();
+    let project = open(&folder);
+    let id = Uuid::new_v4();
+    write_graphic(&folder, "title-copy", id);
+    project.add_graphic_folder("title-copy", None).unwrap();
+    let mut set = set_headline("Only here");
+    set["graphicId"] = json!(id);
+    let point = json!({ "type": "setClipGraphic", "clipId": TITLE_CLIP, "graphicId": id });
+    project.apply(&request(json!([point, set]))).unwrap();
+    drop(project);
+    fs::remove_dir_all(folder.join("graphics/title-copy")).unwrap();
+
+    let project = open(&folder);
+    assert_eq!(*project.document(), example());
+    let found = messages(&project);
+    assert_message(
+        &found,
+        UNUSED,
+        &format!(
+            "The changes that were not saved could not be put back, because \
+             graphics/title-copy/graphic.json is gone or was changed by another program. \
+             They were kept as {UNUSED}."
+        ),
+    );
+    assert_eq!(found.len(), 1);
+}
+
+/// `.new` is what a save had written before its file was lost.
+#[test]
+fn a_lost_file_comes_back_from_the_copy_that_a_save_had_written() {
+    let damages: [Option<&[u8]>; 4] = [None, Some(b""), Some(&[0; 500]), Some(b"{ \"forma")];
+    for (file, damage) in [PROJECT, TITLE_FILE]
+        .into_iter()
+        .flat_map(|file| damages.map(|damage| (file, damage)))
+    {
+        let (_temporary, folder) = example_folder();
+        let path = folder.join(file);
+        fs::rename(&path, folder.join(format!("{file}.new"))).unwrap();
+        if let Some(damage) = damage {
+            fs::write(&path, damage).unwrap();
+        }
+        let project = open(&folder);
+        assert_eq!(*project.document(), example(), "{file} {damage:?}");
+        let found = messages(&project);
+        assert_eq!(found.len(), 1);
+        let (at, said) = &found[0];
+        assert_eq!(at, file);
+        match damage {
+            Some(damage) if !damage.is_empty() => {
+                let kept = kept_copies(&folder);
+                assert_eq!(kept.len(), 1);
+                assert_eq!(fs::read(folder.join(&kept[0])).unwrap(), damage);
+                assert_eq!(
+                    *said,
+                    format!(
+                        "{file} was damaged, and the last whole copy was put back. The damaged \
+                         file was kept as {}.",
+                        kept[0]
+                    )
+                );
+            }
+            Some(_) => assert_eq!(
+                *said,
+                format!("{file} was damaged, and the last whole copy was put back.")
+            ),
+            None => assert_eq!(
+                *said,
+                format!("{file} was missing, and the last whole copy was put back.")
+            ),
+        }
+        project.close().unwrap();
+        assert_eq!(left_over(&folder), Vec::<PathBuf>::new());
+        assert_eq!(messages(&open(&folder)), []);
+    }
+}
+
+#[test]
+fn a_lost_file_comes_back_from_the_journal() {
+    for (file, damage) in [
+        (PROJECT, None),
+        (PROJECT, Some("")),
+        (TITLE_FILE, None),
+        (TITLE_FILE, Some("{")),
+    ] {
+        let (_temporary, folder) = example_folder();
+        let project = open(&folder);
+        project.apply(&rename_and_set_headline("New")).unwrap();
+        let last = project.document();
+        drop(project);
+        fs::remove_file(folder.join(file)).unwrap();
+        if let Some(damage) = damage {
+            fs::write(folder.join(file), damage).unwrap();
+        }
+        // An older copy than the journal has.
+        let old = root().join("crates/mw-project/tests/fixtures/launch-video");
+        fs::copy(old.join(file), folder.join(format!("{file}.new"))).unwrap();
+
+        // Also if this program is cut off before it has saved.
+        for _ in 0..2 {
+            let project = open(&folder);
+            assert_eq!(project.document(), last, "{file} {damage:?}");
+        }
+        fs::remove_file(folder.join(file)).unwrap();
+        let project = open(&folder);
+        assert_eq!(project.document(), last, "{file} {damage:?}");
+        assert_eq!(messages(&project).len(), 1);
+        assert_message(
+            &messages(&project),
+            file,
+            &format!("{file} was missing, and the last whole copy was put back."),
+        );
+        assert!(unused_journals(&folder).is_empty());
+        project.close().unwrap();
+        let project = open(&folder);
+        assert_eq!(project.document(), last);
+        assert_eq!(messages(&project), []);
+    }
+}
+
+/// The disk had the copy, but no longer the end of the journal.
+#[test]
+fn a_copy_that_the_journal_does_not_know_is_the_newer_one() {
+    let (_temporary, folder) = example_folder();
+    let project = open(&folder);
+    project.apply(&rename("Older")).unwrap();
+    drop(project);
+    let newer = read(&folder, PROJECT).replacen("My launch video", "Newer", 1);
+    fs::write(folder.join("motionwright.json.new"), newer).unwrap();
+    fs::remove_file(folder.join(PROJECT)).unwrap();
+    let project = open(&folder);
+    assert_eq!(project.document().project.name, "Newer");
+    assert_eq!(unused_journals(&folder).len(), 1);
+    assert_eq!(messages(&project).len(), 2, "{:?}", messages(&project));
+}
+
+#[test]
+fn a_copy_that_is_not_whole_or_not_needed_is_not_used() {
+    let (_temporary, folder) = example_folder();
+    let whole = read(&folder, PROJECT);
+    let new = folder.join("motionwright.json.new");
+    // The file is whole, so the copy is only what a save left behind.
+    fs::write(&new, whole.replacen("My launch video", "Left over", 1)).unwrap();
+    let project = open(&folder);
+    assert_eq!(*project.document(), example());
+    assert_eq!(messages(&project), []);
+    drop(project);
+    // A file from a newer app is not damaged.
+    let newer = whole.replacen("\"formatVersion\": 1", "\"formatVersion\": 2", 1);
+    fs::write(folder.join(PROJECT), &newer).unwrap();
+    let refused = OpenProject::open(&folder, |_| {}).err().unwrap();
+    assert!(refused.to_string().contains("newer MotionWright"));
+    assert_eq!(read(&folder, PROJECT), newer);
+
+    // Neither the file nor the copy can be used.
+    fs::write(&new, &whole[..300]).unwrap();
+    fs::remove_file(folder.join(PROJECT)).unwrap();
+    let refused = OpenProject::open(&folder, |_| {}).err().unwrap();
+    assert_eq!(refused.to_string(), "There is no project in this folder.");
+    assert_eq!(read(&folder, "motionwright.json.new"), whole[..300]);
+}
+
+/// A save may not delete the only whole copy before there is another.
+#[test]
+fn a_failed_save_leaves_the_last_whole_copy_when_its_file_is_gone() {
+    let (_temporary, folder) = example_folder();
+    let disk = Arc::new(FullDisk::default());
+    let project = OpenProject::open_on(disk.clone(), &folder, |_| {}).unwrap();
+    let whole = read(&folder, PROJECT);
+    fs::rename(folder.join(PROJECT), folder.join("motionwright.json.new")).unwrap();
+    disk.fill(0);
+    project.apply(&rename("New")).unwrap();
+    project.close().unwrap_err();
+    assert_eq!(read(&folder, "motionwright.json.new"), whole);
+    disk.full.store(false, Ordering::SeqCst);
+    project.close().unwrap();
+    assert_eq!(open(&folder).document().project.name, "New");
+    assert_eq!(left_over(&folder), Vec::<PathBuf>::new());
+}
+
+/// What is in the project's history, by its path from the project's folder.
+fn history(folder: &Path) -> Vec<String> {
     let Ok(history) = fs::read_dir(folder.join(".motionwright/history")) else {
         return Vec::new();
     };
-    let files = history.map(|entry| entry.unwrap().path());
-    let mut unused: Vec<_> = files
-        .filter(|file| !file.ends_with("journal.jsonl"))
+    let names = history.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    let mut files: Vec<_> = names
+        .map(|name| format!(".motionwright/history/{name}"))
         .collect();
-    unused.sort();
-    unused
+    files.sort();
+    files
+}
+
+fn unused_journals(folder: &Path) -> Vec<PathBuf> {
+    let files = history(folder).into_iter();
+    let unused = files.filter(|file| file.contains("journal-unused"));
+    unused.map(|file| folder.join(file)).collect()
+}
+
+/// The copies of single files.
+fn kept_copies(folder: &Path) -> Vec<String> {
+    let files = history(folder).into_iter();
+    files.filter(|file| !file.contains("/journal")).collect()
 }
 
 /// The half-written files in the project.
@@ -697,6 +927,41 @@ fn a_program_killed_while_it_recovers_loses_nothing() {
     }
 }
 
+/// The same with a file that another program changed, and one that is damaged.
+#[test]
+fn a_program_killed_while_it_puts_things_right_loses_nothing() {
+    let (_temporary, crashed) = example_folder();
+    let project = open(&crashed);
+    project.apply(&rename_and_set_headline("Edit 1")).unwrap();
+    drop(project);
+    let elsewhere = read(&crashed, PROJECT).replacen("My launch video", "Elsewhere", 1);
+    fs::write(crashed.join(PROJECT), elsewhere).unwrap();
+    let title = crashed.join(TITLE_FILE);
+    fs::rename(&title, crashed.join(format!("{TITLE_FILE}.new"))).unwrap();
+    fs::write(&title, "{ damaged").unwrap();
+    let mut expected = after_edits(1);
+    expected.project.name = "Elsewhere".into();
+
+    for step in 0.. {
+        assert!(step < 100, "the program should have come to its end");
+        let copy = tempfile::tempdir().unwrap();
+        copy_folder(&crashed, copy.path());
+        let ended = run_until(copy.path(), step, 0);
+        let project = open(copy.path());
+        assert_eq!(*project.document(), expected, "step {step}");
+        // Both are kept, once or, if it was cut off just then, twice.
+        assert!(!unused_journals(copy.path()).is_empty(), "step {step}");
+        let mut kept = kept_copies(copy.path()).into_iter();
+        assert!(kept.any(|kept| read(copy.path(), &kept) == "{ damaged"));
+        project.close().unwrap();
+        assert_eq!(*open(copy.path()).document(), expected, "step {step}");
+        if ended {
+            assert!(step >= 14, "only {step} steps were tried");
+            break;
+        }
+    }
+}
+
 // A disk that gives out.
 
 /// Refuses to write from a chosen step on, as a full disk does, half-way through the write.
@@ -749,6 +1014,11 @@ impl Disk for FullDisk {
 
 const DISK_FULL: &str = "The project could not be saved. The disk is full. Make some room on it.";
 
+/// The sentence for a failure, with the files that were not saved.
+fn disk_full(files: &str) -> String {
+    format!("{DISK_FULL} Not saved: {files}.")
+}
+
 /// The steps are a line in the journal, then write, flush and swap for each of two files. They
 /// run side by side, because each waits for the save and for its second try.
 #[test]
@@ -777,9 +1047,14 @@ fn fill_the_disk_after(step: usize) {
     let SaveStatus::Failed(error) = next(&told) else {
         panic!("a full disk has to be told, at step {step}");
     };
-    assert_eq!(error.to_string(), DISK_FULL);
     let new = &project.document();
     let title = &new.graphics[&GraphicId(Uuid::parse_str(TITLE).unwrap())];
+    // The title is written first, and is on the disk after four steps.
+    let missing = match step {
+        0..4 => "graphics/title-a1b2/graphic.json and 1 more",
+        _ => "motionwright.json",
+    };
+    assert_eq!(error.to_string(), disk_full(missing), "step {step}");
     if read(&folder, PROJECT) != old.0 {
         assert_eq!(parse_project(&read(&folder, PROJECT)).unwrap(), new.project);
     }
@@ -811,7 +1086,8 @@ fn a_project_that_cannot_be_saved_stays_open() {
     let project = OpenProject::open_on(disk.clone(), &folder, on_save).unwrap();
     disk.fill(0);
     project.apply(&rename("New")).unwrap();
-    assert_eq!(project.close().unwrap_err().to_string(), DISK_FULL);
+    let refused = project.close().unwrap_err().to_string();
+    assert_eq!(refused, disk_full("motionwright.json"));
     let mut statuses = vec![next(&told)];
     while !matches!(statuses.last(), Some(SaveStatus::Failed(_))) {
         statuses.push(next(&told));
@@ -825,6 +1101,262 @@ fn a_project_that_cannot_be_saved_stays_open() {
     project.apply(&rename("Newer")).unwrap();
     project.close().unwrap();
     assert_eq!(open(&folder).document().project.name, "Newer");
+}
+
+/// Refuses to swap in one file, as when another program holds it.
+struct HeldFile(&'static str);
+
+impl Disk for HeldFile {
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        if to.ends_with(self.0) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        fs::rename(from, to)
+    }
+}
+
+#[test]
+fn a_file_that_cannot_be_written_keeps_no_other_from_being_saved() {
+    for (held, other) in [(TITLE_FILE, PROJECT), (PROJECT, TITLE_FILE)] {
+        let (_temporary, folder) = example_folder();
+        let old = read(&folder, held);
+        let project = OpenProject::open_on(Arc::new(HeldFile(held)), &folder, |_| {}).unwrap();
+        for name in ["First", "Second"] {
+            project.apply(&rename_and_set_headline(name)).unwrap();
+            assert_eq!(
+                project.close().unwrap_err().to_string(),
+                format!(
+                    "The project could not be saved. MotionWright may not change this folder, \
+                     or another program is using it. Not saved: {held}."
+                )
+            );
+            assert!(read(&folder, other).contains(name), "{other}");
+        }
+        assert_eq!(read(&folder, held), old);
+        // What was not saved is in the journal.
+        let last = project.document();
+        drop(project);
+        assert_eq!(open(&folder).document(), last);
+    }
+}
+
+#[test]
+fn a_file_that_another_program_changed_is_kept_before_it_is_replaced() {
+    for (file, name) in [(PROJECT, "motionwright"), (TITLE_FILE, "title-a1b2")] {
+        let (_temporary, folder) = example_folder();
+        let project = open(&folder);
+        let theirs = read(&folder, file).replacen("\"name\": \"", "\"name\": \"Their ", 1);
+        fs::write(folder.join(file), &theirs).unwrap();
+        project.apply(&rename_and_set_headline("Mine")).unwrap();
+        let (tell, told) = channel();
+        project.when_problems_change(move || tell.send(()).unwrap());
+        told.recv_timeout(Duration::from_secs(5))
+            .expect("the window has to hear of it");
+        let kept = kept_copies(&folder);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(read(&folder, &kept[0]), theirs);
+        // Such as `motionwright 2026-12-29 14.05.33.json`.
+        let stamp = kept[0]
+            .strip_prefix(&format!(".motionwright/history/{name} "))
+            .and_then(|rest| rest.strip_suffix(".json"))
+            .unwrap();
+        let shape: String = stamp
+            .chars()
+            .map(|c| if c.is_ascii_digit() { '0' } else { c })
+            .collect();
+        assert_eq!(shape, "0000-00-00 00.00.00");
+        assert_eq!(
+            messages(&project),
+            [(
+                file.to_owned(),
+                format!(
+                    "Another program changed {file} while the project was open. Your version \
+                     stays, and the other one was kept as {}.",
+                    kept[0]
+                )
+            )]
+        );
+
+        // Our own saves are no reason to keep another.
+        project.apply(&rename_and_set_headline("Mine too")).unwrap();
+        let mine = project.document();
+        project.close().unwrap();
+        assert_eq!(kept_copies(&folder), kept);
+        assert!(told.try_recv().is_err(), "nothing else is new");
+        assert_eq!(open(&folder).document(), mine);
+    }
+}
+
+/// Not even once a try, while the save goes on failing.
+#[test]
+fn what_another_program_changed_is_kept_once_and_never_lost_on_a_full_disk() {
+    let (_temporary, folder) = example_folder();
+    let disk = Arc::new(FullDisk::default());
+    let project = OpenProject::open_on(disk.clone(), &folder, |_| {}).unwrap();
+    let theirs = read(&folder, PROJECT).replacen("My launch video", "Theirs", 1);
+    fs::write(folder.join(PROJECT), &theirs).unwrap();
+    project.apply(&rename("Mine")).unwrap();
+    // No room to keep the copy, so the file stays as it is.
+    disk.fill(0);
+    project.close().unwrap_err();
+    assert_eq!(read(&folder, PROJECT), theirs);
+    assert_eq!(kept_copies(&folder), Vec::<String>::new());
+    // Room for the copy, but not for the save.
+    for _ in 0..3 {
+        disk.fill(2);
+        project.close().unwrap_err();
+        assert_eq!(read(&folder, PROJECT), theirs);
+    }
+    disk.full.store(false, Ordering::SeqCst);
+    project.close().unwrap();
+    let kept = kept_copies(&folder);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(read(&folder, &kept[0]), theirs);
+    assert_eq!(open(&folder).document().project.name, "Mine");
+}
+
+/// Waits at the first swap until it is told to go on, and refuses every later one after a while.
+struct OneSwap {
+    go_on: Mutex<Option<Receiver<()>>>,
+}
+
+impl Disk for OneSwap {
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let first = self.go_on.lock().unwrap().take();
+        let Some(go_on) = first else {
+            std::thread::sleep(Duration::from_millis(200));
+            return Err(io::ErrorKind::StorageFull.into());
+        };
+        go_on.recv().unwrap();
+        fs::rename(from, to)
+    }
+}
+
+/// The saver waits for its turn while `close` saves. An edit that comes in just then must not
+/// fall between the two.
+#[test]
+fn closing_never_says_that_an_edit_is_saved_which_is_not() {
+    let (_temporary, folder) = example_folder();
+    let (go_on, wait) = channel();
+    let disk = OneSwap {
+        go_on: Mutex::new(Some(wait)),
+    };
+    let project: Arc<OnceLock<Arc<OpenProject>>> = Arc::default();
+    let edited = project.clone();
+    let (tell, told) = channel();
+    let on_save = move |status| {
+        if let (SaveStatus::Saved, Some(project)) = (&status, edited.get()) {
+            // From another thread, as the window's edits come.
+            let project = project.clone();
+            let edit = std::thread::spawn(move || project.apply(&rename("Second")).unwrap());
+            edit.join().unwrap();
+        }
+        tell.send(status).unwrap();
+    };
+    let opened = OpenProject::open_on(Arc::new(disk), &folder, on_save).unwrap();
+    assert!(project.set(Arc::new(opened)).is_ok());
+    let project = project.get().unwrap();
+    project.apply(&rename("First")).unwrap();
+    assert!(matches!(next(&told), SaveStatus::Saving));
+    let closing = std::thread::spawn({
+        let project = project.clone();
+        move || project.close()
+    });
+    // By then the saver wants to save as well.
+    std::thread::sleep(Duration::from_millis(1200));
+    go_on.send(()).unwrap();
+    let closed = closing.join().unwrap();
+    assert!(
+        matches!(next(&told), SaveStatus::Saved),
+        "of the first edit"
+    );
+    assert!(read(&folder, PROJECT).contains("\"First\""));
+    let refused = closed.expect_err("the second edit is not in the file");
+    assert_eq!(refused.to_string(), disk_full("motionwright.json"));
+    // It is still open.
+    project.apply(&rename("Third")).unwrap();
+}
+
+/// A disk that takes its time to say that something is really on it.
+struct SlowFlush;
+
+impl Disk for SlowFlush {
+    fn flush(&self, file: &File) -> io::Result<()> {
+        std::thread::sleep(Duration::from_millis(600));
+        file.sync_all()
+    }
+}
+
+#[test]
+fn a_slow_disk_never_holds_up_the_editing() {
+    let (_temporary, folder) = example_folder();
+    let project = OpenProject::open_on(Arc::new(SlowFlush), &folder, |_| {}).unwrap();
+    let start = Instant::now();
+    let mut longest = Duration::ZERO;
+    // Long enough for a save of one file, and for its journal to be emptied.
+    project.apply(&rename("New")).unwrap();
+    while start.elapsed() < Duration::from_secs(3) {
+        let asked = Instant::now();
+        project.document();
+        longest = longest.max(asked.elapsed());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(read(&folder, PROJECT).contains("\"New\""));
+    assert_eq!(read(&folder, JOURNAL), "");
+    assert!(longest < Duration::from_millis(300), "{longest:?}");
+}
+
+#[test]
+fn a_project_that_cannot_be_saved_can_be_closed_as_it_is() {
+    let (_temporary, folder) = example_folder();
+    let old = read(&folder, PROJECT);
+    let disk = Arc::new(FullDisk::default());
+    let project = OpenProject::open_on(disk.clone(), &folder, |_| {}).unwrap();
+    project.apply(&rename("New")).unwrap();
+    disk.fill(0);
+    project.close().unwrap_err();
+    let journal = read(&folder, JOURNAL);
+    project.close_without_saving();
+    assert_eq!(project.apply(&rename("Late")), Err(EditError::Closed));
+    // Closing it once more saves nothing either.
+    disk.full.store(false, Ordering::SeqCst);
+    project.close().unwrap();
+    assert_eq!(read(&folder, PROJECT), old);
+    assert_eq!(read(&folder, JOURNAL), journal);
+    // The work is not lost.
+    assert_eq!(open(&folder).document().project.name, "New");
+}
+
+/// As when a network drive stops answering.
+#[test]
+fn closing_without_saving_does_not_wait_for_a_save_that_hangs() {
+    let (_temporary, folder) = example_folder();
+    let (at_swap, swapping) = channel();
+    let (go_on, wait) = channel();
+    let disk = SlowDisk {
+        at_swap: Mutex::new(at_swap),
+        go_on: Mutex::new(wait),
+    };
+    let (tell, told) = channel();
+    let tell = Mutex::new(tell);
+    let on_save = move |status| tell.lock().unwrap().send(status).unwrap();
+    let project = OpenProject::open_on(Arc::new(disk), &folder, on_save).unwrap();
+    project.apply(&rename_and_set_headline("New")).unwrap();
+    let last = project.document();
+    swapping.recv_timeout(Duration::from_secs(20)).unwrap();
+    let start = Instant::now();
+    project.close_without_saving();
+    assert!(start.elapsed() < Duration::from_millis(200));
+    // The save may still write, so nobody else can have the project yet.
+    let refused = OpenProject::open(&folder, |_| {}).err().unwrap();
+    assert!(matches!(refused, OpenError::AlreadyOpen));
+    drop(go_on);
+    drop(project);
+    // It wrote no other file, and said nothing more.
+    assert!(!read(&folder, PROJECT).contains("New"));
+    assert!(matches!(next(&told), SaveStatus::Saving));
+    assert!(told.try_recv().is_err());
+    assert_eq!(open(&folder).document(), last);
 }
 
 /// The next line has to hold what the failed one did, or the journal would mix the two.
@@ -976,6 +1508,54 @@ fn a_copied_graphic_is_no_step() {
     let document = project.document();
     assert_eq!(document.project, example().project);
     assert!(document.graphics.contains_key(&copy));
+}
+
+/// The names of the graphics' folders that the project lists.
+fn listed(project: &OpenProject) -> Vec<String> {
+    let snapshot = project.snapshot();
+    let folders = snapshot.graphics().map(|graphic| {
+        let folder = project.graphic_folder(graphic.id).unwrap();
+        folder.file_name().unwrap().to_str().unwrap().to_owned()
+    });
+    let mut folders: Vec<_> = folders.collect();
+    folders.sort();
+    folders
+}
+
+#[test]
+fn a_graphic_that_nothing_uses_is_kept_but_not_listed() {
+    let (_temporary, folder) = example_folder();
+    let project = open(&folder);
+    // The wipe is used by a transition only.
+    assert_eq!(listed(&project), ["title-a1b2", "wipe-c3d4"]);
+    let (card, copy) = (Uuid::new_v4(), Uuid::new_v4());
+    write_graphic(&folder, "end-card", card);
+    write_graphic(&folder, "title-copy", copy);
+    project
+        .add_graphic_folder("end-card", Some(&request(clip_of(card))))
+        .unwrap();
+    let all = ["end-card", "title-a1b2", "wipe-c3d4"];
+    assert_eq!(listed(&project), all);
+    project.undo().unwrap();
+    assert_eq!(listed(&project), all[1..]);
+    project.redo().unwrap();
+    assert_eq!(listed(&project), all);
+    project.undo().unwrap();
+
+    // The window needs a copy before any clip shows it.
+    project.add_graphic_folder("title-copy", None).unwrap();
+    assert_eq!(listed(&project), ["title-a1b2", "title-copy", "wipe-c3d4"]);
+    project.close().unwrap();
+
+    let project = open(&folder);
+    assert_eq!(listed(&project), ["title-a1b2", "wipe-c3d4"]);
+    for name in ["end-card", "title-copy"] {
+        assert!(
+            folder
+                .join(format!("graphics/{name}/graphic.json"))
+                .exists()
+        );
+    }
 }
 
 #[test]
@@ -1224,7 +1804,7 @@ mod windows {
         assert_eq!(
             project.close().unwrap_err().to_string(),
             "The project could not be saved. MotionWright may not change this folder, or \
-             another program is using it."
+             another program is using it. Not saved: motionwright.json."
         );
         assert_eq!(read(&folder, PROJECT), old);
         assert_eq!(left_over(&folder), Vec::<PathBuf>::new());

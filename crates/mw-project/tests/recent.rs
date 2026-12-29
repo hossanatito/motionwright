@@ -38,9 +38,10 @@ fn the_latest_comes_first_and_each_is_there_once() {
         .renamed(Path::new("/films/C"), "Not in the list")
         .unwrap();
     assert_eq!(names(&recent), ["A", "Spring launch"]);
-    // Windows takes these for the same folder.
+    // Windows and macOS take these for the same folder.
     recent.opened(project("/films/a", 4)).unwrap();
-    assert_eq!(recent.list().len(), if cfg!(windows) { 2 } else { 3 });
+    let is_same = cfg!(any(windows, target_os = "macos"));
+    assert_eq!(recent.list().len(), if is_same { 2 } else { 3 });
 }
 
 #[test]
@@ -80,4 +81,12 @@ fn a_project_that_was_deleted_or_moved_is_missing() {
     fs::write(there.join("motionwright.json"), "{}").unwrap();
     assert!(!project(&there, 1).is_missing());
     assert!(project(folder.path().join("Gone"), 1).is_missing());
+
+    // Its file was lost, but opening it brings it back.
+    let example = Path::new("tests/fixtures/launch-video/motionwright.json");
+    fs::remove_file(there.join("motionwright.json")).unwrap();
+    fs::write(there.join("motionwright.json.new"), "{").unwrap();
+    assert!(project(&there, 1).is_missing());
+    fs::copy(example, there.join("motionwright.json.new")).unwrap();
+    assert!(!project(&there, 1).is_missing());
 }

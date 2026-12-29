@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::disk::{RealDisk, is_there, patiently, replace_file};
+use crate::disk::{RealDisk, patiently, replace_file};
+use crate::recovery::may_hold_project;
 
 /// How many are remembered.
 const MOST: usize = 30;
@@ -22,7 +23,7 @@ pub struct RecentProject {
 impl RecentProject {
     /// Whether the project is no longer in its folder.
     pub fn is_missing(&self) -> bool {
-        !is_there(&self.folder, "motionwright.json")
+        !may_hold_project(&self.folder)
     }
 }
 
@@ -71,9 +72,9 @@ impl RecentProjects {
     }
 }
 
-/// Windows does not tell large letters from small ones in paths.
+/// Windows and macOS do not tell large letters from small ones in paths.
 fn is_same(a: &Path, b: &Path) -> bool {
-    if cfg!(windows) {
+    if cfg!(any(windows, target_os = "macos")) {
         a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
     } else {
         a == b

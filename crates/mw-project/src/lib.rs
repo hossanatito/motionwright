@@ -15,6 +15,7 @@ mod names;
 mod problems;
 mod project;
 mod recent;
+mod recovery;
 mod store;
 mod validate;
 
@@ -33,5 +34,5 @@ pub use project::{
     MediaItem, MediaKind, OutputSize, Project, ProjectId, Track, TrackId, TrackKind, Transition,
 };
 pub use recent::{RecentProject, RecentProjects};
-pub use store::{AddGraphicError, OpenError, OpenProject, SaveError, SaveStatus, View};
+pub use store::{AddGraphicError, OpenError, OpenProject, SaveError, SaveStatus, Snapshot, View};
 pub use validate::{Problem, validate_graphic, validate_project};
