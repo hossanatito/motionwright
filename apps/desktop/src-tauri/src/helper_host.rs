@@ -291,18 +291,19 @@ mod tests {
 
     impl Running {
         fn start(folder: &Path) -> Running {
-            Running::start_with(folder, STEADY)
+            Running::start_with(folder, STEADY, |_| {})
         }
 
-        fn start_with(folder: &Path, steady: Duration) -> Running {
+        fn start_with(
+            folder: &Path,
+            steady: Duration,
+            change: impl FnOnce(&mut HelperConfig),
+        ) -> Running {
             let (mut host, changes) = HelperHost::new();
             host.steady = steady;
             let host = Arc::new(host);
-            let config = HelperConfig {
-                ping_every: Duration::from_millis(100),
-                ping_limit: Duration::from_secs(1),
-                ..HelperConfig::new("node".into(), folder.join("helper.mjs"))
-            };
+            let mut config = HelperConfig::new("node".into(), folder.join("helper.mjs"));
+            change(&mut config);
             let task = tokio::spawn({
                 let host = host.clone();
                 async move { host.run(config).await }
@@ -392,7 +393,7 @@ mod tests {
     #[tokio::test]
     async fn restarts_again_a_helper_that_ran_well_in_between() {
         let folder = folder_with(&[("helper.mjs", HELPER), ("crash", "every time")]);
-        let mut running = Running::start_with(folder.path(), Duration::ZERO);
+        let mut running = Running::start_with(folder.path(), Duration::ZERO, |_| {});
         for _ in 0..3 {
             assert_eq!(running.next().await, ready());
             assert_eq!(running.next().await, HelperStatus::Starting);
@@ -416,7 +417,10 @@ mod tests {
     #[tokio::test]
     async fn a_stuck_helper_is_replaced_every_time() {
         let folder = folder_with(&[("helper.mjs", BLOCKING_HELPER)]);
-        let mut running = Running::start(folder.path());
+        let mut running = Running::start_with(folder.path(), STEADY, |config| {
+            config.ping_every = Duration::from_millis(100);
+            config.ping_limit = Duration::from_secs(1);
+        });
         for _ in 0..3 {
             let helper = running.host.helper().await.unwrap();
             helper.request("echo", Value::Null).await.unwrap();
