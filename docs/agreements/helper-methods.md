@@ -1,0 +1,50 @@
+# What the app asks its helper
+
+The helper is a Node program that loads the engine plugins. Rust starts it and asks it for work. This document names the methods. The messages themselves are described in `packages/helper/src/protocol.ts` and `crates/mw-runtime/src/protocol.rs`, and the types named here in `packages/engine-api/src/types.ts`.
+
+## The messages
+
+They are JSON-RPC 2.0: one JSON object on each line, requests on the helper's standard input and answers on its standard output. Logs go to standard error.
+
+```json
+{ "jsonrpc": "2.0", "id": 7, "method": "engine/still", "params": {} }
+{ "jsonrpc": "2.0", "method": "job/progress", "params": { "requestId": 7, "done": 12, "total": 90 } }
+{ "jsonrpc": "2.0", "method": "job/cancel", "params": { "requestId": 7 } }
+{ "jsonrpc": "2.0", "id": 7, "error": { "code": -32001, "message": "cancelled" } }
+```
+
+- `job/progress` goes from the helper to the app. It has no answer.
+- `job/cancel` goes from the app to the helper. It has no answer of its own: the request is answered with the error `-32001` once its work has stopped, or 6 seconds later if it has not.
+- Requests may overlap, and are answered in any order.
+
+## The methods
+
+| Method | Params | Answer |
+| --- | --- | --- |
+| `helper/hello` | `{ protocol }` | `{ protocol, helperVersion, nodeVersion }`. Asked first, once |
+| `helper/ping` | None | `null`, at once. It shows that the helper is not stuck |
+| `engine/list` | None | A list of `EngineManifest`, one for each engine |
+| `engine/create` | `{ engine, ctx, request: CreateRequest }` | `null` |
+| `engine/describe` | `{ engine, ctx, request: DescribeRequest }` | `GraphicDescription` |
+| `engine/preparePreview` | `{ engine, ctx, request: GraphicTarget }` | `PreparedPreview` |
+| `engine/render` | `{ engine, ctx, request: RenderRequest }` | `{ frames }`. Sends progress, in frames |
+| `engine/still` | `{ engine, ctx, request: StillRequest }` | `null` |
+
+- `engine` is the `id` in the engine's manifest. An engine that is not there is refused by name.
+- `ctx` is `EngineContext` without `log`: `chromePath`, `ffmpegPath`, `ffprobePath`, `fontsDir` and `workDir`, all full paths. The helper adds a `log` that writes to standard error.
+- Every `request` is passed on to the engine as it is.
+- An engine that fails is answered with the error `-32603` and its message. A graphic whose source is broken is not a failure: `engine/describe` answers with the problems.
+
+## Asking from Rust
+
+`Helper::request` waits for a short answer; dropping it cancels the work. For a render, use `Helper::job`:
+
+```rust
+let mut job = helper.job("engine/render", params);
+while let Some(progress) = job.progress().recv().await {
+    // Tell the window. Call `job.cancel()` to stop; this loop then ends when the work has.
+}
+let answer = job.finished().await;
+```
+
+After `cancel`, `finished` answers `HelperError::Cancelled` once the work has stopped, so its `output` may then be used again. If the work was done before the cancel arrived, the result comes as usual.

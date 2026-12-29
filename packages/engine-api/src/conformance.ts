@@ -26,6 +26,8 @@ const FRAME_RATE = { num: 30, den: 1 };
 /** 29.97 frames a second, which no whole number of milliseconds a frame can give. */
 const ODD_FRAME_RATE = { num: 30000, den: 1001 };
 const SMALL: Size = { width: 640, height: 360 };
+/** Small enough that twice its size is quick to draw. */
+const TINY: Size = { width: 320, height: 180 };
 /** Long enough that a render of the whole graphic is still going when it is cancelled. */
 const LENGTH = 90;
 /** The seconds an engine has to answer a cancel, with its clean-up done. */
@@ -46,7 +48,7 @@ const FORMATS: { format: RenderFormat; extension: string; codecs: string[] }[] =
  * It works on a graphic made from `template`, or from the engine's own choice if that is left out.
  * With its default settings the graphic must leave part of the picture empty and look different on
  * every frame from 5 to 20. It must have a text setting and an image setting that both show on
- * frame 10.
+ * frame 10, and draw something there whose size is given in pixels.
  */
 export function defineEngineTests(
   name: string,
@@ -191,7 +193,30 @@ export function defineEngineTests(
         engineVersion: expect.stringMatching(/\S/),
         apiVersion: 1,
         license: expect.stringMatching(/\S/),
+        templates: expect.any(Array),
       });
+      const { templates } = engine.manifest;
+      expect(templates.length, "templates to start from").toBeGreaterThan(0);
+      expect(new Set(templates.map(({ id }) => id)).size).toBe(templates.length);
+      for (const listed of templates) {
+        expect(listed).toEqual({
+          id: expect.toSatisfy(isPlainName, "an id the project format allows"),
+          name: expect.stringMatching(/\S/),
+          seconds: expect.toSatisfy((seconds) => seconds > 0 && seconds < Infinity, "a length"),
+        });
+      }
+    });
+
+    test("creates a graphic from every template it lists", async () => {
+      for (const { id, seconds } of engine.manifest.templates) {
+        const made = join(root, "templates", id);
+        const length = Math.round(seconds * 30);
+        await engine.create(ctx, { folder: made, length, frameRate: FRAME_RATE, template: id });
+        const description = await engine.describe(ctx, { folder: made, frameRate: FRAME_RATE });
+        expect(description.length, id).toBe(length);
+        expect(description.problems.filter((problem) => problem.severity === "error")).toEqual([]);
+        expect(settingProblems(description.settings)).toEqual([]);
+      }
     });
 
     test("creates a graphic of the asked length with no errors", async () => {
@@ -519,6 +544,25 @@ export function defineEngineTests(
       }
     });
 
+    test("draws twice the pixels at scale 2, with the same layout", async () => {
+      const twice = { width: TINY.width * 2, height: TINY.height * 2 };
+      const output = join(await newFolder("scaled"), "graphic.mov");
+      await engine.render(
+        ctx,
+        { ...target({ size: TINY, scale: 2 }), from: 10, to: 11, format: "prores4444", output },
+        { signal: neverCancelled(), progress() {} },
+      );
+      const rendered = onlyFrame(await readPictures(ctx, output, ["prores"]));
+      expect(sizeOf(rendered), "the size of a render").toEqual(twice);
+      const large = await still(10, { size: TINY, scale: 2 });
+      expect(sizeOf(large), "the size of a still").toEqual(twice);
+
+      const small = await still(10, { size: TINY });
+      const changed = "how much of the picture changed when shrunk";
+      expect(changedShare(small, halved(large)), changed).toBeLessThan(0.02);
+      expect(changedShare(small, halved(rendered)), changed).toBeLessThan(0.02);
+    });
+
     test("works in folders with spaces and accents", async () => {
       const home = await newFolder("Zoë Smith's vidéos");
       const accented = target({ folder: join(home, "Título 1"), projectFolder: home });
@@ -619,16 +663,54 @@ function difference(a: Picture, b: Picture): number {
     const opacityB = b.pixels[at + 3] as number;
     if (opacityA <= 4 && opacityB <= 4) continue;
     painted++;
-    let gap = Math.abs(opacityA - opacityB);
-    for (let colour = at; colour < at + 3; colour++) {
-      // Weighted by opacity, as the colour of an invisible pixel means nothing.
-      const seenA = ((a.pixels[colour] as number) * opacityA) / 255;
-      const seenB = ((b.pixels[colour] as number) * opacityB) / 255;
-      gap += Math.abs(seenA - seenB);
-    }
-    total += gap / 4;
+    total += gapAt(at, a, b);
   }
   return painted === 0 ? 0 : total / painted;
+}
+
+/** The average gap between the colour values of the pixel at `at`, 0 to 255. */
+function gapAt(at: number, a: Picture, b: Picture): number {
+  const opacityA = a.pixels[at + 3] as number;
+  const opacityB = b.pixels[at + 3] as number;
+  let gap = Math.abs(opacityA - opacityB);
+  for (let colour = at; colour < at + 3; colour++) {
+    // Weighted by opacity, as the colour of an invisible pixel means nothing.
+    const seenA = ((a.pixels[colour] as number) * opacityA) / 255;
+    const seenB = ((b.pixels[colour] as number) * opacityB) / 255;
+    gap += Math.abs(seenA - seenB);
+  }
+  return gap / 4;
+}
+
+/** How far apart two pictures are over their whole area, from 0 for the same to 1. */
+function changedShare(a: Picture, b: Picture): number {
+  expect(sizeOf(a)).toEqual(sizeOf(b));
+  let total = 0;
+  for (let at = 0; at < a.pixels.length; at += 4) total += gapAt(at, a, b);
+  return total / 255 / (a.pixels.length / 4);
+}
+
+/** The picture at half its size, each pixel the average of four. */
+function halved({ width, height, pixels }: Picture): Picture {
+  const small = { width: width / 2, height: height / 2 };
+  const result = Buffer.alloc(small.width * small.height * 4);
+  for (let at = 0; at < result.length; at += 4) {
+    const pixel = at / 4;
+    const x = (pixel % small.width) * 2;
+    const y = Math.floor(pixel / small.width) * 2;
+    const four = [0, 1, width, width + 1].map((next) => (y * width + x + next) * 4);
+    const opacity = four.reduce((sum, from) => sum + (pixels[from + 3] as number), 0);
+    result[at + 3] = Math.round(opacity / 4);
+    for (let colour = 0; colour < 3; colour++) {
+      // Weighted by opacity, as the colour of an invisible pixel means nothing.
+      const seen = four.reduce(
+        (sum, from) => sum + (pixels[from + colour] as number) * (pixels[from + 3] as number),
+        0,
+      );
+      result[at + colour] = opacity === 0 ? 0 : Math.round(seen / opacity);
+    }
+  }
+  return { ...small, pixels: result };
 }
 
 /** Decodes a picture, a video, or a folder of pictures in name order. */

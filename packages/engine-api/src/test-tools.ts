@@ -1,6 +1,6 @@
 // Parts shared by the conformance suite and this package's own tests: finding Chrome and FFmpeg,
 // and opening a preview page the way the app does.
-import { statSync } from "node:fs";
+import { mkdirSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { stripTypeScriptTypes } from "node:module";
@@ -55,7 +55,10 @@ export function testContext(): EngineContext {
   if (missing.length > 0) {
     throw new Error(`The engine tests need real tools.\n${missing.join("\n")}`);
   }
-  return { chromePath, ffmpegPath, ffprobePath, workDir: tmpdir(), log() {} };
+  // Empty, as the fonts belong to the app. An engine that needs them puts its own folder here.
+  const fontsDir = join(tmpdir(), "motionwright-no-fonts");
+  mkdirSync(fontsDir, { recursive: true });
+  return { chromePath, ffmpegPath, ffprobePath, fontsDir, workDir: tmpdir(), log() {} };
 }
 
 function chromePlaces(): string[] {

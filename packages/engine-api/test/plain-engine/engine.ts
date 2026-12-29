@@ -10,11 +10,11 @@ import { browserScript, launchChrome } from "../../src/conformance.js";
 import {
   type Engine,
   type EngineContext,
+  type EngineTemplate,
   type GraphicDescription,
   type GraphicTarget,
   RenderCancelled,
   type RenderFormat,
-  type Size,
   type Values,
 } from "../../src/index.js";
 
@@ -25,7 +25,10 @@ interface GraphicPage {
   showFrame(frame: number): void;
 }
 
-const TEMPLATES = ["blank", "title"];
+const TEMPLATES: EngineTemplate[] = [
+  { id: "blank", name: "Blank", seconds: 3 },
+  { id: "title", name: "Title", seconds: 4 },
+];
 
 const sourceFile = (folder: string) => join(folder, "src", "index.html");
 
@@ -38,10 +41,13 @@ export const plainEngine: Engine = {
     engineVersion: "1.0.0",
     apiVersion: 1,
     license: "Apache-2.0",
+    templates: TEMPLATES,
   },
 
   async create(_ctx, { folder, length, template = "blank" }) {
-    if (!TEMPLATES.includes(template)) throw new Error(`There is no template "${template}"`);
+    if (!TEMPLATES.some(({ id }) => id === template)) {
+      throw new Error(`There is no template "${template}"`);
+    }
     const page = await readFile(new URL(`./${template}.html`, import.meta.url), "utf8");
     await mkdir(join(folder, "src"), { recursive: true });
     await writeFile(sourceFile(folder), page.replace("length: 90", `length: ${length}`));
@@ -50,7 +56,7 @@ export const plainEngine: Engine = {
   async describe(ctx, { folder }) {
     const size = { width: 640, height: 360 };
     return runJob(ctx, {}, (job) =>
-      withPage(ctx, job, sourceFile(folder), size, async (page) => {
+      withPage(ctx, job, sourceFile(folder), { size }, async (page) => {
         const graphic = await page.evaluate(() => {
           const { graphic, showFrame } = globalThis as unknown as Partial<GraphicPage>;
           return showFrame && graphic;
@@ -307,7 +313,7 @@ async function withPage<T>(
   ctx: EngineContext,
   job: Job,
   file: string,
-  size: Size,
+  { size, scale = 1 }: Pick<GraphicTarget, "size" | "scale">,
   use: (page: Page) => Promise<T>,
 ): Promise<T> {
   throwIfCancelled(job.signal);
@@ -321,7 +327,7 @@ async function withPage<T>(
   job.programs.push(ended);
   const work = async () => {
     const page = await browser.newPage();
-    await page.setViewport(size);
+    await page.setViewport({ ...size, deviceScaleFactor: scale });
     page.on("pageerror", (error) => ctx.log(`${basename(file)}: ${error}`));
     await page.goto(pathToFileURL(file).href);
     return use(page);
@@ -352,7 +358,7 @@ async function drawFrames(
   take: (picture: Uint8Array) => Promise<void>,
 ): Promise<void> {
   const root = await buildPage(job.folder, target);
-  await withPage(ctx, job, join(root, "index.html"), target.size, async (page) => {
+  await withPage(ctx, job, join(root, "index.html"), target, async (page) => {
     await page.evaluate(() => (globalThis as unknown as GraphicPage).loaded);
     for (let frame = from; frame < to; frame++) {
       throwIfCancelled(job.signal);
