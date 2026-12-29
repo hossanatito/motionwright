@@ -1,0 +1,19 @@
+{
+  "chrome": {
+    "name": "Chrome",
+    "version": "158.0.8127.88",
+    "url": "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.88/win64/chrome-headless-shell-win64.zip",
+    "bytes": 127879225,
+    "sha256": "e935ea2d4633495b5e9ab7bc66bcd982806329c0ee9ecbafc1ac9596a3b34cdb",
+    "program": "chrome-headless-shell-win64/chrome-headless-shell.exe"
+  },
+  "ffmpeg": {
+    "name": "FFmpeg",
+    "version": "unfinished",
+    "url": "",
+    "bytes": 0,
+    "sha256": "",
+    "ffmpeg": "",
+    "ffprobe": ""
+  }
+}
