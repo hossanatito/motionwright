@@ -362,6 +362,34 @@ describe("a graphic that fails while it is drawn", () => {
   });
 });
 
+test("an address that makes no sense is a gap in the picture, and is in the description", async () => {
+  const folder = await newGraphic("nonsense", {
+    body: `<svg id="a"><image href="http://[x" width="9" height="9"/><image href="none.png" width="9" height="9"/></svg>
+      <div style="background: url('http://[x'); width: 9px; height: 9px"></div>`,
+  });
+  const output = join(project.root, "nonsense.mov");
+  const range = { from: 0, to: 2, format: "prores4444", output } as const;
+  const request = { ...project.target, folder, size: SIZE, ...range };
+  await expect(hyperframes.render(project.ctx, request, neverCancelled())).resolves.toEqual({
+    frames: 2,
+  });
+  const { problems } = await hyperframes.describe(project.ctx, { folder, frameRate: FRAME_RATE });
+  expect(problems).toContainEqual({
+    severity: "warning",
+    message: "This file could not be loaded.",
+    file: "src/none.png",
+  });
+  expect(problems.filter(({ severity }) => severity === "error")).toEqual([]);
+});
+
+test("a module written in the page that asks for a missing file is not given a made-up name", async () => {
+  const folder = await newGraphic("module", {
+    body: '<script type="module">import "./none.js";</script>',
+  });
+  const { problems } = await hyperframes.describe(project.ctx, { folder, frameRate: FRAME_RATE });
+  expect(problems).toEqual([{ severity: "warning", message: "This file could not be loaded." }]);
+});
+
 describe("describing a graphic with CSS transitions", () => {
   const transition = "#a { left: 0; TRANSITION } #a.on { left: 50% }";
   test.each([

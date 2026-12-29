@@ -68,7 +68,8 @@
         problems.push({ kind: "script", message, url, line });
         return;
       }
-      const url = event.target.currentSrc || event.target.src || event.target.href;
+      const { currentSrc, src, href } = event.target;
+      const url = currentSrc || src || addressOf(href?.baseVal ?? href);
       problems.push({ kind: "file", message: "This file could not be loaded.", url });
     },
     true,
@@ -76,6 +77,10 @@
   window.addEventListener("unhandledrejection", ({ reason }) => {
     problems.push({ kind: "script", message: String(reason?.message ?? reason) });
   });
+
+  /** The whole address that a part of the page names, or just what it says if that is not one. */
+  const addressOf = (text) =>
+    text && URL.canParse(text, document.baseURI) ? new URL(text, document.baseURI).href : text;
 
   /** The first script to have failed since this was last asked, if one has. */
   const newFault = () => {
@@ -239,6 +244,8 @@
   const addAddress = (found, address) => {
     // These name a part of the page itself.
     if (address.startsWith("#")) return;
+    // Chrome has already left a gap for one that makes no sense.
+    if (!URL.canParse(address, document.baseURI)) return;
     const { href } = new URL(address, document.baseURI);
     found.set(href, href);
   };
