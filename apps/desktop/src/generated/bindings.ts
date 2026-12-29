@@ -33,6 +33,12 @@ export const commands = {
 	 * broken, and ends 15 seconds after the user has tried to close it a second time.
 	 */
 	quitBlockedShown: (options?: InvokeOptions) => __TAURI_INVOKE<null>("quit_blocked_shown", undefined, options),
+	/**
+	 * The window has sent every change that it held back, and the app may save and close. With a
+	 * problem, written for the user, nothing is saved or closed, and `QuitBlocked` comes with it.
+	 * This counts once for each `Closing`, and only for 3 seconds: then the app goes on without it.
+	 */
+	readyToClose: (problem: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("ready_to_close", { problem }, options),
 	/** Makes all the edits in the request, or none of them. They are one undo step. */
 	applyEdit: (request: EditRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ProjectState_Serialize>("apply_edit", { request }, options),
 	/** Takes back the last step. With nothing to undo, the state stays as it is. */
@@ -95,6 +101,7 @@ export const commands = {
 
 /** Events */
 export const events = {
+	closing: makeEvent<Closing, Closing>("closing"),
 	exportChanged: makeEvent<ExportChanged, ExportChanged>("export-changed"),
 	graphicFailed: makeEvent<GraphicFailed, GraphicFailed>("graphic-failed"),
 	graphicRendered: makeEvent<GraphicRendered, GraphicRendered>("graphic-rendered"),
@@ -194,6 +201,12 @@ export type Clip_Serialize = {
 	fit: Fit,
 	transitionIn: Transition | null,
 };
+
+/**
+ *  The user closes the app while a project is open, and nothing is saved yet. The window sends the
+ *  changes that it still holds back, and then calls `ready_to_close`.
+ */
+export type Closing = null;
 
 export type Edit = Edit_Serialize | Edit_Deserialize;
 
@@ -494,19 +507,6 @@ export type MediaView_Serialize = {
 	peaksUrl: string | null,
 };
 
-export type OutputSize = {
-	/**  Such as `16x9`. */
-	id: string,
-	width: number,
-	height: number,
-};
-
-/**  One broken rule. */
-export type Problem = {
-	/**  Where, such as `tracks[0].clips[2].length`. */
-	path: string,
-	message: string,
-};
 /**  A track to make for a new graphic, as the edit `addTrack` makes one. */
 export type NewTrack = NewTrack_Serialize | NewTrack_Deserialize;
 
@@ -524,6 +524,19 @@ export type NewTrack_Serialize = {
 	track: Track_Serialize,
 };
 
+export type OutputSize = {
+	/**  Such as `16x9`. */
+	id: string,
+	width: number,
+	height: number,
+};
+
+/**  One broken rule. */
+export type Problem = {
+	/**  Where, such as `tracks[0].clips[2].length`. */
+	path: string,
+	message: string,
+};
 
 export type Project = Project_Serialize | Project_Deserialize;
 

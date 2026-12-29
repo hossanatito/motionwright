@@ -38,6 +38,7 @@ export type FakeApp = App & {
   /**
    * Sends an event as Rust would, such as files dropped on the window. After a save that failed,
    * the project cannot be saved, nor closed without `discard`, until one is sent that worked.
+   * After `closing`, the app waits for `readyToClose`, and for as long as that takes.
    */
   send<Name extends keyof AppEvents>(event: Name, payload: AppEvents[Name]): void;
 };
@@ -71,6 +72,8 @@ export function createFakeApp({
   const listeners = new Map<string, Set<(payload: never) => void>>();
   /** Why the project cannot be saved, if it cannot. */
   let failure: string | undefined;
+  /** Whether the user closes the app, and the window has not said yet that it is ready. */
+  let closing = false;
   const send: FakeApp["send"] = (event, payload) => {
     for (const listener of [...(listeners.get(event) ?? [])]) listener(payload as never);
   };
@@ -264,6 +267,7 @@ export function createFakeApp({
         const status = payload as AppEvents["saveChanged"];
         failure = status.state === "failed" ? status.reason : undefined;
       }
+      if (event === "closing") closing = true;
       send(event, payload);
     },
     onHelperStatusChanged: on("helperStatusChanged"),
@@ -275,6 +279,7 @@ export function createFakeApp({
     onExportChanged: on("exportChanged"),
     onSetupChanged: on("setupChanged"),
     onMediaViewChanged: on("mediaViewChanged"),
+    onClosing: on("closing"),
     onQuitBlocked: on("quitBlocked"),
     onFilesDropped: on("filesDropped"),
 
@@ -307,6 +312,13 @@ export function createFakeApp({
       close();
     },
     async quitBlockedShown() {},
+    async readyToClose(problem) {
+      if (!closing) return;
+      closing = false;
+      const reason = problem ?? failure;
+      if (reason === undefined) close();
+      else send("quitBlocked", { reason });
+    },
     async recentProjects() {
       return [...disk].map(([folder, { project, openedAt }]) => ({
         ...{ name: project.name, folder, openedAt, missing: false },
@@ -340,6 +352,7 @@ export function createFakeApp({
       const { now } = opened();
       const from = TEMPLATES.find(({ id }) => id === template);
       if (!from) throw new Error("There is no such graphic to start from.");
+      if (newTrack && newTrack.track.id !== trackId) throw new Error(NOT_MADE);
       const { num, den } = now.project.frameRate;
       const length = Math.round((from.seconds * num) / den);
       const graphic: Graphic = {
@@ -352,7 +365,6 @@ export function createFakeApp({
       const source = { type: "graphic" as const, graphicId: graphic.id };
       const clip = { id: crypto.randomUUID(), source, start, length, fadeOut: 12 };
       const label = `Add ${from.name.toLowerCase()}`;
-      if (newTrack && newTrack.track.id !== trackId) throw new Error(NOT_MADE);
       const withIt = { ...now, graphics: [...now.graphics, graphic] };
       const edits: Edit[] = [{ type: "addClip", trackId, clip }];
       if (newTrack) edits.unshift({ type: "addTrack", ...newTrack });

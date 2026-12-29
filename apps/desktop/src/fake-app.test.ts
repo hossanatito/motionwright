@@ -94,6 +94,36 @@ test("acts out closing the app while the project cannot be saved", async () => {
   await expect(app.undo()).rejects.toThrow("No project is open.");
 });
 
+test("acts out closing the app: it waits for the window, which may have a problem", async () => {
+  await app.openProject(LAUNCH);
+  const closing = await heard("onClosing");
+  const blocked = await heard("onQuitBlocked");
+  // Nobody asked yet.
+  await app.readyToClose("The words are too long.");
+  await app.readyToClose(null);
+  expect((await app.undo()).folder).toBe(LAUNCH);
+
+  app.send("closing", null);
+  expect(closing()).toEqual([null]);
+  await app.readyToClose("The words are too long.");
+  // Only the first answer counts.
+  await app.readyToClose(null);
+  expect(blocked()).toEqual([{ reason: "The words are too long." }]);
+  expect((await app.undo()).folder).toBe(LAUNCH);
+
+  app.send("saveChanged", { state: "failed", reason: "The disk is full." });
+  app.send("closing", null);
+  await app.readyToClose(null);
+  expect(blocked()).toHaveLength(2);
+  expect(blocked()[1]).toEqual({ reason: "The disk is full." });
+
+  app.send("saveChanged", { state: "saved" });
+  app.send("closing", null);
+  await app.readyToClose(null);
+  expect(blocked()).toHaveLength(2);
+  await expect(app.undo()).rejects.toThrow("No project is open.");
+});
+
 test("lists a graphic only while something uses it, or if it was copied just now", async () => {
   const { graphics, project } = await app.openProject(LAUNCH);
   const track = project.tracks[1]?.id ?? "";
@@ -185,6 +215,23 @@ test("adds a graphic from each template, as one step", async () => {
   expect((await app.undo()).project.tracks[3]?.clips).toHaveLength(3);
 });
 
+test("adds a graphic with its track, as one step", async () => {
+  const { project } = await app.createProject("Spring", "wide");
+  const id = crypto.randomUUID();
+  const track = { id, kind: "graphics" as const, name: "Graphics 2", clips: [] };
+  const state = await app.addGraphic("end-card", id, 40, { index: 4, track });
+  expect(state.undo).toBe("Add end card");
+  expect(state.project.tracks[4]).toMatchObject({ id, name: "Graphics 2", clips: [{ start: 40 }] });
+  const undone = await app.undo();
+  expect(undone).toMatchObject({ project, graphics: [], undo: null });
+
+  const tooHigh = app.addGraphic("end-card", id, 40, { index: 5, track });
+  await expect(tooHigh).rejects.toThrow("There is no such place for a track.");
+  const another = app.addGraphic("end-card", project.tracks[3]?.id ?? "", 40, { index: 4, track });
+  await expect(another).rejects.toThrow("That change could not be made.");
+  expect((await app.undo()).project).toEqual(project);
+});
+
 test("a copied graphic is there at once, and is not a step of its own", async () => {
   const opened = await app.openProject(LAUNCH);
   const changes = await heard("onProjectChanged");
@@ -215,23 +262,6 @@ test("imports files and tells how each one goes", async () => {
   const files = ["C:\\Videos\\talk.MP4", "/home/you/song.wav", "logo.png", "talk.mp4", "notes.txt"];
   await app.importMedia(files);
   const ends = () => imports().filter(({ state }) => state === "done" || state === "failed");
-test("adds a graphic with its track, as one step", async () => {
-  const { project } = await app.createProject("Spring", "wide");
-  const id = crypto.randomUUID();
-  const track = { id, kind: "graphics" as const, name: "Graphics 2", clips: [] };
-  const state = await app.addGraphic("end-card", id, 40, { index: 4, track });
-  expect(state.undo).toBe("Add end card");
-  expect(state.project.tracks[4]).toMatchObject({ id, name: "Graphics 2", clips: [{ start: 40 }] });
-  const undone = await app.undo();
-  expect(undone).toMatchObject({ project, graphics: [], undo: null });
-
-  const tooHigh = app.addGraphic("end-card", id, 40, { index: 5, track });
-  await expect(tooHigh).rejects.toThrow("There is no such place for a track.");
-  const another = app.addGraphic("end-card", project.tracks[3]?.id ?? "", 40, { index: 4, track });
-  await expect(another).rejects.toThrow("That change could not be made.");
-  expect((await app.undo()).project).toEqual(project);
-});
-
   await vi.waitFor(() => expect(ends()).toHaveLength(5));
 
   expect(
