@@ -231,12 +231,7 @@ mod tests {
         fn start(folder: &Path) -> Running {
             let (host, changes) = HelperHost::new();
             let host = Arc::new(host);
-            let config = HelperConfig {
-                node: "node".into(),
-                script: folder.join("helper.mjs"),
-                env: Vec::new(),
-                start_timeout: Duration::from_secs(10),
-            };
+            let config = HelperConfig::new("node".into(), folder.join("helper.mjs"));
             let task = tokio::spawn({
                 let host = host.clone();
                 async move { host.run(config).await }

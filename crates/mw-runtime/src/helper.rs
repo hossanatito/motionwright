@@ -46,6 +46,18 @@ pub struct HelperConfig {
     pub start_timeout: Duration,
 }
 
+impl HelperConfig {
+    /// The usual settings for a helper.
+    pub fn new(node: PathBuf, script: PathBuf) -> HelperConfig {
+        HelperConfig {
+            node,
+            script,
+            env: Vec::new(),
+            start_timeout: Duration::from_secs(15),
+        }
+    }
+}
+
 /// Why the helper could not do something. The messages are shown to users.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum HelperError {
