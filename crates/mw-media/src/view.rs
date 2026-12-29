@@ -5,16 +5,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use mw_project::{FrameRate, Frames, MediaId, MediaItem, MediaKind};
+use mw_project::{FrameRate, Frames, MediaId, MediaItem, MediaKind, ProjectId};
 use mw_runtime::Tools;
 use tokio_util::sync::CancellationToken;
 
-use crate::cache::{self, Content, blocking, folder_of, lock};
+use crate::cache::{self, Content, Work, blocking, folder_of, lock};
 use crate::editing_copy::{self, Played};
 use crate::ffmpeg::Lane;
-use crate::probe::{Probe, original, probe};
+use crate::picture;
+use crate::probe::{Probe, original, picture_format, probe};
+use crate::room::Room;
 use crate::serve::address_of;
-use crate::sound::Whole;
+use crate::sound::{self, Whole};
 use crate::strip::{self, From, Layout};
 use crate::{Library, MediaError, peaks};
 
@@ -38,7 +40,7 @@ pub struct Strip {
 }
 
 /// The name of the note in the cache that keeps what `probe` found.
-const PROBE: &str = "probe1.json";
+const PROBE: &str = "probe2.json";
 
 fn known_probe(project: &Path, content: &Content) -> Option<Probe> {
     let text = fs::read(content.made(project, PROBE)).ok()?;
@@ -94,8 +96,7 @@ fn look(library: &impl Library, item: &MediaItem) -> (View, bool) {
     };
     let own = || address_of(id, &item.file, Some(&stamp));
     if item.kind == MediaKind::Image {
-        view.picture = Some(own());
-        return (view, false);
+        return look_at_picture(project, item, own(), id);
     }
     let Some(content) = cache::known_content(project, &item.file) else {
         return (view, true);
@@ -139,6 +140,28 @@ fn look(library: &impl Library, item: &MediaItem) -> (View, bool) {
     (view, is_missing)
 }
 
+/// A large picture is not given to the window, which would hold all of it in memory. It may have
+/// been changed since it was imported, so its size is read again.
+fn look_at_picture(project: &Path, item: &MediaItem, own: String, id: ProjectId) -> (View, bool) {
+    let mut view = View::default();
+    let file = original(project, item);
+    let bytes = fs::metadata(&file).map_or(0, |found| found.len());
+    let size = picture_format(&file).and_then(|format| picture::size(&file, format).ok());
+    if !picture::needs_copy(size.unwrap_or_default(), bytes) {
+        view.picture = Some(own);
+        return (view, false);
+    }
+    let content = cache::known_content(project, &item.file);
+    view.picture = content.and_then(|content| {
+        let mut names = picture::NAMES.iter();
+        let name = names.find(|name| content.made(project, name).is_file())?;
+        let file = format!("{}/media/{}", cache::CACHE, content.name(name));
+        Some(address_of(id, &file, None))
+    });
+    let is_missing = view.picture.is_none();
+    (view, is_missing)
+}
+
 /// How long the parts take, compared to each other, to tell how far the work is.
 const COPY_PART: f64 = 0.8;
 const STRIP_PART: f64 = 0.1;
@@ -151,16 +174,38 @@ pub(crate) struct Footage<'a> {
     pub probe: &'a Probe,
 }
 
+/// About how many bytes everything takes that is made of a file of this size.
+pub(crate) fn expected_bytes(probe: &Probe, size: u64, rate: FrameRate) -> u64 {
+    if probe.picture.is_some() {
+        let sides = (probe.width.unwrap_or(0), probe.height.unwrap_or(0));
+        let has_copy = picture::needs_copy(sides, size);
+        return if has_copy {
+            picture::expected_bytes(probe)
+        } else {
+            0
+        };
+    }
+    let mut bytes = 0;
+    if probe.video.is_some() {
+        // Whether a video needs a copy is not certain before all of it was looked at.
+        bytes += editing_copy::expected_bytes(probe);
+        bytes += Layout::of(probe, rate).map_or(0, |layout| layout.expected_bytes());
+    }
+    if probe.sound.is_some() {
+        // The waves are a small part of what this is reckoned with.
+        bytes += sound::expected_bytes(probe.seconds.unwrap_or(0.0));
+    }
+    bytes
+}
+
 /// Makes everything that the window shows and plays of a file, as far as it is missing. What can
 /// be made is made also when another part fails; the answer is then the first failure.
 ///
 /// `step` hears a share from 0 to 1, and whether something new can be shown.
 pub(crate) async fn prepare(
-    tools: &Tools,
-    project: &Path,
+    work: &Work<'_>,
     footage: Footage<'_>,
     rate: FrameRate,
-    cancel: &CancellationToken,
     step: &(impl Fn(f64, bool) + Send + Sync),
 ) -> Result<(), MediaError> {
     let Footage {
@@ -168,6 +213,15 @@ pub(crate) async fn prepare(
         content,
         probe,
     } = footage;
+    if probe.picture.is_some() {
+        let bytes = fs::metadata(source).map_err(MediaError::reading)?.len();
+        let size = (probe.width.unwrap_or(0), probe.height.unwrap_or(0));
+        if picture::needs_copy(size, bytes) {
+            picture::make(work, source, content, probe).await?;
+        }
+        step(1.0, true);
+        return Ok(());
+    }
     let sound_part = match (&probe.video, probe.sound) {
         (Some(_), Some(_)) => 1.0 - COPY_PART - STRIP_PART,
         (None, Some(_)) => 1.0,
@@ -181,18 +235,19 @@ pub(crate) async fn prepare(
         let whole = Whole {
             source,
             sound,
+            clock: &probe.clock,
             seconds: probe.seconds,
             content,
         };
         let tell = |share| step(share * sound_part, false);
-        let wav = whole.make(tools, project, lane, cancel, tell).await?;
-        peaks::make(project, content, &wav, cancel).await?;
+        let wav = whole.make(work, lane, tell).await?;
+        peaks::make(work, content, &wav).await?;
         step(sound_part, true);
         Ok(())
     };
     // The sound comes first, because it is quick and shows something soon.
     let sound: Result<(), MediaError> = sound.await;
-    if cancel.is_cancelled() {
+    if work.cancel.is_cancelled() {
         return Err(MediaError::Cancelled);
     }
 
@@ -200,13 +255,12 @@ pub(crate) async fn prepare(
         let Some(video) = &probe.video else {
             return Ok(());
         };
-        let played = editing_copy::played(tools, project, source, content, probe, rate, cancel);
+        let played = editing_copy::played(work, source, content, probe, rate);
         let copy = match played.await? {
             Played::AsItIs => None,
             Played::Copy(copy) => {
                 let tell = |share| step(sound_part + share * COPY_PART, false);
-                let made =
-                    editing_copy::make(tools, project, source, probe, rate, copy, cancel, tell);
+                let made = editing_copy::make(work, source, probe, rate, copy, tell);
                 Some(made.await?)
             }
         };
@@ -216,8 +270,13 @@ pub(crate) async fn prepare(
             file: copy.as_deref().unwrap_or(source),
             stream: if copy.is_some() { 0 } else { video.stream },
             is_copy: copy.is_some(),
+            matrix: if copy.is_some() {
+                "bt709"
+            } else {
+                video.colour.matrix()
+            },
         };
-        strip::make(tools, project, content, from, layout, rate, cancel).await?;
+        strip::make(work, content, from, layout, rate).await?;
         step(1.0, true);
         Ok(())
     };
@@ -239,8 +298,30 @@ struct State {
     making: HashSet<MediaId>,
     /// What could not be made, with the version of the file that it failed for. It is tried
     /// again when the file has changed or the project is opened again, not each time somebody
-    /// asks, or it would never end.
-    failed: HashMap<MediaId, String>,
+    /// asks. `Failed` says what else can make it worth a try.
+    failed: HashMap<MediaId, Failed>,
+}
+
+struct Failed {
+    /// The version of the file.
+    stamp: String,
+    /// If the file is not at fault but the computer, how much room there has to be to try again.
+    passes_with: Option<u64>,
+    /// The window has heard of the failure, asked, and got its answer. Only what it asks after
+    /// that is worth another try, or it would never end.
+    is_answered: bool,
+}
+
+impl Failed {
+    /// Whether it is to be tried again now.
+    fn is_over(&mut self, stamp: &str, project: &Path) -> bool {
+        if self.stamp != stamp {
+            return true;
+        }
+        let was_answered = std::mem::replace(&mut self.is_answered, true);
+        let passes = self.passes_with;
+        was_answered && passes.is_some_and(|needed| Room::is_there(project, needed))
+    }
 }
 
 impl<L: Library> Views<L> {
@@ -282,8 +363,14 @@ impl<L: Library> Views<L> {
         let Some(tools) = tools else {
             return Ok(view);
         };
-        if state.failed.get(&id) == Some(&stamp) || self.library.closed().is_cancelled() {
+        if self.library.closed().is_cancelled() {
             return Ok(view);
+        }
+        if let Some(failed) = state.failed.get_mut(&id) {
+            if !failed.is_over(&stamp, self.library.folder()) {
+                return Ok(view);
+            }
+            state.failed.remove(&id);
         }
         view.preparing = true;
         state.making.insert(id);
@@ -304,7 +391,12 @@ impl<L: Library> Views<L> {
                     item.kind,
                     error.for_log()
                 );
-                lock(&making.views.state).failed.insert(id, stamp);
+                let failed = Failed {
+                    stamp,
+                    passes_with: error.passes_with(),
+                    is_answered: false,
+                };
+                lock(&making.views.state).failed.insert(id, failed);
             }
         });
         Ok(view)
@@ -337,7 +429,14 @@ impl<L: Library> Views<L> {
             content: &content,
             probe: &probe,
         };
-        prepare(tools, project, footage, rate, &cancel, &step).await
+        let room = Room::new(project);
+        let work = Work {
+            tools,
+            project,
+            room: &room,
+            cancel: &cancel,
+        };
+        prepare(&work, footage, rate, &step).await
     }
 }
 

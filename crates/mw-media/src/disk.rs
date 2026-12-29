@@ -1,11 +1,32 @@
 //! What the standard library does not say about disks.
 
+use std::collections::HashMap;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 
-/// How many bytes this user can still write to the disk that holds a folder.
+use crate::cache::lock;
+
+/// What tests say is free, by the project's folder.
+static PRETENDED: LazyLock<Mutex<HashMap<PathBuf, u64>>> = LazyLock::new(Mutex::default);
+
+/// For tests: lets a project's disk have so many free bytes, or as many as there are.
+pub fn pretend_free_space(project: &Path, bytes: Option<u64>) {
+    let mut pretended = lock(&PRETENDED);
+    match bytes {
+        Some(bytes) => pretended.insert(project.to_owned(), bytes),
+        None => pretended.remove(project),
+    };
+}
+
+/// How many bytes this user can still write to the disk that holds a project.
+pub(crate) fn free_space(project: &Path) -> io::Result<u64> {
+    let pretended = lock(&PRETENDED).get(project).copied();
+    pretended.map_or_else(|| really_free(project), Ok)
+}
+
 #[cfg(unix)]
-pub(crate) fn free_space(folder: &Path) -> io::Result<u64> {
+fn really_free(folder: &Path) -> io::Result<u64> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
 
@@ -24,9 +45,8 @@ pub(crate) fn free_space(folder: &Path) -> io::Result<u64> {
     Ok((stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
 }
 
-/// How many bytes this user can still write to the disk that holds a folder.
 #[cfg(windows)]
-pub(crate) fn free_space(folder: &Path) -> io::Result<u64> {
+fn really_free(folder: &Path) -> io::Result<u64> {
     use std::os::windows::ffi::OsStrExt;
     use std::ptr::null_mut;
 

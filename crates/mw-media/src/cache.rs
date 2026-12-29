@@ -9,8 +9,9 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, UNIX_EPOCH};
 
+use mw_runtime::Tools;
 use sha2::{Digest, Sha256};
 use tokio::task::spawn_blocking;
 use tokio_util::sync::CancellationToken;
@@ -18,6 +19,7 @@ use uuid::Uuid;
 
 use crate::MediaError;
 use crate::ffmpeg::Lane;
+use crate::room::Room;
 
 /// From the project's folder, with `/` separators.
 pub(crate) const CACHE: &str = ".motionwright/cache";
@@ -125,7 +127,7 @@ pub(crate) fn stamp(name: &str, file: &Path) -> io::Result<String> {
 }
 
 /// The note of what a version of a file holds, so that it is not read again each time.
-fn note(project: &Path, stamp: &str) -> PathBuf {
+fn note_of(project: &Path, stamp: &str) -> PathBuf {
     folder_of(project).join(format!("{stamp}.content"))
 }
 
@@ -133,16 +135,19 @@ fn note(project: &Path, stamp: &str) -> PathBuf {
 /// from the project's folder.
 pub(crate) fn known_content(project: &Path, name: &str) -> Option<Content> {
     let stamp = stamp(name, &project.join(name)).ok()?;
-    let content = fs::read_to_string(note(project, &stamp)).ok()?;
+    let content = fs::read_to_string(note_of(project, &stamp)).ok()?;
     let is_right = content.len() == 32 && content.chars().all(|c| c.is_ascii_hexdigit());
     is_right.then_some(Content(content))
 }
 
 pub(crate) fn note_content(project: &Path, name: &str, content: &Content) -> io::Result<()> {
-    let stamp = stamp(name, &project.join(name))?;
+    note(project, &stamp(name, &project.join(name))?, content)
+}
+
+fn note(project: &Path, stamp: &str, content: &Content) -> io::Result<()> {
     let temp = Temp::new(project)?;
     fs::write(temp.path(), &content.0)?;
-    temp.keep(&note(project, &stamp))
+    temp.keep(&note_of(project, stamp))
 }
 
 /// What a file of the project holds. If that is not known yet the file is read, which can take
@@ -155,9 +160,29 @@ pub(crate) fn content(
     if let Some(known) = known_content(project, name) {
         return Ok(known);
     }
-    let content = read_content(&project.join(name), cancel)?;
-    note_content(project, name, &content).map_err(MediaError::writing)?;
-    Ok(content)
+    content_of_one_version(project, name, |file| read_content(file, cancel))
+}
+
+/// How often a file is read again that changes all the time.
+const TRIES: u32 = 5;
+
+/// Reads the file with `read`, and once more if it was changed meanwhile. Otherwise the new version
+/// could be taken for the old one for ever.
+fn content_of_one_version(
+    project: &Path,
+    name: &str,
+    mut read: impl FnMut(&Path) -> Result<Content, MediaError>,
+) -> Result<Content, MediaError> {
+    let file = project.join(name);
+    for _ in 0..TRIES {
+        let before = stamp(name, &file).map_err(MediaError::reading)?;
+        let content = read(&file)?;
+        if stamp(name, &file).map_err(MediaError::reading)? == before {
+            note(project, &before, &content).map_err(MediaError::writing)?;
+            return Ok(content);
+        }
+    }
+    Err(MediaError::CannotRead(io::ErrorKind::ResourceBusy))
 }
 
 /// What a file outside the project holds.
@@ -206,7 +231,8 @@ impl Temp {
     /// Gives the file its name, in the place of any other, once all of it is on the disk. This
     /// can take a while.
     pub(crate) fn keep(self, to: &Path) -> io::Result<()> {
-        // Otherwise a power cut could leave the name with half of the file.
+        // Otherwise a power cut could leave the name with half of the file. No test fails without
+        // this, because only a power cut tells.
         OpenOptions::new().write(true).open(&self.0)?.sync_all()?;
         mw_runtime::rename_patiently(&self.0, to)
     }
@@ -250,15 +276,45 @@ fn turn(to: &Path) -> Arc<tokio::sync::Mutex<()>> {
     turn
 }
 
-/// Makes a file of the cache, unless it is there already. `work` writes it to the path that it
-/// is given; the file gets its own name when that has gone well.
-pub(crate) async fn make<Work: Future<Output = Result<(), MediaError>> + Send>(
-    project: &Path,
+/// What everything that makes a file for a project needs.
+pub(crate) struct Work<'a> {
+    pub tools: &'a Tools,
+    pub project: &'a Path,
+    pub room: &'a Room,
+    pub cancel: &'a CancellationToken,
+}
+
+/// How often the disk is looked at while something is written.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
+
+/// Makes a file of the cache, unless it is there already. `make` writes it to the path that it
+/// is given, and stops with the token; the file gets its own name when that has gone well.
+/// `expected` is about how many bytes it takes.
+pub(crate) async fn make<Making: Future<Output = Result<(), MediaError>> + Send>(
+    work: &Work<'_>,
     to: PathBuf,
     lane: &'static Lane,
-    cancel: &CancellationToken,
-    work: impl FnOnce(PathBuf) -> Work + Send,
+    expected: u64,
+    make: impl FnOnce(PathBuf, CancellationToken) -> Making + Send,
 ) -> Result<PathBuf, MediaError> {
+    let made = make_in_lane(work, to, lane, expected, make).await;
+    work.room.written(expected);
+    made
+}
+
+async fn make_in_lane<Making: Future<Output = Result<(), MediaError>> + Send>(
+    work: &Work<'_>,
+    to: PathBuf,
+    lane: &'static Lane,
+    expected: u64,
+    make: impl FnOnce(PathBuf, CancellationToken) -> Making + Send,
+) -> Result<PathBuf, MediaError> {
+    let Work {
+        project,
+        room,
+        cancel,
+        ..
+    } = *work;
     if to.is_file() {
         return Ok(to);
     }
@@ -275,7 +331,25 @@ pub(crate) async fn make<Work: Future<Output = Result<(), MediaError>> + Send>(
     }
     let folder = project.to_owned();
     let temp = blocking(move || Temp::new(&folder).map_err(MediaError::writing)).await?;
-    work(temp.path().to_owned()).await?;
+    room.write(temp.path(), expected)?;
+    let stop = cancel.child_token();
+    let making = make(temp.path().to_owned(), stop.clone());
+    let watching = async {
+        while !room.is_used_up() {
+            tokio::time::sleep(LOOK_EVERY).await;
+        }
+        stop.cancel();
+        // The program is waited for, so that nothing holds the file any more.
+        std::future::pending::<()>().await;
+    };
+    let made = tokio::select! {
+        made = making => made,
+        () = watching => Ok(()),
+    };
+    if made.is_err() && stop.is_cancelled() && !cancel.is_cancelled() {
+        return Err(MediaError::DiskFull);
+    }
+    made?;
     if cancel.is_cancelled() {
         return Err(MediaError::Cancelled);
     }
@@ -291,6 +365,8 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     use super::*;
+    use crate::pretend_free_space;
+    use crate::room::SPARE;
 
     fn names(project: &Path) -> Vec<String> {
         let files = fs::read_dir(folder_of(project)).unwrap().flatten();
@@ -322,6 +398,35 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_is_changed_while_it_is_read_is_read_again() {
+        let project = tempfile::tempdir().unwrap();
+        let project = project.path();
+        fs::create_dir(project.join("media")).unwrap();
+        let file = project.join("media/a.mp4");
+        fs::write(&file, "old").unwrap();
+        let go = CancellationToken::new();
+        let mut times = 0;
+        let content = content_of_one_version(project, "media/a.mp4", |path| {
+            let content = read_content(path, &go);
+            times += 1;
+            if times == 1 {
+                fs::write(path, "new one").unwrap();
+            }
+            content
+        });
+        let new = Content(short(Sha256::new_with_prefix("new one")));
+        assert_eq!((content.unwrap(), times), (new.clone(), 2));
+        assert_eq!(known_content(project, "media/a.mp4"), Some(new));
+        let always = content_of_one_version(project, "media/a.mp4", |path| {
+            let content = read_content(path, &go);
+            fs::write(path, fs::read_to_string(path).unwrap() + ".").unwrap();
+            content
+        });
+        always.unwrap_err();
+        assert_eq!(known_content(project, "media/a.mp4"), None);
+    }
+
+    #[test]
     fn what_a_crash_left_is_deleted_and_what_is_being_written_is_not() {
         let project = tempfile::tempdir().unwrap();
         let project = project.path();
@@ -342,8 +447,21 @@ mod tests {
         let project = project.path();
         let to = folder_of(project).join("sound.wav");
         let go = CancellationToken::new();
+        let tools = Tools {
+            chrome: "".into(),
+            ffmpeg: "".into(),
+            ffprobe: "".into(),
+        };
+        let room = Room::new(project);
+        let work = |cancel| Work {
+            tools: &tools,
+            project,
+            room: &room,
+            cancel,
+        };
+        let work_on = work(&go);
         let lane = Lane::small_things();
-        let failed = make(project, to.clone(), lane, &go, |part| async move {
+        let failed = make(&work_on, to.clone(), lane, 1, |part, _| async move {
             fs::write(part, "half").unwrap();
             Err(MediaError::DiskFull)
         });
@@ -352,7 +470,8 @@ mod tests {
 
         // The app closing while the last bytes were written.
         let stop = CancellationToken::new();
-        let stopped = make(project, to.clone(), lane, &stop, |part| {
+        let to_stop = work(&stop);
+        let stopped = make(&to_stop, to.clone(), lane, 1, |part, _| {
             stop.cancel();
             async move {
                 fs::write(part, "half").unwrap();
@@ -362,9 +481,23 @@ mod tests {
         assert!(stopped.await.unwrap_err().is_cancelled());
         assert_eq!(names(project), [""; 0]);
 
+        // The disk fills up while a program writes.
+        pretend_free_space(project, Some(2 * SPARE));
+        let filled = make(&work_on, to.clone(), lane, 1, |part, stop| async move {
+            fs::write(part, "half").unwrap();
+            pretend_free_space(project, Some(SPARE / 3));
+            stop.cancelled().await;
+            Err(MediaError::Cancelled)
+        });
+        assert!(matches!(filled.await, Err(MediaError::DiskFull)));
+        let refused = make(&work_on, to.clone(), lane, 1, |_, _| async { Ok(()) });
+        assert!(matches!(refused.await, Err(MediaError::NoRoom { .. })));
+        pretend_free_space(project, None);
+        assert_eq!(names(project), [""; 0]);
+
         let made = AtomicU32::new(0);
         let once = |lane| {
-            make(project, to.clone(), lane, &go, |part| async {
+            make(&work_on, to.clone(), lane, 1, |part, _| async {
                 made.fetch_add(1, Ordering::SeqCst);
                 tokio::task::yield_now().await;
                 fs::write(part, "whole").unwrap();
@@ -378,6 +511,25 @@ mod tests {
         );
         assert_eq!(made.load(Ordering::SeqCst), 1);
         assert_eq!(names(project), ["sound.wav"]);
+    }
+
+    /// What Windows has for links that need no special rights.
+    #[cfg(windows)]
+    #[test]
+    fn nothing_is_written_through_a_junction_that_leads_out_of_the_project() {
+        for folder in [CACHE, ".motionwright/cache/media"] {
+            let place = tempfile::tempdir().unwrap();
+            let (project, outside) = (place.path().join("project"), place.path().join("outside"));
+            let link = project.join(folder);
+            fs::create_dir_all(link.parent().unwrap()).unwrap();
+            fs::create_dir(&outside).unwrap();
+            let path = |path: &Path| path.to_str().unwrap().replace('/', "\\");
+            let mut command = std::process::Command::new("cmd");
+            command.args(["/C", "mklink", "/J", &path(&link), &path(&outside)]);
+            assert!(command.output().unwrap().status.success());
+            assert!(Temp::new(&project).is_err());
+            assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+        }
     }
 
     #[cfg(unix)]

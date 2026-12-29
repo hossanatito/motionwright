@@ -3,12 +3,18 @@
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use common::{Film, Steps, asked, ffmpeg, in_time, tools, views};
-use mw_media::{Library, MediaError, Step, import, import_with, input_arguments, original};
-use mw_project::{Edit, MediaKind};
+use mw_media::{
+    Library, MediaError, News, Step, import, import_all, input_arguments, original,
+    pretend_free_space, sound_at_speed,
+};
+use mw_project::{Edit, MediaId, MediaKind};
 use tempfile::TempDir;
+use tokio_util::sync::CancellationToken;
 
 const VIDEO: &str = "-f lavfi -i testsrc2=s=128x72:r=30:d=1 -f lavfi -i sine=d=1 -shortest \
                      -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac";
@@ -214,11 +220,8 @@ async fn too_little_room_is_told_before_anything_is_copied() {
     let (_place, film) = Film::new();
     let steps = Steps::default();
     let tools = tools();
-    let free = |folder: &Path| {
-        assert!(folder.ends_with("My film"));
-        Ok(5 * 1024 * 1024)
-    };
-    let refused = in_time(import_with(&film, &tools, &file, steps.hear(), free)).await;
+    pretend_free_space(film.folder(), Some(5 * 1024 * 1024));
+    let refused = in_time(import(&film, &tools, &file, steps.hear())).await;
     let error = refused.unwrap_err();
     let MediaError::NoRoom { needed, .. } = error else {
         panic!("{error:?}");
@@ -231,9 +234,141 @@ async fn too_little_room_is_told_before_anything_is_copied() {
     assert_eq!(steps.all(), [Step::Copying(0.0)]);
     assert_eq!((film.media(), film.cache()), (vec![], vec![]));
 
-    let plenty = |_: &Path| Ok(needed);
-    let imported = in_time(import_with(&film, &tools, &file, |_| {}, plenty)).await;
-    imported.unwrap();
+    pretend_free_space(film.folder(), Some(needed));
+    in_time(import(&film, &tools, &file, |_| {})).await.unwrap();
+    pretend_free_space(film.folder(), None);
+}
+
+/// It can be far larger than the file itself.
+#[tokio::test]
+async fn the_editing_copy_needs_room_too() {
+    let still = "-f lavfi -i color=s=1920x1080:r=5:d=20 -c:v mpeg4 -q:v 31";
+    let (_folder, file) = made("still.avi", still);
+    let size = std::fs::metadata(&file).unwrap().len();
+    let (_place, film) = Film::new();
+    pretend_free_space(film.folder(), Some(1));
+    let refused = film.import(&file).await.unwrap_err();
+    pretend_free_space(film.folder(), None);
+    let MediaError::NoRoom { needed, .. } = refused else {
+        panic!("{refused:?}");
+    };
+    let made = needed - size - 100 * 1024 * 1024;
+    assert!(made > 20 * 1_000_000, "{made} of {size}");
+}
+
+/// Imports files together and answers with how each one ended, in their order.
+async fn together(film: &Film, files: Vec<PathBuf>) -> Vec<Result<MediaId, MediaError>> {
+    let ends: Arc<Mutex<Vec<_>>> = Arc::default();
+    let hearing = ends.clone();
+    let hear = move |number, news| {
+        if let News::Done(result) = news {
+            hearing.lock().unwrap().push((number, result));
+        }
+    };
+    in_time(import_all(film, &tools(), files, hear)).await;
+    let mut ends = std::mem::take(&mut *ends.lock().unwrap());
+    ends.sort_by_key(|(number, _)| *number);
+    ends.into_iter().map(|(_, result)| result).collect()
+}
+
+#[tokio::test]
+async fn files_that_do_not_fit_together_are_refused_before_the_first_is_copied() {
+    let (folder, one) = made("one.mp4", LARGE);
+    let two = folder.path().join("two.mp4");
+    let mut content = std::fs::read(&one).unwrap();
+    content.push(0);
+    std::fs::write(&two, content).unwrap();
+    let text = folder.path().join("notes.txt");
+    std::fs::write(&text, "Buy milk.").unwrap();
+
+    let (_place, film) = Film::new();
+    pretend_free_space(film.folder(), Some(0));
+    let MediaError::NoRoom { needed: alone, .. } = film.import(&one).await.unwrap_err() else {
+        panic!("it fits");
+    };
+    // Each fits alone, but the two do not.
+    pretend_free_space(film.folder(), Some(alone + 1_000_000));
+    let files = vec![one.clone(), text.clone(), two.clone(), one.clone()];
+    let ends = together(&film, files).await;
+    assert_eq!(ends.len(), 4);
+    for number in [0, 2, 3] {
+        let refused = ends[number].as_ref().unwrap_err().to_string();
+        let start = "There is not enough room on the disk. These 3 files need ";
+        assert!(refused.starts_with(start), "{refused}");
+    }
+    // It is told what is wrong with it, not that there is no room.
+    let unknown = ends[1].as_ref().unwrap_err();
+    assert!(!matches!(unknown, MediaError::NoRoom { .. }), "{unknown:?}");
+    assert_eq!((film.media(), film.cache()), (vec![], vec![]));
+
+    // The same file a second time takes no more room.
+    pretend_free_space(film.folder(), Some(2 * alone));
+    let ends = together(&film, vec![one.clone(), two, one]).await;
+    pretend_free_space(film.folder(), None);
+    let ids: Vec<_> = ends.into_iter().map(Result::unwrap).collect();
+    assert_eq!((ids[0], film.media().len()), (ids[2], 2));
+    assert_ne!(ids[0], ids[1]);
+}
+
+/// The first one has yet to write what is made of its file when the second one asks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn an_import_that_is_going_on_keeps_its_room() {
+    let (_folder, one) = made("one.mp4", LARGE);
+    let two = copy_as(&one, "two.mp4");
+    change(&two);
+    let (_place, film) = Film::new();
+    pretend_free_space(film.folder(), Some(0));
+    let MediaError::NoRoom { needed: alone, .. } = film.import(&two).await.unwrap_err() else {
+        panic!("it fits");
+    };
+    pretend_free_space(film.folder(), Some(alone));
+    let (begun, mut has_begun) = tokio::sync::mpsc::unbounded_channel();
+    let (go_on, may_go_on) = std::sync::mpsc::channel::<()>();
+    let may_go_on = Mutex::new(Some(may_go_on));
+    let steps = move |step| {
+        if step == Step::Preparing(0.0)
+            && let Some(may_go_on) = may_go_on.lock().unwrap().take()
+        {
+            begun.send(()).unwrap();
+            // It ends too when the test has failed. A thread of Tokio's must not simply stop, or
+            // nobody may hear any more that a program has ended.
+            let _ = tokio::task::block_in_place(|| may_go_on.recv());
+        }
+    };
+    let first = {
+        let film = film.clone();
+        tokio::spawn(async move { in_time(import(&film, &tools(), &one, steps)).await })
+    };
+    in_time(has_begun.recv()).await.unwrap();
+    let refused = film.import(&two).await.unwrap_err();
+    assert!(matches!(refused, MediaError::NoRoom { .. }), "{refused:?}");
+    go_on.send(()).unwrap();
+    first.await.unwrap().unwrap();
+    // Now the same room is there for the second one.
+    film.import(&two).await.unwrap();
+    pretend_free_space(film.folder(), None);
+}
+
+#[tokio::test]
+async fn a_sound_at_another_speed_needs_room() {
+    let (_folder, file) = made("song.wav", "-f lavfi -i sine=d=1");
+    let (_place, film) = Film::new();
+    let item = film.import(&file).await.unwrap();
+    let at_speed = || {
+        let cancel = CancellationToken::new();
+        let (tools, film, item) = (tools(), film.clone(), item.clone());
+        async move { in_time(sound_at_speed(&tools, film.folder(), &item, 150, cancel)).await }
+    };
+    let before = film.cache();
+    pretend_free_space(film.folder(), Some(100 * 1024 * 1024));
+    let refused = at_speed().await.unwrap_err();
+    assert!(
+        matches!(refused, MediaError::NoRoom { files: 1, .. }),
+        "{refused:?}"
+    );
+    assert_eq!(film.cache(), before);
+    pretend_free_space(film.folder(), None);
+    at_speed().await.unwrap();
 }
 
 /// Closes the project as soon as a step of an import comes that `is_it` waits for.
@@ -351,6 +486,135 @@ async fn links_do_not_lead_an_import_out_of_the_project() {
     std::os::unix::fs::symlink(&outside, film.folder().join("media")).unwrap();
     film.import(&file).await.unwrap_err();
     assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn junctions_do_not_lead_an_import_out_of_the_project() {
+    let (folder, file) = made("logo.png", PICTURE);
+    for inside in ["media", ".motionwright/cache"] {
+        let outside = folder.path().join(inside.replace('/', "-"));
+        std::fs::create_dir(&outside).unwrap();
+        let (_place, film) = Film::new();
+        let link = film.folder().join(inside);
+        if link.exists() {
+            std::fs::remove_dir_all(&link).unwrap();
+        }
+        common::junction(&link, &outside);
+        film.import(&file).await.unwrap_err();
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "{inside}");
+    }
+}
+
+/// A user may drop 40 files, and goes on editing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 5)]
+async fn one_editing_copy_is_made_after_the_other() {
+    let (_folder, file) = made(
+        "clip.avi",
+        "-f lavfi -i testsrc2=s=640x360:r=24:d=2 -c:v mpeg4",
+    );
+    let (_place, film) = Film::new();
+    // How many copies are being made, how many were at once, and how many there were.
+    let counts: Arc<Mutex<(u32, u32, u32)>> = Arc::default();
+    let imports: Vec<_> = (0..4)
+        .map(|number| {
+            let named = copy_as(&file, &format!("{number}.avi"));
+            let mut content = std::fs::read(&named).unwrap();
+            content.push(number);
+            std::fs::write(&named, content).unwrap();
+            let (film, counts) = (film.clone(), counts.clone());
+            let was_there = AtomicBool::new(false);
+            let steps = move |step| {
+                // These have no sound, so up to 0.8 FFmpeg makes the copy. It has to say how far
+                // it is, also when it is quick.
+                let is_copy = matches!(step, Step::Preparing(share) if share > 0.0 && share < 0.85);
+                if !is_copy || was_there.swap(true, Ordering::Relaxed) {
+                    return;
+                }
+                {
+                    let mut counts = counts.lock().unwrap();
+                    counts.0 += 1;
+                    counts.1 = counts.1.max(counts.0);
+                    counts.2 += 1;
+                }
+                // The copy is not done before this returns. Another one would show itself.
+                tokio::task::block_in_place(|| {
+                    std::thread::sleep(Duration::from_millis(500));
+                });
+                counts.lock().unwrap().0 -= 1;
+            };
+            tokio::spawn(async move {
+                in_time(import(&film, &tools(), &named, steps))
+                    .await
+                    .unwrap();
+            })
+        })
+        .collect();
+    for import in imports {
+        import.await.unwrap();
+    }
+    assert_eq!(*counts.lock().unwrap(), (0, 1, 4));
+}
+
+/// Such as a recording that is still going on.
+#[tokio::test]
+async fn a_file_that_grows_has_the_length_that_was_copied() {
+    let (_folder, file) = made(
+        "live.mkv",
+        "-f lavfi -i testsrc2=s=640x360:r=24:d=4,noise=alls=40:allf=t -c:v mpeg4 -q:v 3",
+    );
+    let whole = std::fs::read(&file).unwrap();
+    assert!(whole.len() > 2 << 20);
+    std::fs::write(&file, &whole[..whole.len() / 2]).unwrap();
+    let (_place, film) = Film::new();
+    let growing = file.clone();
+    let steps = move |step| {
+        if matches!(step, Step::Copying(share) if share > 0.0) {
+            std::fs::write(&growing, &whole).unwrap();
+        }
+    };
+    let id = in_time(import(&film, &tools(), &file, steps))
+        .await
+        .unwrap();
+    assert_eq!(film.item(id).length, Some(120));
+}
+
+/// Its first bytes tell its size. To decode it would take a gigabyte and more.
+#[tokio::test]
+async fn a_picture_of_more_than_250_million_pixels_is_refused() {
+    let folder = tempfile::tempdir().unwrap();
+    let (_place, film) = Film::new();
+    let side = |side: u32| side.to_be_bytes();
+    let png = |width, height| {
+        let start = &b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"[..];
+        [start, &side(width), &side(height), b"\x08\x02\0\0\0"].concat()
+    };
+    let jpeg = b"\xff\xd8\xff\xe0\0\x04ab\xff\xc2\0\x0b\x08\x40\0\x40\0\x01\x01\x11\0".to_vec();
+    let bmp = {
+        let mut bmp = b"BM".to_vec();
+        bmp.extend([0; 12]);
+        bmp.extend(40_u32.to_le_bytes());
+        bmp.extend(20_000_i32.to_le_bytes());
+        // From top to bottom.
+        bmp.extend((-20_000_i32).to_le_bytes());
+        bmp
+    };
+    for (name, content) in [
+        ("a.png", png(20_000, 12_501)),
+        ("huge.png", png(u32::MAX >> 1, u32::MAX >> 1)),
+        ("a.jpg", jpeg),
+        ("a.bmp", bmp),
+    ] {
+        let file = folder.path().join(name);
+        std::fs::write(&file, content).unwrap();
+        let refused = film.import(&file).await.unwrap_err().to_string();
+        assert_eq!(
+            refused,
+            "This picture is too large. MotionWright takes pictures of up to 250 million \
+             pixels. Make it smaller, and import that.",
+            "{name}"
+        );
+    }
 }
 
 /// The names in `media/` are the user's, so the export needs the same care with them.

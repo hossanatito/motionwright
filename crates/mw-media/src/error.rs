@@ -4,6 +4,8 @@ use std::io;
 
 use mw_runtime::ToolError;
 
+use crate::room::SPARE;
+
 /// The messages are shown to users. `for_log` has what helps to find a fault.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum MediaError {
@@ -20,11 +22,26 @@ pub enum MediaError {
     )]
     UnknownPicture,
     #[error(
-        "There is not enough room on the disk. This file needs {}, and {} is free.",
+        "This picture is too large. MotionWright takes pictures of up to 250 million pixels. Make it smaller, and import that."
+    )]
+    LargePicture,
+    #[error(
+        "This file holds several recordings, one after the other, whose times do not fit \
+         together. Import each recording as a file of its own."
+    )]
+    SeveralRecordings,
+    /// `free` leaves out what other work still needs.
+    #[error(
+        "There is not enough room on the disk. {} {}, and {} is free.",
+        files_in_words(*.files),
         size_in_words(*.needed),
         size_in_words(*.free)
     )]
-    NoRoom { needed: u64, free: u64 },
+    NoRoom {
+        files: usize,
+        needed: u64,
+        free: u64,
+    },
     #[error("The disk is full. Make some room on it, and try again.")]
     DiskFull,
     #[error("The file could not be read. Check that it is still there and that you may open it.")]
@@ -42,9 +59,8 @@ pub enum MediaError {
     /// file's title.
     #[error("This file could not be prepared. It may be damaged.")]
     NotPrepared { code: Option<i32> },
-    /// Holds the program's path and what the system said, for the log.
     #[error("A program MotionWright needs is missing or cannot be run.")]
-    CannotStart(String),
+    CannotStart,
     /// The project did not take the file. The reason is written for the user.
     #[error("{0}")]
     Refused(String),
@@ -58,7 +74,6 @@ impl MediaError {
         match self {
             Self::CannotRead(kind) | Self::CannotWrite(kind) => format!("{self} ({kind:?})"),
             Self::NotPrepared { code } => format!("{self} (exit code {code:?})"),
-            Self::CannotStart(why) => format!("{self} {why}"),
             Self::Refused(_) => "The project refused the file.".into(),
             _ => self.to_string(),
         }
@@ -66,6 +81,17 @@ impl MediaError {
 
     pub fn is_cancelled(&self) -> bool {
         matches!(self, Self::Cancelled)
+    }
+
+    /// How much room has to be there before it is worth to try again, if the failure is not the
+    /// file's own fault. That is 0 if it is not a matter of room.
+    pub(crate) fn passes_with(&self) -> Option<u64> {
+        match self {
+            Self::NoRoom { needed, .. } => Some(*needed),
+            Self::DiskFull => Some(SPARE),
+            Self::CannotStart | Self::CannotWrite(_) => Some(0),
+            _ => None,
+        }
     }
 
     pub(crate) fn reading(error: io::Error) -> Self {
@@ -86,7 +112,8 @@ impl MediaError {
 impl From<ToolError> for MediaError {
     fn from(error: ToolError) -> Self {
         match error {
-            ToolError::CannotStart(why) => Self::CannotStart(why),
+            // It names the path, which can hold the name of the user.
+            ToolError::CannotStart(_) => Self::CannotStart,
             // FFmpeg has no exit code of its own for this that all versions share.
             ToolError::Failed { last_lines, .. } if last_lines.contains("No space left") => {
                 Self::DiskFull
@@ -94,6 +121,13 @@ impl From<ToolError> for MediaError {
             ToolError::Failed { code, .. } => Self::NotPrepared { code },
             ToolError::Cancelled | ToolError::NotStopped => Self::Cancelled,
         }
+    }
+}
+
+fn files_in_words(files: usize) -> String {
+    match files {
+        1 => "This file needs".into(),
+        files => format!("These {files} files need"),
     }
 }
 
@@ -115,6 +149,7 @@ mod tests {
     #[test]
     fn a_full_disk_is_said_with_numbers() {
         let error = MediaError::NoRoom {
+            files: 1,
             needed: 6 * 1024 * 1024 * 1024 + 300 * 1024 * 1024,
             free: 900 * 1024 * 1024,
         };
@@ -135,6 +170,9 @@ mod tests {
         let error = failed("title: secret plans");
         assert!(!format!("{error:?} {error} {}", error.for_log()).contains("secret"));
         assert!(error.for_log().contains("69"));
+        let gone = ToolError::CannotStart("C:\\Users\\Ann Smith\\ffmpeg.exe".into());
+        let gone = MediaError::from(gone);
+        assert!(!format!("{gone:?} {}", gone.for_log()).contains("Ann"));
         let full = failed("file:C:\\x: No space left on device");
         assert!(matches!(full, MediaError::DiskFull));
     }

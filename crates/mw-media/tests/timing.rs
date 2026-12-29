@@ -199,6 +199,169 @@ async fn a_picture_that_starts_later_than_the_sound_stays_in_step() {
     );
 }
 
+/// Makes a file from the picture of one file and the sound of another, each moved in time.
+fn joined(picture: (&Path, &str), sound: (&Path, &str), to: &Path) {
+    let (from, other) = (picture.0.to_str().unwrap(), sound.0.to_str().unwrap());
+    let mut arguments = vec!["-itsoffset", picture.1, "-i", from];
+    arguments.extend(["-itsoffset", sound.1, "-i", other]);
+    arguments.extend(["-map", "0:v", "-map", "1:a", "-c", "copy"]);
+    ffmpeg_with(&arguments, to);
+}
+
+/// As a broadcast is recorded. Its clock begins anywhere, and MP2 has no run-up as AAC has.
+const TS: &str = "-fps_mode vfr -c:v libx264 -preset ultrafast -crf 16 -g 15 -pix_fmt yuv420p \
+                  -c:a mp2 -b:a 256k";
+
+#[tokio::test]
+async fn an_mpeg_ts_keeps_what_lies_between_its_picture_and_its_sound() {
+    let folder = tempfile::tempdir().unwrap();
+    let flat = folder.path().join("flat.ts");
+    counter(3, ",select='not(mod(n\\,4))'", TS, &flat);
+    // The file's clock begins with whichever comes first.
+    for (picture, sound) in [("0.52", "0"), ("0", "0.52"), ("7.52", "7")] {
+        let file = folder.path().join(format!("{picture} {sound}.ts"));
+        joined((&flat, picture), (&flat, sound), &file);
+        let (_place, film) = Film::new();
+        let item = film.import(&file).await.unwrap();
+        let shown = numbers(&film.cached(".mp4"));
+        assert_eq!(shown.len(), item.length.unwrap() as usize);
+        let (picture, sound): (f64, f64) = (picture.parse().unwrap(), sound.parse().unwrap());
+        let start = picture.min(sound);
+        // The picture of the first second comes this many frames after the file's start.
+        let second = shown.iter().position(|number| *number == COUNTS).unwrap();
+        let wanted = (picture - start + 1.0) * 30.0;
+        assert!(
+            (second as f64 - wanted).abs() <= 1.0,
+            "{picture} {sound}: {second}"
+        );
+        // No picture stands still at the end.
+        let still = shown
+            .iter()
+            .rev()
+            .take_while(|number| **number == shown[shown.len() - 1]);
+        assert!(still.count() <= 2, "{picture} {sound}: {shown:?}");
+        let clicks = clicks(&self::sound(&film, &item, 100).await);
+        let wanted = sound - start + 1.0;
+        // MP2 is heard 481 samples late.
+        let near = clicks
+            .iter()
+            .any(|click| (click - wanted - 0.010).abs() < 0.012);
+        assert!(near, "{picture} {sound}: {clicks:?}");
+    }
+}
+
+/// Two recordings of 3 seconds in one file, the second beginning at `start`.
+fn two_recordings(folder: &Path, start: &str) -> std::path::PathBuf {
+    let keep = ",select='not(mod(n\\,4))'";
+    let (one, two) = (folder.join("one.ts"), folder.join("two.ts"));
+    counter(3, keep, TS, &one);
+    counter(3, keep, &format!("{TS} -output_ts_offset {start}"), &two);
+    let both = [std::fs::read(one).unwrap(), std::fs::read(two).unwrap()].concat();
+    let file = folder.join("both.ts");
+    std::fs::write(&file, both).unwrap();
+    file
+}
+
+#[tokio::test]
+async fn a_clock_that_jumps_ahead_is_closed_up_for_picture_and_sound_alike() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = two_recordings(folder.path(), "63");
+    let (_place, film) = Film::new();
+    let item = film.import(&file).await.unwrap();
+    assert!(matches!(item.length, Some(179..=182)), "{item:?}");
+    let shown = numbers(&film.cached(".mp4"));
+    let seconds = (0..shown.len()).filter(|frame| {
+        // Each second's first picture, in both recordings.
+        shown[*frame].is_multiple_of(COUNTS) && (*frame == 0 || shown[*frame] != shown[frame - 1])
+    });
+    let seconds: Vec<_> = seconds.map(|frame| frame as f64 / 30.0).collect();
+    let clicks = clicks(&sound(&film, &item, 100).await);
+    assert_eq!(
+        (seconds.len(), clicks.len()),
+        (6, 6),
+        "{seconds:?} {clicks:?}"
+    );
+    for (picture, click) in seconds.iter().zip(&clicks) {
+        assert!(
+            (picture - click).abs() < 1.0 / 30.0 + 0.011,
+            "{seconds:?} {clicks:?}"
+        );
+    }
+    assert!((seconds[3] - 3.0).abs() < 0.07, "{seconds:?}");
+}
+
+/// The export jumps into the middle of a file, and has to show the same as the preview.
+#[tokio::test]
+async fn reading_from_the_middle_shows_what_the_copy_shows_there() {
+    let folder = tempfile::tempdir().unwrap();
+    let late = folder.path().join("late.ts");
+    let codecs = format!("{TS} -output_ts_offset 7.5");
+    counter(6, ",select='not(mod(n\\,4))'", &codecs, &late);
+    let jumps = two_recordings(folder.path(), "63");
+    for file in [late, jumps] {
+        let (_place, film) = Film::new();
+        film.import(&file).await.unwrap();
+        let copy = numbers(&film.cached(".mp4"));
+        let go = tokio_util::sync::CancellationToken::new();
+        let found = mw_media::probe(&tools(), &file, &go).await.unwrap();
+        let video = found.video.unwrap();
+        let start = (found.clock.start * 1_000_000.0).round() as i64;
+        assert!(start > 1_000_000 && video.file_start == start, "{video:?}");
+        for second in [2_u32, 4, 5] {
+            // It begins to read a second before, as the pictures there may build on others.
+            let place = found.clock.seek(f64::from(second) - 1.0).to_string();
+            let filter = format!(
+                "{},setpts=PTS-1000,fps=30:round=up:start_time={second},setpts=PTS-STARTPTS",
+                found.clock.picture()
+            );
+            let part = folder.path().join("part.mp4");
+            let mut arguments = vec!["-copyts", "-noaccurate_seek", "-ss", &place, "-i"];
+            arguments.extend([file.to_str().unwrap(), "-an", "-vf", &filter]);
+            arguments.extend(["-frames:v", "20", "-c:v", "libx264", "-crf", "16"]);
+            ffmpeg_with(&arguments, &part);
+            let at = second as usize * 30;
+            assert_eq!(
+                numbers(&part),
+                copy[at..at + 20],
+                "{} {second}",
+                file.display()
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_clock_that_goes_back_is_refused_with_a_sentence() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = two_recordings(folder.path(), "0");
+    let (_place, film) = Film::new();
+    let refused = film.import(&file).await.unwrap_err().to_string();
+    assert_eq!(
+        refused,
+        "This file holds several recordings, one after the other, whose times do not fit \
+         together. Import each recording as a file of its own."
+    );
+    assert_eq!((film.media(), film.cache()), (vec![], vec![]));
+}
+
+/// As a microphone that loses its connection leaves them.
+#[tokio::test]
+async fn short_gaps_in_a_sound_stay() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("gaps.mkv");
+    let gaps = "aevalsrc='if(lt(mod(t\\,1)\\,0.004)\\,0.8*sin(2*PI*1000*t))':s=48000:d=4:n=480,\
+                aselect='not(between(mod(t\\,1)\\,0.5\\,0.5799)*lt(t\\,3))'";
+    ffmpeg_with(&["-f", "lavfi", "-i", gaps, "-c:a", "pcm_s16le"], &file);
+    let (_place, film) = Film::new();
+    let item = film.import(&file).await.unwrap();
+    let clicks = clicks(&sound(&film, &item, 100).await);
+    assert_eq!(clicks.len(), 4, "{clicks:?}");
+    for (second, click) in clicks.iter().enumerate() {
+        let samples = (click - second as f64) * 48_000.0;
+        assert!((0.0..4.0).contains(&samples), "{clicks:?}");
+    }
+}
+
 /// Such as a film whose sound was added later in another program.
 #[tokio::test]
 async fn a_sound_that_starts_later_than_the_picture_stays_in_step() {
@@ -274,6 +437,13 @@ fn middle(video: &Path) -> [i32; 3] {
     [0, 1, 2].map(|part| i32::from(pixels[part]))
 }
 
+/// The filter that lets a video say what its colours are. FFmpeg 9 heeds no options for that any
+/// more, but for the matrix.
+fn says(matrix: &str, others: &str) -> String {
+    let (primaries, transfer) = others.split_once(' ').unwrap_or((others, others));
+    format!("setparams=colorspace={matrix}:color_primaries={primaries}:color_trc={transfer}")
+}
+
 /// Imports a plain colour that was coded as `codecs` says, and gives it as the copy shows it.
 async fn colour_of(source: &str, codecs: &str) -> [i32; 3] {
     let folder = tempfile::tempdir().unwrap();
@@ -344,13 +514,151 @@ async fn older_colours_become_those_of_the_preview() {
     };
     let source = "color=0xC04020:s=64x64:r=30:d=0.2,format=gbrp";
     let wanted = [0xC0, 0x40, 0x20];
-    let old = "-vf scale=out_color_matrix=smpte170m:out_range=tv,format=yuv420p -c:v libx264 \
-               -qp 1 -colorspace smpte170m -color_primaries smpte170m -color_trc smpte170m";
-    is_near(colour_of(source, old).await, wanted);
-    let full = "-vf scale=out_color_matrix=bt709:out_range=pc,format=yuv420p -c:v libx264 -qp 1 \
-                -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range pc";
-    is_near(colour_of(source, full).await, wanted);
+    let old = format!(
+        "-vf scale=out_color_matrix=smpte170m:out_range=tv,format=yuv420p,{} -c:v libx264 -qp 1",
+        says("smpte170m", "smpte170m")
+    );
+    is_near(colour_of(source, &old).await, wanted);
+    let full = format!(
+        "-vf scale=out_color_matrix=bt709:out_range=pc,format=yuv420p,{}:range=pc -c:v libx264 \
+         -qp 1",
+        says("bt709", "bt709")
+    );
+    is_near(colour_of(source, &full).await, wanted);
     is_near(colour_of(source, "-c:v png").await, wanted);
+}
+
+/// The app's window reads a video that says nothing by the older standard below 720 lines, and by
+/// that of HD from there on.
+#[tokio::test]
+async fn a_video_that_does_not_say_its_colours_gets_those_that_the_window_shows() {
+    let wanted = [0xC0, 0x40, 0x20];
+    for (size, matrix) in [
+        ("640x360", "smpte170m"),
+        ("1280x718", "smpte170m"),
+        ("1280x720", "bt709"),
+        // It goes by the lines of the file, not by the shorter side.
+        ("406x720", "bt709"),
+        ("720x406", "smpte170m"),
+    ] {
+        let source = format!("color=0xC04020:s={size}:r=30:d=0.2,format=gbrp");
+        let codecs = format!(
+            "-vf scale=out_color_matrix={matrix}:out_range=tv,format=yuv420p,{} -c:v mpeg4 -q:v 1",
+            says("unknown", "unknown")
+        );
+        let found = colour_of(&source, &codecs).await;
+        let is_near = found.iter().zip(wanted).all(|(a, b)| (a - b).abs() <= 6);
+        assert!(is_near, "{size}: {found:?} is not {wanted:?}");
+    }
+}
+
+/// The window heeds what a video says of its colours only if it says all of it.
+#[tokio::test]
+async fn a_small_video_that_says_half_of_its_colours_is_not_played_as_it_is() {
+    let folder = tempfile::tempdir().unwrap();
+    for (size, matrix, others, copies) in [
+        ("320x180", "unknown", "unknown", 0),
+        ("320x180", "bt709", "bt709", 0),
+        ("320x180", "bt709", "unknown", 1),
+        ("1280x720", "bt709", "unknown", 0),
+    ] {
+        let file = folder.path().join("clip.mp4");
+        let source = format!("-f lavfi -i testsrc2=s={size}:r=30:d=1");
+        ffmpeg(
+            &format!(
+                "{source} -vf format=yuv420p,{} -c:v libx264 -g 30",
+                says(matrix, others)
+            ),
+            &file,
+        );
+        let (_place, film) = Film::new();
+        film.import(&file).await.unwrap();
+        let made = film
+            .cache()
+            .into_iter()
+            .filter(|name| name.ends_with(".mp4"));
+        assert_eq!(made.count(), copies, "{size} {matrix} {others}");
+    }
+}
+
+#[tokio::test]
+async fn a_strip_has_the_colours_of_its_video() {
+    let folder = tempfile::tempdir().unwrap();
+    for (size, matrix) in [("320x180", "smpte170m"), ("1280x720", "bt709")] {
+        let file = folder.path().join(format!("{size}.mp4"));
+        let source = format!("color=0xC04020:s={size}:r=30:d=1,format=gbrp");
+        let filter = format!(
+            "scale=out_color_matrix={matrix}:out_range=tv,format=yuv420p,{}",
+            says("unknown", "unknown")
+        );
+        let mut arguments = vec!["-f", "lavfi", "-i", &source, "-vf", &filter];
+        arguments.extend(["-c:v", "libx264", "-qp", "1", "-g", "30"]);
+        ffmpeg_with(&arguments, &file);
+        let (_place, film) = Film::new();
+        film.import(&file).await.unwrap();
+        assert!(film.cache().iter().all(|name| !name.ends_with(".mp4")));
+        let pixels = decoded(
+            &film.cached(".jpg"),
+            "-vf crop=2:2,format=rgb24 -f rawvideo",
+        );
+        let near = pixels.iter().zip([0xC0_u8, 0x40, 0x20]);
+        let near = near.filter(|(a, b)| a.abs_diff(*b) <= 8);
+        assert_eq!(near.count(), 3, "{size}: {:?}", &pixels[..3]);
+    }
+}
+
+/// iPhones film in the wider colours of P3 also without HDR.
+#[tokio::test]
+async fn the_wide_red_of_p3_is_brought_to_the_preview() {
+    let video = &format!(
+        "-vf scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,{} -c:v libx264 -qp 1",
+        says("bt709", "smpte432 bt709")
+    );
+    let source = |colour: &str| format!("color={colour}:s=64x64:r=30:d=0.2,format=gbrp");
+    // A muted red of P3 is a stronger red of BT.709.
+    let [red, green, blue] = colour_of(&source("0xA05040"), video).await;
+    assert!(red >= 0xA0 + 5 && green <= 0x50 - 4, "{red} {green} {blue}");
+    let grey = colour_of(&source("0x808080"), video).await;
+    assert!(grey.iter().all(|part| (part - 0x80).abs() <= 3), "{grey:?}");
+}
+
+/// Titles, places and the like stay in the user's own file.
+#[tokio::test]
+async fn what_a_file_says_of_itself_does_not_get_into_what_is_made_of_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("clip.mkv");
+    let secret = "Secret garden";
+    counter(
+        1,
+        ",select='not(mod(n\\,4))'",
+        &format!("{H264} -metadata title=T"),
+        &file,
+    );
+    let titled = folder.path().join("titled.mkv");
+    let title = format!("title={secret}");
+    let mut arguments = vec![
+        "-i",
+        file.to_str().unwrap(),
+        "-c",
+        "copy",
+        "-metadata",
+        &title,
+    ];
+    arguments.extend(["-metadata:s:v", &title, "-metadata:s:a", &title]);
+    ffmpeg_with(&arguments, &titled);
+    let holds_it = |file: &Path| {
+        let content = std::fs::read(file).unwrap();
+        content
+            .windows(secret.len())
+            .any(|part| part == secret.as_bytes())
+    };
+    assert!(holds_it(&titled));
+    let (_place, film) = Film::new();
+    let item = film.import(&titled).await.unwrap();
+    sound(&film, &item, 150).await;
+    for name in film.cache() {
+        assert!(!holds_it(&film.cached(&name)), "{name}");
+    }
 }
 
 #[tokio::test]
@@ -458,7 +766,7 @@ async fn waves_tell_how_loud_each_hundredth_of_a_second_is() {
     let (_place, film) = Film::new();
     let item = film.import(&file).await.unwrap();
     assert_eq!(item.length, Some(90));
-    let peaks = std::fs::read(film.cached("peaks1.bin")).unwrap();
+    let peaks = std::fs::read(film.cached("peaks2.bin")).unwrap();
     assert_eq!(peaks.len(), 301);
     assert!(
         peaks[..99]

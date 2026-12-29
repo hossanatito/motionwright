@@ -13,17 +13,18 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use mw_project::{Document, MediaId, MediaItem, MediaKind, is_same_file, safe_name};
 use mw_runtime::Tools;
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::MediaError;
-use crate::cache::{self, Content, Reading, Temp, blocking, lock};
-use crate::disk;
-use crate::editing_copy::{self, rate_of};
+use crate::cache::{self, Content, Reading, Temp, Work, blocking, lock};
+use crate::editing_copy::rate_of;
 use crate::ffmpeg::Lane;
-use crate::probe::{Probe, original, probe, whole_frames};
+use crate::probe::{Probe, glance, original, probe, whole_frames};
+use crate::room::Room;
 use crate::sound::{self, RATE, Samples};
-use crate::view::{Footage, note_probe, prepare};
+use crate::view::{Footage, expected_bytes, note_probe, prepare};
 
 /// The open project, as this crate needs it. It goes on meaning the same project after that was
 /// closed, and takes nothing more then.
@@ -44,8 +45,13 @@ pub enum Step {
     Preparing(f64),
 }
 
-/// Kept free beside what an import needs, so that the project can still be saved.
-const SPARE: u64 = 100 * 1024 * 1024;
+/// What `import_all` tells of one of its files.
+#[derive(Debug)]
+pub enum News {
+    Step(Step),
+    /// This is the last of it.
+    Done(Result<MediaId, MediaError>),
+}
 
 /// Imports a file into a project, and answers with its item. If the project holds the same file
 /// already, that one is the answer and nothing is copied.
@@ -55,25 +61,117 @@ pub async fn import(
     file: &Path,
     step: impl Fn(Step) + Send + Sync + 'static,
 ) -> Result<MediaId, MediaError> {
-    import_with(library, tools, file, step, disk::free_space).await
+    let cancel = library.closed();
+    let result = async {
+        step(Step::Copying(0.0));
+        let needed = match look(library, tools, file, &cancel).await? {
+            Look::New { needed } => needed,
+            Look::Known(id) => return Ok(id),
+        };
+        let mut rooms = Room::for_all(library.folder(), &[needed])?;
+        let room = rooms.remove(0);
+        bring_in(library, tools, file, Arc::new(step), room, &cancel).await
+    };
+    or_closed(result.await, &cancel)
 }
 
-/// `import` with another way to look for free space, for tests.
-#[doc(hidden)]
-pub async fn import_with(
+/// Imports files that belong together, side by side as far as the lanes let them. If there is not
+/// enough room for all of them, none is copied. `hear` gets the number of a file in the list and
+/// what there is to tell of it; each file has an end.
+pub async fn import_all(
     library: &impl Library,
     tools: &Tools,
-    file: &Path,
-    step: impl Fn(Step) + Send + Sync + 'static,
-    free_space: impl FnOnce(&Path) -> io::Result<u64> + Send,
-) -> Result<MediaId, MediaError> {
+    files: Vec<PathBuf>,
+    hear: impl Fn(usize, News) + Send + Sync + 'static,
+) {
     let cancel = library.closed();
-    let result = bring_in(library, tools, file, Arc::new(step), free_space, &cancel).await;
+    let hear = Arc::new(hear);
+    let done = |number, result| hear(number, News::Done(or_closed(result, &cancel)));
+    let (mut new, mut needs) = (Vec::new(), Vec::new());
+    for (number, file) in files.into_iter().enumerate() {
+        match look(library, tools, &file, &cancel).await {
+            Ok(Look::New { needed }) => {
+                // The same file a second time is found to be there already.
+                let is_twice = new.iter().any(|(_, other)| *other == file);
+                needs.push(if is_twice { 0 } else { needed });
+                new.push((number, file));
+            }
+            Ok(Look::Known(id)) => done(number, Ok(id)),
+            Err(error) => done(number, Err(error)),
+        }
+    }
+    let rooms = match Room::for_all(library.folder(), &needs) {
+        Ok(rooms) => rooms,
+        Err(MediaError::NoRoom { needed, free, .. }) => {
+            let files = new.len();
+            for (number, _) in new {
+                let refused = MediaError::NoRoom {
+                    files,
+                    needed,
+                    free,
+                };
+                done(number, Err(refused));
+            }
+            return;
+        }
+        // It refuses for nothing else.
+        Err(_) => return,
+    };
+    let mut imports = JoinSet::new();
+    for ((number, file), room) in new.into_iter().zip(rooms) {
+        let (library, tools, cancel) = (library.clone(), tools.clone(), cancel.clone());
+        let hear = hear.clone();
+        imports.spawn(async move {
+            let hearing = hear.clone();
+            let step = Arc::new(move |step| hearing(number, News::Step(step)));
+            let result = bring_in(&library, &tools, &file, step, room, &cancel).await;
+            hear(number, News::Done(or_closed(result, &cancel)));
+        });
+    }
+    while imports.join_next().await.is_some() {}
+}
+
+/// Whatever went wrong while the project was closed, it went wrong because of that.
+fn or_closed<T>(
+    result: Result<T, MediaError>,
+    cancel: &CancellationToken,
+) -> Result<T, MediaError> {
     match result {
-        // Whatever went wrong while it was closed, it went wrong because of that.
         Err(_) if cancel.is_cancelled() => Err(MediaError::Cancelled),
         result => result,
     }
+}
+
+/// What is found out of a file before anything is copied.
+enum Look {
+    Known(MediaId),
+    /// It and what is made of it take about this many bytes.
+    New {
+        needed: u64,
+    },
+}
+
+/// Refuses a file that cannot be used, before it is copied.
+async fn look(
+    library: &impl Library,
+    tools: &Tools,
+    file: &Path,
+    cancel: &CancellationToken,
+) -> Result<Look, MediaError> {
+    // One file after the other is looked at and copied.
+    let _lane = Lane::files().enter(cancel).await?;
+    let probe = glance(tools, file, cancel).await?;
+    let same = {
+        let (library, file, cancel) = (library.clone(), file.to_owned(), cancel.clone());
+        blocking(move || already_there(&library, &file, &cancel)).await?
+    };
+    if let Some(id) = same {
+        return Ok(Look::Known(id));
+    }
+    let size = fs::metadata(file).map_err(MediaError::reading)?.len();
+    let made = expected_bytes(&probe, size, library.document().project.frame_rate);
+    let needed = size + made;
+    Ok(Look::New { needed })
 }
 
 async fn bring_in(
@@ -81,28 +179,28 @@ async fn bring_in(
     tools: &Tools,
     file: &Path,
     step: Arc<impl Fn(Step) + Send + Sync + 'static>,
-    free_space: impl FnOnce(&Path) -> io::Result<u64> + Send,
+    room: Room,
     cancel: &CancellationToken,
 ) -> Result<MediaId, MediaError> {
-    step(Step::Copying(0.0));
     let project = library.folder();
+    let room = Arc::new(room);
     let (probe, copied, content) = {
-        // One file after the other is looked at and copied.
         let _lane = Lane::files().enter(cancel).await?;
-        // A file that cannot be used is refused before it is copied.
-        let probe = probe(tools, file, cancel).await?;
         let same = {
+            // Another import can have brought it meanwhile.
             let (library, file, cancel) = (library.clone(), file.to_owned(), cancel.clone());
             blocking(move || already_there(&library, &file, &cancel)).await?
         };
         if let Some(id) = same {
             return Ok(id);
         }
-        check_room(file, project, &probe, free_space)?;
-        let (folder, file, cancel) = (project.to_owned(), file.to_owned(), cancel.clone());
-        let step = step.clone();
-        let copy = move || copy(&file, &folder, &cancel, &*step);
+        let (folder, file, stop) = (project.to_owned(), file.to_owned(), cancel.clone());
+        let (step, room) = (step.clone(), room.clone());
+        let copy = move || copy(&file, &folder, &room, &stop, &*step);
         let (copied, content) = blocking(copy).await?;
+        // The user's file may have grown since, such as a recording that is going on. What counts
+        // is what was copied.
+        let probe = probe(tools, copied.path(), cancel).await?;
         (probe, copied, content)
     };
 
@@ -116,7 +214,13 @@ async fn bring_in(
         content: &content,
         probe: &probe,
     };
-    prepare(tools, project, footage, rate, cancel, &tell).await?;
+    let work = Work {
+        tools,
+        project,
+        room: &room,
+        cancel,
+    };
+    prepare(&work, footage, rate, &tell).await?;
 
     let (library, name) = (library.clone(), name_of(file, &probe));
     let id = blocking(move || {
@@ -163,33 +267,15 @@ fn already_there(
     Ok(None)
 }
 
-fn check_room(
-    file: &Path,
-    project: &Path,
-    probe: &Probe,
-    free_space: impl FnOnce(&Path) -> io::Result<u64>,
-) -> Result<(), MediaError> {
-    let size = fs::metadata(file).map_err(MediaError::reading)?.len();
-    let mut needed = size + SPARE;
-    if probe.video.is_some() {
-        needed += editing_copy::expected_bytes(probe);
-    }
-    if probe.sound.is_some() {
-        needed += sound::expected_bytes(probe.seconds.unwrap_or(0.0));
-    }
-    // If the system does not tell, the copying finds out.
-    let free = free_space(project).unwrap_or(u64::MAX);
-    if free < needed {
-        return Err(MediaError::NoRoom { needed, free });
-    }
-    Ok(())
-}
+/// How many bytes are copied between two looks at the disk.
+const LOOK_EVERY: u64 = 64 << 20;
 
 /// Copies a file into the cache, under a name that does not count, and works out its content on
 /// the way.
 fn copy(
     from: &Path,
     project: &Path,
+    room: &Room,
     cancel: &CancellationToken,
     step: &impl Fn(Step),
 ) -> Result<(Temp, Content), MediaError> {
@@ -197,12 +283,19 @@ fn copy(
     let size = source.metadata().map_err(MediaError::reading)?.len();
     let temp = Temp::new(project).map_err(MediaError::writing)?;
     let mut target = File::create(temp.path()).map_err(MediaError::writing)?;
+    room.write(temp.path(), size)?;
     let mut reading = Reading::default();
     let mut buffer = vec![0; 1 << 20];
-    let mut copied = 0;
+    let (mut copied, mut look_at) = (0, 0);
     loop {
         if cancel.is_cancelled() {
             return Err(MediaError::Cancelled);
+        }
+        if copied >= look_at {
+            look_at = copied + LOOK_EVERY;
+            if room.is_used_up() {
+                return Err(MediaError::DiskFull);
+            }
         }
         let read = source.read(&mut buffer).map_err(MediaError::reading)?;
         if read == 0 {
@@ -215,6 +308,7 @@ fn copy(
         copied += read as u64;
         step(Step::Copying((copied as f64 / size as f64).min(1.0)));
     }
+    room.written(size);
     Ok((temp, reading.finish()))
 }
 

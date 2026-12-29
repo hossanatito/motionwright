@@ -12,8 +12,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::MediaError;
 use crate::cache::blocking;
+use crate::clock::{Clock, Moment};
 use crate::colour::Colour;
 use crate::ffmpeg::{PictureFormat, args, ask, input_arguments};
+use crate::picture;
 
 /// Files that hold times in milliseconds round them, so a time may be this much off, in seconds.
 pub(crate) const ROUNDING: f64 = 0.001;
@@ -32,6 +34,10 @@ pub struct Probe {
     pub seconds: Option<f64>,
     pub video: Option<Video>,
     pub sound: Option<Sound>,
+    /// Some of a still picture can be transparent.
+    pub is_see_through: bool,
+    /// What everything that FFmpeg makes of the file has to heed.
+    pub clock: Clock,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +59,10 @@ pub struct Video {
     /// It has to be turned to stand upright.
     pub is_turned: bool,
     pub is_interlaced: bool,
+    /// The time at which the file itself begins, in millionths of a second: the start of
+    /// `Probe::clock`, for whoever reads from the middle of the file with `-copyts`. If the clock
+    /// has jumps, use its `picture` and `seek` instead.
+    pub file_start: i64,
     pub has_square_pixels: bool,
     pub colour: Colour,
     /// Its container is MP4 or MOV.
@@ -80,7 +90,8 @@ pub(crate) fn whole_frames(seconds: f64, rate: f64) -> Frames {
 /// One picture of a video, as it lies in the file.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Packet {
-    /// In seconds from the start of the file.
+    pub stream: u32,
+    /// In seconds, by the clock of the file or from its start.
     pub time: f64,
     pub length: f64,
     pub is_key: bool,
@@ -95,10 +106,50 @@ pub async fn probe(
     file: &Path,
     cancel: &CancellationToken,
 ) -> Result<Probe, MediaError> {
+    look(tools, file, Care::Exact, cancel).await
+}
+
+/// Finds out whether a file can be used, and about how much it holds. It reads no more than the
+/// file's beginning, so the times are only what the file tells of itself.
+pub(crate) async fn glance(
+    tools: &Tools,
+    file: &Path,
+    cancel: &CancellationToken,
+) -> Result<Probe, MediaError> {
+    look(tools, file, Care::Quick, cancel).await
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Care {
+    Exact,
+    Quick,
+}
+
+async fn look(
+    tools: &Tools,
+    file: &Path,
+    care: Care,
+    cancel: &CancellationToken,
+) -> Result<Probe, MediaError> {
     let path = file.to_owned();
-    match blocking(move || sniff(&path)).await? {
+    let sniffed = blocking(move || {
+        let sniffed = sniff(&path)?;
+        if let Sniffed::Picture(format) = sniffed {
+            picture::check(&path, format)?;
+        }
+        Ok(sniffed)
+    });
+    match sniffed.await? {
         Sniffed::Picture(format) => probe_picture(tools, file, format, cancel).await,
-        Sniffed::Other => probe_other(tools, file, cancel).await,
+        Sniffed::Other => probe_other(tools, file, care, cancel).await,
+    }
+}
+
+/// Which still picture a file is, if it is one.
+pub(crate) fn picture_format(file: &Path) -> Option<PictureFormat> {
+    match sniff(file) {
+        Ok(Sniffed::Picture(format)) => Some(format),
+        _ => None,
     }
 }
 
@@ -205,6 +256,7 @@ struct Disposition {
 struct Frame {
     width: u32,
     height: u32,
+    pix_fmt: String,
     side_data_list: Vec<SideData>,
 }
 
@@ -248,7 +300,7 @@ async fn probe_picture(
         "-read_intervals",
         "%+#1",
         "-show_entries",
-        "frame=width,height:frame_side_data=rotation",
+        "frame=width,height,pix_fmt:frame_side_data=rotation",
     ]);
     let input = input_arguments(file, Some(format));
     let answer = answer(tools, questions, input, cancel).await?;
@@ -265,12 +317,24 @@ async fn probe_picture(
         seconds: None,
         video: None,
         sound: None,
+        is_see_through: is_see_through(&frame.pix_fmt),
+        clock: Clock::default(),
     })
+}
+
+/// Whether pixels of this kind can be transparent. Those of a palette may be or not.
+fn is_see_through(pixels: &str) -> bool {
+    [
+        "rgba", "bgra", "argb", "abgr", "yuva", "gbrap", "ya8", "ya16", "pal8",
+    ]
+    .iter()
+    .any(|kind| pixels.starts_with(kind))
 }
 
 async fn probe_other(
     tools: &Tools,
     file: &Path,
+    care: Care,
     cancel: &CancellationToken,
 ) -> Result<Probe, MediaError> {
     const FIELDS: &str = "format=format_name,start_time,duration:\
@@ -314,7 +378,19 @@ async fn probe_other(
             break;
         }
     }
-    let file_start = seconds(&answer.format.start_time).unwrap_or(0.0);
+    let start = seconds(&answer.format.start_time).unwrap_or(0.0);
+    let mut names = answer.format.format_name.split(',');
+    // Such files have a clock of their own, and are simply joined.
+    let is_mpeg = matches!(names.next(), Some("mpegts" | "mpeg"));
+    let mut streams = Vec::from_iter(video.map(|video| video.index));
+    streams.extend(sound.map(|sound| sound.stream));
+    let mut clock = Clock::starting_at(start);
+    let mut found = Vec::new();
+    if is_mpeg && care == Care::Exact {
+        found = packets(tools, file, &streams, cancel).await?;
+        let moments: Vec<_> = found.iter().map(Packet::moment).collect();
+        clock = Clock::of(start, &moments)?;
+    }
     let Some(stream) = video else {
         if sound.is_none() || pictures().next().is_some() {
             // Such as a film whose picture lies in another file.
@@ -325,13 +401,19 @@ async fn probe_other(
             picture: None,
             width: None,
             height: None,
-            seconds: seconds(&answer.format.duration).filter(|length| *length > 0.0),
+            seconds: if found.is_empty() {
+                seconds(&answer.format.duration).filter(|length| *length > 0.0)
+            } else {
+                end_of(&on_clock(found, &clock))
+            },
             video: None,
             sound,
+            is_see_through: false,
+            clock,
         });
     };
 
-    let starts_after = seconds(&stream.start_time).map_or(0.0, |start| start - file_start);
+    let starts_after = seconds(&stream.start_time).map_or(0.0, |time| clock.time(time));
     let is_mp4 = answer
         .format
         .format_name
@@ -339,11 +421,16 @@ async fn probe_other(
         .any(|name| name == "mp4");
     // Only an MP4 tells the length of the picture alone, and even there it can be missing.
     let length = seconds(&stream.duration).filter(|length| is_mp4 && *length > 0.0);
-    let length = match length {
-        Some(length) => starts_after + length,
-        None => {
-            let packets = packets(tools, file, stream.index, file_start, cancel).await?;
-            end_of(&packets).ok_or(MediaError::Unknown)?
+    let told = seconds(&answer.format.duration).filter(|length| *length > 0.0);
+    let length = match (length, care, told) {
+        (Some(length), ..) => starts_after + length,
+        (None, Care::Quick, Some(told)) => told,
+        _ => {
+            if found.is_empty() {
+                found = packets(tools, file, &streams[..1], cancel).await?;
+            }
+            found.retain(|packet| packet.stream == stream.index);
+            end_of(&on_clock(found, &clock)).ok_or(MediaError::Unknown)?
         }
     };
     let ratio = stream.sample_aspect_ratio.as_deref().and_then(ratio);
@@ -364,18 +451,22 @@ async fn probe_other(
             pixels: text(&stream.pix_fmt),
             is_turned: rotation(&stream.side_data_list) != 0,
             is_interlaced: matches!(order, Some("tt" | "bb" | "tb" | "bt")),
+            file_start: clock.file_start(),
             has_square_pixels: (ratio - 1.0).abs() < 0.001,
             colour: Colour {
                 range: text(&stream.color_range),
                 matrix: text(&stream.color_space),
                 transfer: text(&stream.color_transfer),
                 primaries: text(&stream.color_primaries),
+                lines: stream.height,
             },
             is_mp4,
             starts_after,
             average_rate: stream.avg_frame_rate.as_deref().and_then(ratio_of_rate),
         }),
         sound,
+        is_see_through: false,
+        clock,
     })
 }
 
@@ -409,34 +500,55 @@ async fn shows_something(
     }
 }
 
-/// Where each picture of a video lies in time, from the first shown to the last. The whole file
-/// is read for it.
+/// Everything that the file holds of some streams, as it lies there. The whole file is read for
+/// it.
 pub(crate) async fn packets(
     tools: &Tools,
     file: &Path,
-    stream: u32,
-    file_start: f64,
+    streams: &[u32],
     cancel: &CancellationToken,
 ) -> Result<Vec<Packet>, MediaError> {
-    let mut questions = args(["-select_streams", &stream.to_string()]);
+    let mut questions = Vec::new();
+    // FFprobe can be asked for one of them or for all.
+    if let [stream] = streams {
+        questions.extend(args(["-select_streams", &stream.to_string()]));
+    }
     questions.extend(args([
         "-show_entries",
-        "packet=pts_time,dts_time,duration_time,flags",
+        "packet=stream_index,pts_time,dts_time,duration_time,flags",
     ]));
     // With names, because versions differ in the order.
     questions.extend(args(["-of", "compact=p=0"]));
     let mut packets = Vec::new();
     let input = input_arguments(file, None);
     ask(tools, questions, input, cancel, |line| {
-        packets.extend(packet(line, file_start));
+        packets.extend(packet(line).filter(|packet| streams.contains(&packet.stream)));
     })
     .await
     .map_err(not_readable)?;
-    packets.sort_by(|a, b| a.time.total_cmp(&b.time));
     Ok(packets)
 }
 
-fn packet(line: &str, file_start: f64) -> Option<Packet> {
+/// The packets from the first shown to the last, with their times from the start of the file.
+pub(crate) fn on_clock(mut packets: Vec<Packet>, clock: &Clock) -> Vec<Packet> {
+    for packet in &mut packets {
+        packet.time = clock.time(packet.time);
+    }
+    packets.sort_by(|a, b| a.time.total_cmp(&b.time));
+    packets
+}
+
+impl Packet {
+    fn moment(&self) -> Moment {
+        Moment {
+            stream: self.stream,
+            from: self.time,
+            to: self.time + self.length,
+        }
+    }
+}
+
+fn packet(line: &str) -> Option<Packet> {
     let field = |name: &str| {
         let mut fields = line.split('|').filter_map(|field| field.split_once('='));
         fields
@@ -446,8 +558,9 @@ fn packet(line: &str, file_start: f64) -> Option<Packet> {
     let number = |name| field(name).and_then(|value| value.trim().parse::<f64>().ok());
     let flags = field("flags").unwrap_or_default();
     Some(Packet {
+        stream: field("stream_index")?.trim().parse().ok()?,
         // AVI knows only the order in which pictures are decoded.
-        time: number("pts_time").or_else(|| number("dts_time"))? - file_start,
+        time: number("pts_time").or_else(|| number("dts_time"))?,
         length: number("duration_time").unwrap_or(0.0),
         is_key: flags.contains('K'),
         is_left_out: flags.contains('D'),

@@ -208,6 +208,16 @@ pub fn names(folder: &Path) -> Vec<String> {
     names
 }
 
+/// Makes a folder that is really another one.
+#[cfg(windows)]
+pub fn junction(link: &Path, to: &Path) {
+    // `mklink` takes `/` for an option.
+    let path = |path: &Path| path.to_str().unwrap().replace('/', "\\");
+    let mut command = Command::new("cmd");
+    command.args(["/C", "mklink", "/J", &path(link), &path(to)]);
+    assert!(command.output().unwrap().status.success());
+}
+
 pub async fn in_time<T>(work: impl Future<Output = T>) -> T {
     let done = tokio::time::timeout(PATIENCE, work).await;
     done.expect("this should not take so long")

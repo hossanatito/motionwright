@@ -5,7 +5,7 @@ mod common;
 use std::path::PathBuf;
 
 use common::{Film, ffmpeg, in_time, settled, tools, views};
-use mw_media::{Library, View, clean_up, original, sound_at_speed};
+use mw_media::{Library, View, clean_up, original, pretend_free_space, sound_at_speed};
 use mw_project::{MediaId, MediaItem};
 use tempfile::TempDir;
 
@@ -214,4 +214,126 @@ async fn a_sound_is_made_once_for_all_who_ask() {
     std::fs::remove_file(original(film.folder(), &item)).unwrap();
     let refused = in_time(ask(100)).await.unwrap_err();
     assert_eq!(refused.to_string(), "The file is not there any more.");
+}
+
+/// The window would hold a large photo in memory as a whole. It gets a smaller one.
+#[tokio::test]
+async fn a_large_photo_gets_a_smaller_copy_for_the_window() {
+    // The left half is see-through, and the top is darker.
+    let clear = "color=red:s=5000x2500,format=rgba,geq=r='if(lt(Y,H/2),90,200)':g=0:b=0:\
+                 a='if(lt(X,W/2),0,255)'";
+    let (place, film) = Film::new();
+    let made = |name: &str, source: &str| {
+        let file = place.path().join(name);
+        common::ffmpeg_with(&["-f", "lavfi", "-i", source, "-frames:v", "1"], &file);
+        file
+    };
+    let item = film.import(&made("clear.png", clear)).await.unwrap();
+    assert_eq!((item.width, item.height), (Some(5000), Some(2500)));
+    let small = file_at(&film, &film.view(item.id).await.picture.unwrap());
+    let about = common::asked(&small, "stream=codec_name,width,height");
+    assert_eq!(about.trim(), "codec_name=png|width=3840|height=1920");
+    let pixels = common::decoded(
+        &small,
+        "-vf scale=2:2:flags=neighbor,format=rgba -f rawvideo",
+    );
+    let see_through: Vec<_> = pixels.chunks(4).map(|pixel| pixel[3]).collect();
+    assert_eq!(see_through, [0, 255, 0, 255]);
+
+    // A photo held upright, as `probe.rs` has one.
+    let flat = made(
+        "flat.jpg",
+        "color=black:s=4000x2000,drawbox=w=2000:h=2000:c=white:t=fill",
+    );
+    let flat = std::fs::read(flat).unwrap();
+    let mut turned = flat[..2].to_vec();
+    turned.extend(b"\xff\xe1\x00\x22Exif\0\0II*\0\x08\0\0\0");
+    turned.extend(b"\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0");
+    turned.extend(&flat[2..]);
+    let file = place.path().join("held.jpg");
+    std::fs::write(&file, turned).unwrap();
+    let item = film.import(&file).await.unwrap();
+    assert_eq!((item.width, item.height), (Some(2000), Some(4000)));
+    let small = file_at(&film, &film.view(item.id).await.picture.unwrap());
+    let about = common::asked(
+        &small,
+        "stream=codec_name,width,height:frame_side_data=rotation",
+    );
+    assert_eq!(about.trim(), "codec_name=mjpeg|width=1920|height=3840");
+    // A turn with the clock brings the left side to the top.
+    let halves = "-vf scale=1:2:flags=area,format=gray -f rawvideo";
+    let halves = common::decoded(&small, halves);
+    assert!(halves[0] > 225 && halves[1] < 30, "{halves:?}");
+
+    // It is made again when the cache is gone, and the export has the user's own.
+    delete_cache(&film);
+    let (views, mut told) = views(&film);
+    assert_eq!(views.view(item.id, None).unwrap(), View::default());
+    let first = views.view(item.id, Some(tools())).unwrap();
+    assert!(first.preparing && first.picture.is_none());
+    settled(&views, &mut told, item.id).await.picture.unwrap();
+    assert_eq!(
+        std::fs::read(original(film.folder(), &item)).unwrap(),
+        std::fs::read(file).unwrap()
+    );
+}
+
+/// A small one that only takes much room in the file, and one just within the limits.
+#[tokio::test]
+async fn only_a_large_photo_gets_a_copy() {
+    let (_place, film, item) =
+        film_with("a.png", "-f lavfi -i testsrc2=s=3840x40 -frames:v 1").await;
+    assert!(
+        film.view(item.id)
+            .await
+            .picture
+            .unwrap()
+            .contains("/media/a.png?v=")
+    );
+    let own = original(film.folder(), &item);
+    let mut content = std::fs::read(&own).unwrap();
+    content.resize(21_000_000, 0);
+    std::fs::write(&own, content).unwrap();
+    let small = film.view(item.id).await.picture.unwrap();
+    assert!(small.contains("/.motionwright/cache/media/"), "{small}");
+    assert!(file_at(&film, &small).metadata().unwrap().len() < 1_000_000);
+}
+
+#[tokio::test]
+async fn an_item_is_tried_again_once_ffmpeg_can_be_run() {
+    let (_place, film, item) = film_with("song.wav", "-f lavfi -i sine=d=1").await;
+    delete_cache(&film);
+    let (views, mut told) = views(&film);
+    let gone = mw_runtime::Tools {
+        ffmpeg: "no such program".into(),
+        ffprobe: "no such program".into(),
+        ..tools()
+    };
+    assert!(views.view(item.id, Some(gone.clone())).unwrap().preparing);
+    assert_eq!(in_time(told.recv()).await, Some(item.id));
+    // The window asks because it was told to, and that comes to an end.
+    assert!(!views.view(item.id, Some(gone)).unwrap().preparing);
+    assert!(settled(&views, &mut told, item.id).await.peaks.is_some());
+}
+
+#[tokio::test]
+async fn an_item_is_tried_again_once_there_is_room() {
+    let (_place, film, item) = film_with(
+        "clip.mp4",
+        "-f lavfi -i testsrc2=s=64x36:r=30:d=1 -c:v libx264 -g 30 -pix_fmt yuv420p",
+    )
+    .await;
+    delete_cache(&film);
+    let (views, mut told) = views(&film);
+    pretend_free_space(film.folder(), Some(1_000_000));
+    assert!(views.view(item.id, Some(tools())).unwrap().preparing);
+    let view = settled(&views, &mut told, item.id).await;
+    assert!(view.strip.is_none(), "{view:?}");
+    // As long as nothing has changed, nobody tries again, however often the window asks.
+    for _ in 0..3 {
+        assert!(!views.view(item.id, Some(tools())).unwrap().preparing);
+    }
+    pretend_free_space(film.folder(), None);
+    assert!(views.view(item.id, Some(tools())).unwrap().preparing);
+    assert!(settled(&views, &mut told, item.id).await.strip.is_some());
 }

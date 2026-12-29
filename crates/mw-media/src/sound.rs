@@ -4,16 +4,17 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use mw_project::MediaItem;
 use mw_runtime::Tools;
 use tokio_util::sync::CancellationToken;
 
 use crate::MediaError;
-use crate::cache::{self, Content, blocking};
-use crate::ffmpeg::{self, Lane, Making, args, input_arguments};
+use crate::cache::{self, Content, Work, blocking};
+use crate::clock::Clock;
+use crate::ffmpeg::{self, Lane, Making, Written, args, input_arguments};
 use crate::probe::{Sound, original};
+use crate::room::Room;
 use crate::view::probe_of;
 
 /// Samples a second.
@@ -25,7 +26,7 @@ const LONGEST_PLAIN: f64 = 6.0 * 60.0 * 60.0;
 
 /// Part of a name in the cache. The number goes up when the way of making a sound changes.
 pub(crate) fn name(speed_percent: u32) -> String {
-    format!("sound1-{speed_percent}.wav")
+    format!("sound2-{speed_percent}.wav")
 }
 
 /// About how many bytes the sound of a file takes at 100%.
@@ -60,13 +61,21 @@ pub async fn sound_at_speed(
     let lane = Lane::asked_for();
     let source = original(project, item);
     let probe = probe_of(tools, project, &source, &content, lane, &cancel).await?;
+    let room = Room::new(project);
+    let work = Work {
+        tools,
+        project,
+        room: &room,
+        cancel: &cancel,
+    };
     let whole = Whole {
         source: &source,
         sound: probe.sound.ok_or(MediaError::NoSound)?,
+        clock: &probe.clock,
         seconds: probe.seconds,
         content: &content,
     };
-    let whole = whole.make(tools, project, lane, &cancel, |_| {}).await?;
+    let whole = whole.make(&work, lane, |_| {}).await?;
     if speed_percent == 100 {
         return Ok(whole);
     }
@@ -79,18 +88,19 @@ pub async fn sound_at_speed(
         input: input_arguments(&whole, None),
         output: at_speed(samples, speed_percent),
     };
-    let stop = &cancel;
-    let work = |part: PathBuf| async move {
-        ffmpeg::make(tools, making, &part, stop, |_| {}).await?;
-        check(part, Some(samples * 100 / u64::from(speed_percent))).await
+    let wanted = samples * 100 / u64::from(speed_percent);
+    let make = |part: PathBuf, stop| async move {
+        ffmpeg::make(tools, making, &part, &stop, |_| {}).await?;
+        check(part, Some(wanted)).await
     };
-    cache::make(project, made, lane, stop, work).await
+    cache::make(&work, made, lane, wanted * FRAME_BYTES, make).await
 }
 
 /// The sound at 100%, from which the waves and all other speeds are made.
 pub(crate) struct Whole<'a> {
     pub source: &'a Path,
     pub sound: Sound,
+    pub clock: &'a Clock,
     pub seconds: Option<f64>,
     pub content: &'a Content,
 }
@@ -98,10 +108,8 @@ pub(crate) struct Whole<'a> {
 impl Whole<'_> {
     pub(crate) async fn make(
         &self,
-        tools: &Tools,
-        project: &Path,
+        work: &Work<'_>,
         lane: &'static Lane,
-        cancel: &CancellationToken,
         mut progress: impl FnMut(f64) + Send,
     ) -> Result<PathBuf, MediaError> {
         // One channel is heard on both sides as loud as it is. FFmpeg by itself makes it quieter.
@@ -110,10 +118,14 @@ impl Whole<'_> {
             _ => "",
         };
         // Silence stands where the file has no sound, such as when it begins later than the
-        // picture, so that everything is heard at its time.
+        // picture, so that everything is heard at its time. FFmpeg by itself leaves gaps out that
+        // are shorter than a tenth of a second.
+        // `first_pts` turns `async` on by itself, in FFmpeg 6.1 and 9.0, so no test fails without
+        // `async=1`. It is there for whoever reads this.
         let filter = format!(
-            "{both_sides}aresample={RATE}:async=1:first_pts=0,\
-             aformat=sample_fmts=s16:sample_rates={RATE}:channel_layouts=stereo"
+            "{},{both_sides}aresample={RATE}:async=1:first_pts=0:min_hard_comp=0.01,\
+             aformat=sample_fmts=s16:sample_rates={RATE}:channel_layouts=stereo",
+            self.clock.sound()
         );
         let mut output = args([
             "-map",
@@ -129,20 +141,19 @@ impl Whole<'_> {
             input: input_arguments(self.source, None),
             output,
         };
-        let seconds = self.seconds.unwrap_or(f64::INFINITY);
-        let work = |part: PathBuf| async move {
-            let tell = |time: Duration| progress((time.as_secs_f64() / seconds).min(1.0));
-            ffmpeg::make(tools, making, &part, cancel, tell).await?;
+        let bytes = self.seconds.unwrap_or(f64::INFINITY) * f64::from(RATE) * FRAME_BYTES as f64;
+        let make = |part: PathBuf, stop| async move {
+            let tell = |written| {
+                if let Written::Bytes(written) = written {
+                    progress((written as f64 / bytes).min(1.0));
+                }
+            };
+            ffmpeg::make(work.tools, making, &part, &stop, tell).await?;
             check(part, None).await
         };
-        cache::make(
-            project,
-            self.content.made(project, &name(100)),
-            lane,
-            cancel,
-            work,
-        )
-        .await
+        let made = self.content.made(work.project, &name(100));
+        let expected = expected_bytes(self.seconds.unwrap_or(0.0));
+        cache::make(work, made, lane, expected, make).await
     }
 }
 

@@ -95,7 +95,7 @@ async fn hdr_as_an_iphone_films_it() {
     let found = made("a.mov", &format!("{TEST_PICTURE} {hdr}")).await;
     let video = found.video.unwrap();
     assert_eq!((&*video.codec, &*video.pixels), ("hevc", "yuv420p10le"));
-    assert!(video.colour.is_hdr() && !video.colour.is_bt709());
+    assert!(video.colour.is_hdr() && !video.colour.is_shown_right());
 }
 
 #[tokio::test]

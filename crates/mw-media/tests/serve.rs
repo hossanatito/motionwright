@@ -1,5 +1,8 @@
 //! The addresses with which the window gets the project's files.
 
+#[cfg(windows)]
+mod common;
+
 use std::fs::{self, File};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -203,6 +206,12 @@ fn only_files_of_the_open_project_are_given() {
         place.raw(&format!("/{mine}/media/%61.png?v=1")).status(),
         200
     );
+    // Only in the cache an ending says that a file is not for the window.
+    for name in ["x.mp4.part", "x.json", "x.content", "x.as-it-is"] {
+        place.write(&format!("media/{name}"), b"\0\0\0\x18ftypisom");
+        let video = place.get(&format!("media/{name}"), None);
+        assert_eq!(header(&video, CONTENT_TYPE), "video/mp4", "{name}");
+    }
     let sound = place.raw(&format!("/{mine}/.motionwright/cache/media/b.wav"));
     assert_eq!(
         (sound.status().as_u16(), header(&sound, CONTENT_TYPE)),
@@ -283,6 +292,27 @@ fn links_do_not_lead_out_of_the_project() {
     fs::remove_dir_all(place.project.join("media")).unwrap();
     link(outside, "media");
     let refused = place.get("media/outside.png", None);
+    assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+}
+
+/// What Windows has for links that need no special rights.
+#[cfg(windows)]
+#[test]
+fn junctions_do_not_lead_out_of_the_project() {
+    let place = Place::new();
+    let outside = place.project.parent().unwrap().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("a.png"), b"\x89PNG").unwrap();
+    for folder in ["media", ".motionwright/cache/media"] {
+        fs::remove_dir(place.project.join(folder)).unwrap();
+        common::junction(&place.project.join(folder), &outside);
+        let refused = place.get(&format!("{folder}/a.png"), None);
+        assert_eq!(refused.status(), StatusCode::NOT_FOUND, "{folder}");
+    }
+    fs::remove_dir(place.project.join("media")).unwrap();
+    fs::create_dir(place.project.join("media")).unwrap();
+    common::junction(&place.project.join("media/inner"), &outside);
+    let refused = place.get("media/inner/a.png", None);
     assert_eq!(refused.status(), StatusCode::NOT_FOUND);
 }
 

@@ -5,16 +5,16 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use mw_project::{FrameRate, Frames};
 use mw_runtime::Tools;
 use tokio_util::sync::CancellationToken;
 
 use crate::MediaError;
-use crate::cache::{self, Content, blocking};
-use crate::ffmpeg::{self, Lane, Making, args, ask, half_the_cores, input_arguments};
-use crate::probe::{Packet, Probe, ROUNDING, Video, packets};
+use crate::cache::{self, Content, Work, blocking};
+use crate::clock::Clock;
+use crate::ffmpeg::{self, Lane, Making, Written, args, ask, half_the_cores, input_arguments};
+use crate::probe::{Packet, Probe, ROUNDING, Video, on_clock, packets};
 
 struct Recipe {
     /// Goes up when the way of making a copy changes in more than the numbers below, or when
@@ -30,11 +30,12 @@ struct Recipe {
 }
 
 const RECIPE: Recipe = Recipe {
-    version: 1,
+    version: 2,
     longest_side: 1920,
     key_every: 15,
     quality: 20,
-    preset: "veryfast",
+    // The one faster than this, `ultrafast`, leaves blocks in a smooth sky.
+    preset: "superfast",
 };
 
 /// What a video may be to be played as it is.
@@ -75,7 +76,7 @@ fn looks_playable(probe: &Probe, video: &Video, rate: f64) -> bool {
         && !video.is_turned
         && !video.is_interlaced
         && video.has_square_pixels
-        && video.colour.is_bt709()
+        && video.colour.is_shown_right()
         && video.starts_after.abs() <= ROUNDING
         // A guess that spares reading files that cannot pass. The pictures themselves decide.
         && video.average_rate.is_some_and(|average| (average / rate - 1.0).abs() < 0.02)
@@ -113,8 +114,8 @@ fn size(probe: &Probe) -> (u32, u32) {
 /// About how many bytes the copy of a video will take.
 pub(crate) fn expected_bytes(probe: &Probe) -> u64 {
     let (width, height) = size(probe);
-    // A lively video of 1920×1080 takes about 2.5 MB a second.
-    let a_second = 2_500_000.0 * f64::from(width) * f64::from(height) / (1920.0 * 1080.0);
+    // A lively video of 1920×1080 takes about 3 MB a second.
+    let a_second = 3_000_000.0 * f64::from(width) * f64::from(height) / (1920.0 * 1080.0);
     (a_second * probe.seconds.unwrap_or(0.0)) as u64
 }
 
@@ -142,14 +143,13 @@ pub(crate) fn known(project: &Path, content: &Content, rate: FrameRate) -> Optio
 /// Works out what the preview plays of a video. For one that may be played as it is, the whole
 /// file is read.
 pub(crate) async fn played(
-    tools: &Tools,
-    project: &Path,
+    work: &Work<'_>,
     source: &Path,
     content: &Content,
     probe: &Probe,
     rate: FrameRate,
-    cancel: &CancellationToken,
 ) -> Result<Played, MediaError> {
+    let project = work.project;
     if let Some(known) = known(project, content, rate) {
         return Ok(known);
     }
@@ -157,9 +157,10 @@ pub(crate) async fn played(
     let frames = rate_of(rate);
     let recipe = name(rate);
     if looks_playable(probe, video, frames) {
-        let _lane = Lane::small_things().enter(cancel).await?;
-        // The file starts at 0, or it would not look playable.
-        let packets = packets(tools, source, video.stream, 0.0, cancel).await?;
+        let _lane = Lane::small_things().enter(work.cancel).await?;
+        let streams = [video.stream];
+        let packets = packets(work.tools, source, &streams, work.cancel).await?;
+        let packets = on_clock(packets, &probe.clock);
         // A file that breaks off has fewer pictures than it says.
         let is_whole = probe
             .frames(frames)
@@ -183,38 +184,45 @@ pub(crate) async fn played(
 
 /// Makes the copy, if it is not there. Frame `n` of it shows what the source shows at `n` ÷ frame
 /// rate: the last picture at or before that moment, allowing a millisecond.
-#[expect(clippy::too_many_arguments, reason = "each is a thing of its own")]
 pub(crate) async fn make(
-    tools: &Tools,
-    project: &Path,
+    work: &Work<'_>,
     source: &Path,
     probe: &Probe,
     rate: FrameRate,
     copy: PathBuf,
-    cancel: &CancellationToken,
     mut progress: impl FnMut(f64) + Send,
 ) -> Result<PathBuf, MediaError> {
     let video = probe.video.as_ref().ok_or(MediaError::Unknown)?;
     let frames = probe.frames(rate_of(rate)).ok_or(MediaError::Unknown)?;
-    let seconds = f64::from(frames) / rate_of(rate);
     let making = Making {
         threads: half_the_cores(),
         input: input_arguments(source, None),
-        output: output(video, size(probe), rate, frames),
+        output: output(video, &probe.clock, size(probe), rate, frames),
     };
-    let work = |part: PathBuf| async move {
-        let tell = |time: Duration| progress((time.as_secs_f64() / seconds).min(1.0));
-        ffmpeg::make(tools, making, &part, cancel, tell).await?;
+    let make = |part: PathBuf, stop| async move {
+        let tell = |written| {
+            if let Written::Frames(written) = written {
+                progress((written as f64 / f64::from(frames)).min(1.0));
+            }
+        };
+        ffmpeg::make(work.tools, making, &part, &stop, tell).await?;
         // FFmpeg is content with less when the source breaks off.
-        if frames_in(tools, &part, cancel).await? != Some(frames) {
+        if frames_in(work.tools, &part, &stop).await? != Some(frames) {
             return Err(MediaError::NotPrepared { code: None });
         }
         Ok(())
     };
-    cache::make(project, copy, Lane::editing_copies(), cancel, work).await
+    let expected = expected_bytes(probe);
+    cache::make(work, copy, Lane::editing_copies(), expected, make).await
 }
 
-fn output(video: &Video, size: (u32, u32), rate: FrameRate, frames: Frames) -> Vec<OsString> {
+fn output(
+    video: &Video,
+    clock: &Clock,
+    size: (u32, u32),
+    rate: FrameRate,
+    frames: Frames,
+) -> Vec<OsString> {
     let mut filters = Vec::new();
     if video.is_interlaced {
         filters.push("bwdif=mode=send_frame".to_owned());
@@ -222,7 +230,7 @@ fn output(video: &Video, size: (u32, u32), rate: FrameRate, frames: Frames) -> V
     // A frame's time is rounded up to the project's next frame, so that no picture shows before
     // its time. The millisecond is taken off first, for files that round their times.
     let micros = (ROUNDING * 1_000_000.0) as u32;
-    filters.push(format!("settb=1/1000000,setpts=PTS-{micros}"));
+    filters.push(format!("{},setpts=PTS-{micros}", clock.picture()));
     filters.push(format!(
         "fps=fps={}/{}:round=up:start_time=0",
         rate.num, rate.den
@@ -291,13 +299,19 @@ mod tests {
                 pixels: "yuv420p".into(),
                 is_turned: false,
                 is_interlaced: false,
+                file_start: 0,
                 has_square_pixels: true,
-                colour: Colour::default(),
+                colour: Colour {
+                    lines: 1080,
+                    ..Colour::default()
+                },
                 is_mp4: true,
                 starts_after: 0.0,
                 average_rate: Some(30.0),
             }),
             sound: None,
+            is_see_through: false,
+            clock: Clock::default(),
         }
     }
 
@@ -355,6 +369,7 @@ mod tests {
     fn pictures_have_to_lie_on_the_frames_with_a_key_every_2_seconds() {
         let packets = |rate: f64, key_every: usize| {
             let packet = |number: usize| Packet {
+                stream: 0,
                 time: number as f64 / rate,
                 length: 1.0 / rate,
                 is_key: number.is_multiple_of(key_every),
@@ -382,7 +397,7 @@ mod tests {
     fn the_name_of_a_copy_tells_its_recipe_and_its_rate() {
         assert_eq!(
             name(FrameRate { num: 30, den: 1 }),
-            "copy1-1920-k15-q20-veryfast-30x1"
+            "copy2-1920-k15-q20-superfast-30x1"
         );
     }
 }

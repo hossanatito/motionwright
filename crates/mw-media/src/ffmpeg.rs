@@ -4,7 +4,6 @@
 use std::ffi::OsString;
 use std::path::Path;
 use std::sync::LazyLock;
-use std::time::Duration;
 
 use mw_runtime::{Tools, run_tool};
 use serde::{Deserialize, Serialize};
@@ -137,17 +136,26 @@ pub(crate) struct Making {
     pub output: Vec<OsString>,
 }
 
-/// Runs FFmpeg. `progress` hears how far into the output it is.
+/// How much of its output FFmpeg has written. It tells the time too, but with `-copyts` it counts
+/// that from the first time it tells.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Written {
+    Frames(u64),
+    Bytes(u64),
+}
+
+/// Runs FFmpeg. `progress` hears how far it is.
 pub(crate) async fn make(
     tools: &Tools,
     making: Making,
     to: &Path,
     cancel: &CancellationToken,
-    mut progress: impl FnMut(Duration) + Send,
+    mut progress: impl FnMut(Written) + Send,
 ) -> Result<(), MediaError> {
     let threads = making.threads.to_string();
     let mut arguments = args(["-hide_banner", "-nostdin", "-loglevel", "error"]);
-    arguments.extend(args(["-nostats", "-progress", "pipe:1", "-y"]));
+    // The times stay as they are in the file. `Clock` says why.
+    arguments.extend(args(["-nostats", "-progress", "pipe:1", "-y", "-copyts"]));
     arguments.extend(args(["-filter_threads", &threads, "-threads", &threads]));
     arguments.extend(making.input);
     // Titles, chapters and the like stay in the user's own file.
@@ -156,15 +164,24 @@ pub(crate) async fn make(
     arguments.extend(making.output);
     arguments.push(file_argument(to));
     run_tool(&tools.ffmpeg, &arguments, cancel.clone(), |line| {
-        // It says `N/A` until there is something.
-        if let Some(time) = line.strip_prefix("out_time_us=")
-            && let Ok(time) = time.trim().parse()
-        {
-            progress(Duration::from_micros(time));
+        // It can say `N/A` until there is something.
+        let number = |name| line.strip_prefix(name)?.trim().parse().ok();
+        if let Some(frames) = number("frame=") {
+            progress(Written::Frames(frames));
+        } else if let Some(bytes) = number("total_size=") {
+            progress(Written::Bytes(bytes));
         }
     })
     .await?;
     Ok(())
+}
+
+/// FFmpeg is content also when there was nothing to write.
+pub(crate) fn check_not_empty(file: &Path) -> Result<(), MediaError> {
+    match std::fs::metadata(file).map_err(MediaError::reading)?.len() {
+        0 => Err(MediaError::NotPrepared { code: None }),
+        _ => Ok(()),
+    }
 }
 
 /// Runs FFprobe and gives all that it wrote. Ask for single fields only: a line is cut at 8 KiB.

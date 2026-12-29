@@ -3,20 +3,20 @@
 use std::path::{Path, PathBuf};
 
 use mw_project::{FrameRate, Frames};
-use mw_runtime::Tools;
-use tokio_util::sync::CancellationToken;
 
 use crate::MediaError;
-use crate::cache::{self, Content};
+use crate::cache::{self, Content, Work};
 use crate::editing_copy::{KEY_EVERY, rate_of};
 use crate::ffmpeg::{self, Lane, Making, args, input_arguments};
 use crate::probe::Probe;
 
 /// How high each picture is, in pixels.
 const HEIGHT: u32 = 120;
-/// Browsers show no image that is longer than this on a side.
-const LONGEST_SIDE: u32 = 16_384;
-/// As wide as the image gets while its height allows it.
+/// How many pixels the image may have: 600 pictures of 16:9. The window holds all of them in
+/// memory, with 4 bytes each: 62 MB.
+const MOST_PIXELS: u32 = 600 * 214 * HEIGHT;
+const MOST_PICTURES: u32 = 600;
+/// As wide as the image gets. Browsers show none that is over 16,384 on a side.
 const WIDE: u32 = 4096;
 
 /// How the pictures lie in the image. It follows from the video alone.
@@ -36,16 +36,12 @@ impl Layout {
         let width = (f64::from(HEIGHT) * shape / 2.0).round() as u32 * 2;
         let width = width.clamp(2, WIDE);
         let a_second = (rate_of(rate).round() as Frames).max(1);
-        // Only a video of hours has too many pictures for one image. It gets one every 2
-        // seconds, or 3, and so on.
-        let most = LONGEST_SIDE / width * (LONGEST_SIDE / HEIGHT);
+        // A longer video has a picture every 2 seconds, or 3, and so on.
+        let most = (MOST_PIXELS / (width * HEIGHT)).clamp(1, MOST_PICTURES);
         let seconds = frames.div_ceil(a_second).div_ceil(most);
         let every_frames = a_second.saturating_mul(seconds);
         let pictures = frames.div_ceil(every_frames);
-        let mut columns = pictures.min(WIDE / width);
-        if pictures.div_ceil(columns) > LONGEST_SIDE / HEIGHT {
-            columns = LONGEST_SIDE / width;
-        }
+        let columns = pictures.min(WIDE / width);
         Some(Layout {
             every_frames,
             width,
@@ -55,10 +51,16 @@ impl Layout {
         })
     }
 
+    /// How many bytes the image takes at most.
+    pub(crate) fn expected_bytes(&self) -> u64 {
+        let pictures = u64::from(self.columns) * u64::from(self.rows);
+        pictures * u64::from(self.width) * u64::from(self.height)
+    }
+
     /// Part of a name in the cache. The number goes up when the way of making it changes.
     pub(crate) fn name(&self, rate: FrameRate) -> String {
         format!(
-            "strip1-{}x{}-e{}-{}x{}.jpg",
+            "strip2-{}x{}-e{}-{}x{}.jpg",
             self.width, self.height, self.every_frames, rate.num, rate.den
         )
     }
@@ -69,17 +71,17 @@ pub(crate) struct From<'a> {
     pub file: &'a Path,
     pub stream: u32,
     pub is_copy: bool,
+    /// The matrix of its colours, in FFmpeg's words.
+    pub matrix: &'a str,
 }
 
 /// Makes the image, if it is not there.
 pub(crate) async fn make(
-    tools: &Tools,
-    project: &Path,
+    work: &Work<'_>,
     content: &Content,
     from: From<'_>,
     layout: Layout,
     rate: FrameRate,
-    cancel: &CancellationToken,
 ) -> Result<PathBuf, MediaError> {
     let mut input = Vec::new();
     let mut every = layout.every_frames;
@@ -90,10 +92,10 @@ pub(crate) async fn make(
     }
     input.extend(input_arguments(from.file, None));
     let filters = format!(
-        "select=not(mod(n\\,{every})),scale={}:{}:in_color_matrix=bt709:in_range=tv:\
+        "select=not(mod(n\\,{every})),scale={}:{}:in_color_matrix={}:in_range=tv:\
          out_color_matrix=smpte170m:out_range=pc,format=yuv420p,setsar=1,tile={}x{},\
          setparams=range=pc:colorspace=smpte170m",
-        layout.width, layout.height, layout.columns, layout.rows
+        layout.width, layout.height, from.matrix, layout.columns, layout.rows
     );
     let mut output = args(["-map", &format!("0:{}", from.stream), "-an", "-sn", "-dn"]);
     output.extend(args(["-vf", &filters, "-frames:v", "1"]));
@@ -105,16 +107,19 @@ pub(crate) async fn make(
         input,
         output,
     };
-    let made = content.made(project, &layout.name(rate));
-    let work = |part: PathBuf| async move {
-        ffmpeg::make(tools, making, &part, cancel, |_| {}).await?;
-        // FFmpeg is content also when there was no picture.
-        match std::fs::metadata(&part).map_err(MediaError::reading)?.len() {
-            0 => Err(MediaError::NotPrepared { code: None }),
-            _ => Ok(()),
-        }
+    let made = content.made(work.project, &layout.name(rate));
+    let make = |part: PathBuf, stop| async move {
+        ffmpeg::make(work.tools, making, &part, &stop, |_| {}).await?;
+        ffmpeg::check_not_empty(&part)
     };
-    cache::make(project, made, Lane::small_things(), cancel, work).await
+    cache::make(
+        work,
+        made,
+        Lane::small_things(),
+        layout.expected_bytes(),
+        make,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -132,6 +137,8 @@ mod tests {
             seconds: Some(seconds),
             video: None,
             sound: None,
+            is_see_through: false,
+            clock: Default::default(),
         };
         Layout::of(&probe, rate).unwrap()
     }
@@ -147,13 +154,19 @@ mod tests {
         assert_eq!((short.columns, short.rows), (4, 1));
         let minute = layout(1080, 1920, 60.0, film);
         assert_eq!((minute.width, minute.columns, minute.rows), (68, 60, 1));
+        let ten_minutes = layout(1920, 1080, 600.0, film);
+        assert_eq!((ten_minutes.every_frames, ten_minutes.columns), (30, 19));
         let hour = layout(1920, 1080, 3600.0, film);
-        assert_eq!((hour.every_frames, hour.columns), (30, 76));
+        assert_eq!(hour.every_frames, 30 * 6);
         let day = layout(1920, 1080, 86_400.0, film);
-        assert_eq!(day.every_frames, 30 * 9);
-        for layout in [short, minute, hour, day] {
-            assert!(layout.columns * layout.width <= LONGEST_SIDE);
-            assert!(layout.rows * layout.height <= LONGEST_SIDE);
+        assert_eq!(day.every_frames, 30 * 144);
+        let wide = layout(4000, 100, 3600.0, film);
+        let tall = layout(100, 4000, 86_400.0, film);
+        for layout in [short, minute, ten_minutes, hour, day, wide, tall] {
+            let (width, height) = (layout.columns * layout.width, layout.rows * layout.height);
+            assert!(width <= 16_384 && height <= 16_384, "{layout:?}");
+            // The last row need not be full.
+            assert!(width * (height - HEIGHT) * 4 <= 62_000_000, "{layout:?}");
         }
         let ntsc = FrameRate {
             num: 30_000,

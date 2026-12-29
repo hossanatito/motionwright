@@ -126,15 +126,15 @@ fn find((id, project): (ProjectId, &Path), path: &str) -> Option<PathBuf> {
     if !path.split('/').all(is_plain) {
         return None;
     }
+    let is_cache = place == CACHE;
     // Links are followed here, and may not lead out.
     let place = project.join(place).canonicalize().ok()?;
     let file = project.join(&*path).canonicalize().ok()?;
     let is_inside = place.starts_with(project.canonicalize().ok()?) && file.starts_with(place);
-    // What is still being written, and notes that are for this app alone.
-    let is_ours = matches!(
-        file.extension().and_then(|end| end.to_str()),
-        Some("part" | "content" | "json" | "as-it-is")
-    );
+    // What is still being written, and notes that are for this app alone. A file of the user may
+    // have any ending.
+    let ending = file.extension().and_then(|end| end.to_str());
+    let is_ours = is_cache && matches!(ending, Some("part" | "content" | "json" | "as-it-is"));
     (is_inside && !is_ours && file.is_file()).then_some(file)
 }
 

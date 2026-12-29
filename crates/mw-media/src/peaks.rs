@@ -6,32 +6,32 @@ use std::path::{Path, PathBuf};
 use tokio_util::sync::CancellationToken;
 
 use crate::MediaError;
-use crate::cache::{self, Content, blocking};
+use crate::cache::{self, Content, Work, blocking};
 use crate::ffmpeg::Lane;
 use crate::sound::{RATE, Samples};
 
 /// Part of a name in the cache. The number goes up when the way of making it changes.
-pub(crate) const NAME: &str = "peaks1.bin";
+pub(crate) const NAME: &str = "peaks2.bin";
 
 /// Makes the waves of a sound from its WAV file at 100%, if they are not there. Each byte is the
 /// loudest moment of a hundredth of a second, from 0 for silence to 255.
 pub(crate) async fn make(
-    project: &Path,
+    work: &Work<'_>,
     content: &Content,
     wav: &Path,
-    cancel: &CancellationToken,
 ) -> Result<PathBuf, MediaError> {
-    let made = content.made(project, NAME);
+    let made = content.made(work.project, NAME);
     let wav = wav.to_owned();
-    let stop = cancel.clone();
-    let work = |part: PathBuf| {
+    // A byte for each hundredth of a second, of 4 bytes for each sample.
+    let expected = std::fs::metadata(&wav).map_or(0, |wav| wav.len() / u64::from(RATE / 100 * 4));
+    let make = |part: PathBuf, stop| {
         blocking(move || {
             let peaks = peaks_of(&wav, &stop).map_err(MediaError::reading)?;
             let mut file = std::fs::File::create(part).map_err(MediaError::writing)?;
             file.write_all(&peaks).map_err(MediaError::writing)
         })
     };
-    cache::make(project, made, Lane::small_things(), cancel, work).await
+    cache::make(work, made, Lane::small_things(), expected, make).await
 }
 
 fn peaks_of(wav: &Path, cancel: &CancellationToken) -> io::Result<Vec<u8>> {
