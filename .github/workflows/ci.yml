@@ -65,7 +65,8 @@ jobs:
         if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
       - run: pnpm typecheck
         if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
-      - run: pnpm test
+      # As "pnpm test", but one package's failure keeps no other from being tested.
+      - run: pnpm -r --no-bail test
         if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
       - run: cargo fmt --all --check
         if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
