@@ -42,7 +42,7 @@ Every command is `async` and can fail with a sentence for the user.
 | `choose_media()`, `import_media(files)` | Nothing. `ImportChanged` tells the rest |
 | `media_view(media_id)` | `MediaView` |
 | `sound_url(media_id, speed_percent)` | The address of a WAV file |
-| `prepare_graphic(graphic_id)` | `{ key, live_url, rendered_url }` |
+| `prepare_graphic(graphic_id)` | `{ key, live_url, rendered_url }`, the last two may be `null` |
 | `start_export(request)`, `cancel_export()` | Nothing. `ExportChanged` tells the rest |
 | `show_export()` | Nothing. It shows the last finished export in its folder |
 | `setup_status()` | `SetupState` |
@@ -94,7 +94,7 @@ What the types alone do not say:
 - **Waves** (`peaks_url`) are bytes, one for each hundredth of a second at 100% speed: how loud its loudest moment is, from 0 for silence to 255.
 - **A `key` names what a graphic looks like.** No two graphics have the same one, so a copy has its own. An event whose key is not the newest one is out of date and is ignored.
 - **`prepare_graphic` also has the graphic rendered.** If that key is rendered already, `rendered_url` is filled and no event follows. Otherwise `GraphicRendered` or `GraphicFailed` is sent for the key, normally after `prepare_graphic` has answered; one that comes while the window still waits belongs to that answer. Asking again before it has come starts nothing new. After a failure, asking again tries again.
-- **A `live_url` works until the graphic is prepared with a new key**, the project is closed, or 24 other graphics have been asked for since. Asking again always answers with one that works.
+- **A `live_url` works until the graphic is prepared with a new key**, the project is closed, or 24 other graphics have been asked for since. Asking again always answers with one that works. It is `null` if there can be no live pages, because the computer let the app have no port. Then only the render is shown, once it is there.
 - **The graphic asked for last is rendered first.** The window asks for one as the playhead comes near it, so Rust is not told where the playhead is. When a graphic is asked for with a new key, the render of its old key is given up. A render that is given up, for that or because the project was closed, sends nothing.
 - **A `share`** goes from 0 to 1.
 

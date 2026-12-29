@@ -118,10 +118,15 @@ export function useScene() {
     open,
     /** Footage at the back, a graphic over it, and music. */
     async openAll(
-      options: { liveGraphics?: boolean; rendered?: boolean; hasMusic?: boolean } = {},
+      options: {
+        liveGraphics?: boolean;
+        rendered?: boolean;
+        hasMusic?: boolean;
+        hasPage?: boolean;
+      } = {},
       trouble?: Trouble,
     ) {
-      const { liveGraphics = true, rendered = false, hasMusic = true } = options;
+      const { liveGraphics = true, rendered = false, hasMusic = true, hasPage = true } = options;
       const opened = await open(trouble);
       const { address } = opened.server;
       const state = project(look, {
@@ -141,7 +146,7 @@ export function useScene() {
           graphics: {
             title: {
               key: "first",
-              liveUrl: `${address}/title/index.html`,
+              liveUrl: hasPage ? `${address}/title/index.html` : null,
               renderedUrl: rendered ? `${address}/title.webm` : null,
             },
           },

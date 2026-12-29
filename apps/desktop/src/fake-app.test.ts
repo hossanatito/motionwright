@@ -396,7 +396,7 @@ test("a graphic's preview has a key for what it looks like", async () => {
   const { graphics } = await app.openProject(LAUNCH);
   const graphicId = graphics[0]?.id ?? "";
   const first = await app.prepareGraphic(graphicId);
-  expect(decodeURIComponent(first.liveUrl)).toContain("Meet MotionWright");
+  expect(decodeURIComponent(first.liveUrl ?? "")).toContain("Meet MotionWright");
   await app.applyEdit({
     label: "Type",
     edits: [{ type: "setGraphicValue", graphicId, settingId: "headline", value: "</script>" }],
@@ -404,7 +404,7 @@ test("a graphic's preview has a key for what it looks like", async () => {
   const second = await app.prepareGraphic(graphicId);
   expect(second.key).not.toBe(first.key);
   // No words can end the page's script early.
-  expect(decodeURIComponent(second.liveUrl).match(/<\/script>/g)).toHaveLength(1);
+  expect(decodeURIComponent(second.liveUrl ?? "").match(/<\/script>/g)).toHaveLength(1);
   await app.undo();
   expect(await app.prepareGraphic(graphicId)).toMatchObject({
     ...{ key: first.key, liveUrl: first.liveUrl },

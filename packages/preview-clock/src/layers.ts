@@ -52,6 +52,7 @@ function moveFilm(film: Film, clip: Clip, { now, frame, position, isAway }: Mome
 /** A render that cannot be read is left alone for so long, and the page is shown. */
 const RENDER_REST_MS = 10_000;
 
+const BROKEN = "This graphic cannot be shown in the preview.";
 const LOST = "This video keeps stopping in the preview. It goes on as soon as it can.";
 
 /** Footage or a picture. */
@@ -165,7 +166,8 @@ type Picture = { key: string; url: string } & (
 
 /**
  * A graphic. Its page is shown until its render is there, which then takes the page's place where
- * nobody can see it happen. The same goes for a page or a render of a newer look.
+ * nobody can see it happen. The same goes for a page or a render of a newer look. If the app has no
+ * page for it, there is a note until the render is there.
  */
 export class GraphicLayer implements Layer {
   readonly element = makePlace();
@@ -200,11 +202,17 @@ export class GraphicLayer implements Layer {
   get problem(): string | undefined {
     const seen = this.#pictures.at(-1) ?? this.#seen;
     const fromPage = this.#pictures.map(({ page }) => page?.problem).find(Boolean);
-    return fromPage ?? (seen?.film?.isLost ? LOST : undefined) ?? this.#answer().problem;
+    const { problem, liveUrl, renderedUrl } = this.#answer();
+    const isLost = seen?.film?.isLost;
+    // With a page, that stands in for a render that the browser cannot play.
+    const isBroken = !liveUrl && renderedUrl !== undefined && this.#broken?.url === renderedUrl;
+    return fromPage ?? (isLost ? LOST : undefined) ?? problem ?? (isBroken ? BROKEN : undefined);
   }
 
   get note(): string | undefined {
-    return undefined;
+    const { key, liveUrl } = this.#answer();
+    const isWaiting = key !== undefined && !liveUrl && this.#pictures.length === 0;
+    return isWaiting && this.problem === undefined ? "Getting this graphic ready." : undefined;
   }
 
   update(clip: Clip, moment: Moment): void {
@@ -242,7 +250,7 @@ export class GraphicLayer implements Layer {
   /** Makes what there is to show and is not here yet. */
   #collect(now: number): void {
     const { key, liveUrl, renderedUrl } = this.#answer();
-    if (key === undefined || liveUrl === undefined) return;
+    if (key === undefined) return;
     const has = (url: string) => this.#pictures.some((one) => one.key === key && one.url === url);
     const broken = this.#pictures.find(({ film }) => film?.isBroken);
     if (broken) {
@@ -257,7 +265,7 @@ export class GraphicLayer implements Layer {
       const sourceLength = this.#graphic().length;
       const film = new Film({ ...this.#shared, url: render, fit: "contain", sourceLength });
       this.#add({ key, url: render, film }, film.element);
-    } else if (render === undefined && !has(liveUrl)) {
+    } else if (render === undefined && liveUrl !== undefined && !has(liveUrl)) {
       this.#dropWaiting(() => true);
       const page = new GraphicPage(liveUrl, this.#graphic().name, this.#shared.onChange);
       this.#add({ key, url: liveUrl, page }, page.element);

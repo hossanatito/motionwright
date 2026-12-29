@@ -145,6 +145,7 @@ async function twoPreviews(page: Page) {
   const addresses: string[] = [];
   for (const { id } of state.graphics) {
     const { liveUrl } = await command<GraphicPreview>(page, "prepare_graphic", { graphicId: id });
+    if (!liveUrl) throw new Error("The app has no port for live pages.");
     addresses.push(liveUrl);
   }
   return { addresses, media: `http://mwmedia.localhost/${state.project.id}/media/logo.png` };

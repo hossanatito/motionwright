@@ -129,6 +129,42 @@ describe("a graphic", () => {
     await until("the frame", isAt, frame, "title.webm");
   });
 
+  test("without a live page says so until its render is there", async () => {
+    const { run, until, server } = await openAll({ hasPage: false });
+    const note = "Getting this graphic ready.";
+    await until("the note", (preview, note) => preview.words().includes(note), note);
+    await run((preview) => preview.stage.play());
+    expect(await run((preview) => preview.watchFrames("field.mp4", 11))).toBe(11);
+    expect(await run((preview) => preview.words())).toEqual([note]);
+    // Its render fails, and works when it is asked for again.
+    const reason = "This graphic could not be rendered.";
+    const failure = { graphicId: "title", key: "first", reason };
+    await run((preview, failure) => preview.send("failed", failure), failure);
+    await until("the reason", (preview, reason) => preview.words().includes(reason), reason);
+    expect(await run((preview) => preview.words())).toEqual([reason]);
+    await run(render, `${server.address}/title.webm`, "first");
+    await until("the render", shows, "title.webm");
+    await until("no more words", (preview) => preview.words().length === 0);
+    expect(await run(told)).toEqual([reason, null]);
+    expect(await run(() => document.querySelectorAll("iframe").length)).toBe(0);
+  });
+
+  test("without a live page shows a render that is there at once", async () => {
+    const { run, until, photograph } = await openAll({ hasPage: false, rendered: true });
+    await run((preview) => preview.stage.seek(137));
+    await until("the frame", isAt, 137, "title.webm", "field.mp4");
+    expect(await photograph(0, 1)).toEqual([137, 137]);
+    expect(await run((preview) => preview.words())).toEqual([]);
+  });
+
+  test("without a live page says when its render cannot be shown", async () => {
+    const { run, until, server } = await openAll({ hasPage: false });
+    await run(render, `${server.address}/music.wav`, "first");
+    const words = "This graphic cannot be shown in the preview.";
+    await until("the words", (preview, words) => preview.words().includes(words), words);
+    expect(await run((preview) => preview.words())).toEqual([words]);
+  });
+
   test("ignores the render of an older look, and keeps one that comes too early", async () => {
     const { run, until, server } = await openAll();
     await until("the page", isAt, 0, page);

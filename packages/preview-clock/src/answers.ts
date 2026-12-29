@@ -67,6 +67,7 @@ export class FileAnswers {
 export interface GraphicAnswer {
   /** Names the look that the addresses are for. */
   key?: string;
+  /** Without one it has no live page. */
   liveUrl?: string;
   renderedUrl?: string;
   problem?: string;
@@ -113,7 +114,7 @@ export class GraphicAnswers {
         const { key, liveUrl, renderedUrl } = await this.#app.prepareGraphic(graphicId);
         const early = asked.early.get(key);
         asked.key = key;
-        asked.liveUrl = liveUrl;
+        asked.liveUrl = liveUrl ?? undefined;
         asked.renderedUrl = renderedUrl ?? (early && "url" in early ? early.url : undefined);
         asked.problem = early && "reason" in early ? early.reason : undefined;
       } catch (error) {
