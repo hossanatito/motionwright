@@ -78,7 +78,12 @@ jobs:
         run: |
           $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
           New-Item $policy -Force | Out-Null
-          New-ItemProperty $policy -Name MotionWright.exe -Value '--remote-debugging-port=9222' | Out-Null
+          # Each start of the app writes the browser's log anew. It holds every name looked up.
+          $log = Join-Path $env:RUNNER_TEMP 'net-log.json'
+          if ($log -match ' ') { throw "The path of the browser's log must have no spaces: $log" }
+          $switches = "--remote-debugging-port=9222 --log-net-log=$log"
+          New-ItemProperty $policy -Name MotionWright.exe -Value $switches | Out-Null
+          "MW_NET_LOG=$log" >> $env:GITHUB_ENV
 
       # It takes the browser that the app's window needs, to see what the app does then. It is no
       # part of the installer.
@@ -104,13 +109,14 @@ jobs:
           node apps/desktop/scripts/smoke.mjs $env:INSTALLED_APP
           --devtools-port 9222 --screenshots windows-checks/installed
 
-      # The app looks at each new graphic with Chrome. The runner has one.
+      # The app looks at each new graphic with Chrome. The runner has one. This has to be the last
+      # that starts the app, as it reads the browser's log.
       - name: Let a graphic that means harm loose in the app's window
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 10
         run: |
           $env:MW_CHROME_PATH = "$env:ProgramFiles\Google\Chrome\Application\chrome.exe"
-          node packages/preview-clock/safety/window.ts target/release/MotionWright.exe --devtools-port 9222
+          node packages/preview-clock/safety/window.ts target/release/MotionWright.exe --devtools-port 9222 --net-log $env:MW_NET_LOG
 
       - name: Attach the installer
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
