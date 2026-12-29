@@ -284,5 +284,5 @@ try {
   throw error;
 } finally {
   await browser?.disconnect();
-  app.stop();
+  await app.stop();
 }
