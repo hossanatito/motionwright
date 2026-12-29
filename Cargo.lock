@@ -1921,6 +1921,7 @@ name = "motionwright-desktop"
 version = "0.1.0"
 dependencies = [
  "log",
+ "mw-export",
  "mw-project",
  "mw-runtime",
  "serde",

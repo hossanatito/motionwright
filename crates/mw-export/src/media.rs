@@ -112,12 +112,14 @@ pub async fn probe(
 ) -> Result<Probe, MediaError> {
     let mut start = Vec::new();
     let read = |file: &Path, start: &mut Vec<u8>| -> io::Result<usize> {
-        std::fs::File::open(file)?.take(8).read_to_end(start)
+        std::fs::File::open(file)?.take(12).read_to_end(start)
     };
     read(file, &mut start).map_err(|_| MediaError::Unknown)?;
     let picture = match start.as_slice() {
         [0x89, b'P', ..] => Some(PictureFormat::Png),
         [0xff, 0xd8, ..] => Some(PictureFormat::Jpeg),
+        [b'B', b'M', ..] => Some(PictureFormat::Bmp),
+        [.., b'W', b'E', b'B', b'P'] => Some(PictureFormat::Webp),
         _ => None,
     };
     let mut arguments = args(&["-loglevel", "error", "-of", "json", "-show_entries"]);
