@@ -1920,9 +1920,11 @@ version = "0.1.0"
 name = "mw-project"
 version = "0.1.0"
 dependencies = [
+ "fastrand",
  "serde",
  "serde_json",
  "specta",
+ "tempfile",
  "thiserror 2.0.27",
  "uuid",
 ]

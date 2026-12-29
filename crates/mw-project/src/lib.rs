@@ -6,6 +6,7 @@
 mod apply;
 mod edit;
 mod graphic;
+mod history;
 mod load;
 mod project;
 mod validate;
@@ -15,6 +16,7 @@ pub use edit::{Edit, EditRequest};
 pub use graphic::{
     ChoiceOption, EngineRef, Graphic, Setting, SettingGroup, SettingKind, SettingValue,
 };
+pub use history::History;
 pub use load::{LoadError, parse_graphic, parse_project};
 pub use project::{
     Clip, ClipId, ClipSource, FORMAT_VERSION, Fit, FrameRate, Frames, GraphicId, MediaId,
