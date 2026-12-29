@@ -33,6 +33,13 @@ export const commands = {
 	 * broken, and ends 15 seconds after the user has tried to close it a second time.
 	 */
 	quitBlockedShown: (options?: InvokeOptions) => __TAURI_INVOKE<null>("quit_blocked_shown", undefined, options),
+	/**
+	 * The window has sent every change that it held back, and the app may save and close. With a
+	 * problem, written for the user, nothing is saved or closed, and `QuitBlocked` comes with it.
+	 * `attempt` is the number in the `Closing` that this answers. It counts once for each, and only
+	 * for 3 seconds: then the app goes on without it.
+	 */
+	readyToClose: (attempt: number, problem: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("ready_to_close", { attempt, problem }, options),
 	/** Makes all the edits in the request, or none of them. They are one undo step. */
 	applyEdit: (request: EditRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ProjectState_Serialize>("apply_edit", { request }, options),
 	/** Takes back the last step. With nothing to undo, the state stays as it is. */
@@ -40,8 +47,11 @@ export const commands = {
 	/** Does the last undone step again. With nothing to redo, the state stays as it is. */
 	redo: (options?: InvokeOptions) => __TAURI_INVOKE<ProjectState_Serialize>("redo", undefined, options),
 	graphicTemplates: (options?: InvokeOptions) => __TAURI_INVOKE<GraphicTemplate[]>("graphic_templates", undefined, options),
-	/** Makes a graphic from a template and puts a clip with it on a track. That is one undo step. */
-	addGraphic: (template: string, trackId: TrackId, start: number, options?: InvokeOptions) => __TAURI_INVOKE<ProjectState_Serialize>("add_graphic", { template, trackId, start }, options),
+	/**
+	 * Makes a graphic from a template and puts a clip with it on a track. With `new_track`, that
+	 * track is made first, and `track_id` has to be its id. All of it is one undo step.
+	 */
+	addGraphic: (template: string, trackId: TrackId, start: number, newTrack: NewTrack_Deserialize | null, options?: InvokeOptions) => __TAURI_INVOKE<ProjectState_Serialize>("add_graphic", { template, trackId, start, newTrack }, options),
 	/**
 	 * Makes a copy of a graphic, which no clip uses yet, and answers with the copy's id. It is not
 	 * an undo step. `setClipGraphic` then points a clip at the copy.
@@ -92,6 +102,7 @@ export const commands = {
 
 /** Events */
 export const events = {
+	closing: makeEvent<Closing, Closing>("closing"),
 	exportChanged: makeEvent<ExportChanged, ExportChanged>("export-changed"),
 	graphicFailed: makeEvent<GraphicFailed, GraphicFailed>("graphic-failed"),
 	graphicRendered: makeEvent<GraphicRendered, GraphicRendered>("graphic-rendered"),
@@ -190,6 +201,15 @@ export type Clip_Serialize = {
 	fadeOut: number,
 	fit: Fit,
 	transitionIn: Transition | null,
+};
+
+/**
+ *  The user closes the app while a project is open, and nothing is saved yet. The window sends the
+ *  changes that it still holds back, and then calls `ready_to_close`.
+ */
+export type Closing = {
+	/**  For `ready_to_close`. No other `Closing` has the same number while the app runs. */
+	attempt: number,
 };
 
 export type Edit = Edit_Serialize | Edit_Deserialize;
@@ -489,6 +509,23 @@ export type MediaView_Serialize = {
 	 *  for each hundredth of a second: the loudest moment in it, from 0 to 255.
 	 */
 	peaksUrl: string | null,
+};
+
+/**  A track to make for a new graphic, as the edit `addTrack` makes one. */
+export type NewTrack = NewTrack_Serialize | NewTrack_Deserialize;
+
+/**  A track to make for a new graphic, as the edit `addTrack` makes one. */
+export type NewTrack_Deserialize = {
+	/**  Its place in the list of tracks, where 0 is the back. */
+	index: number,
+	track: Track_Deserialize,
+};
+
+/**  A track to make for a new graphic, as the edit `addTrack` makes one. */
+export type NewTrack_Serialize = {
+	/**  Its place in the list of tracks, where 0 is the back. */
+	index: number,
+	track: Track_Serialize,
 };
 
 export type OutputSize = {
