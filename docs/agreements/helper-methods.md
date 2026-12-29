@@ -14,7 +14,7 @@ They are JSON-RPC 2.0: one JSON object on each line, requests on the helper's st
 ```
 
 - `job/progress` goes from the helper to the app. It has no answer.
-- `job/cancel` goes from the app to the helper. It has no answer of its own: the request is answered with the error `-32001` once its work has stopped, or 6 seconds later if it has not.
+- `job/cancel` goes from the app to the helper. It has no answer of its own: the request is answered with the error `-32001` once its work has stopped, or with `-32002` if it has not 6 seconds later. After `-32002` the work may still be running and using its files.
 - Requests may overlap, and are answered in any order.
 
 ## The methods
@@ -47,4 +47,4 @@ while let Some(progress) = job.progress().recv().await {
 let answer = job.finished().await;
 ```
 
-After `cancel`, `finished` answers `HelperError::Cancelled` once the work has stopped, or 6 seconds later if it has not. If the work was done before the cancel arrived, the result comes as usual.
+After `cancel`, `finished` answers `HelperError::Cancelled` once the work has stopped, or `HelperError::NotStopped` if it has not 6 seconds later. If the work was done before the cancel arrived, the result comes as usual.

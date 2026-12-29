@@ -56,6 +56,8 @@ impl HelperHost {
     /// Starts the helper and looks after it until `stop` is called.
     pub async fn run(&self, config: HelperConfig) {
         while let Some(error) = self.run_until_it_fails(&config).await {
+            // This has the paths and what the system said, which the user is not shown.
+            eprintln!("The helper failed: {error:?}");
             let reason = reason(&error);
             self.set(HelperStatus::Failed { reason });
             tokio::select! {

@@ -16,7 +16,9 @@ use tokio::time::{sleep, timeout};
 
 use crate::Job;
 use crate::job::Waiting;
-use crate::protocol::{CANCELLED, HelperInfo, Incoming, JobProgress, PROTOCOL_VERSION};
+use crate::protocol::{
+    CANCELLED, HelperInfo, Incoming, JobProgress, NOT_STOPPED, PROTOCOL_VERSION,
+};
 
 /// How long a helper has to exit after its input closes, before it is killed. A little longer
 /// than the 6 seconds it gives its jobs to stop (`CANCEL_LIMIT_MS` in packages/helper).
@@ -47,7 +49,11 @@ pub struct HelperConfig {
 /// Why the helper could not do something. The messages are shown to users.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum HelperError {
-    #[error("The video engine could not be started. {0}")]
+    /// Holds what went wrong, with paths and what the system said. That is for the log.
+    #[error(
+        "The video engine could not be started. A file it needs is missing or cannot be used. \
+         Installing MotionWright again should fix this."
+    )]
     CannotStart(String),
     #[error("The video engine did not answer in time.")]
     TimedOut,
@@ -61,8 +67,13 @@ pub enum HelperError {
     WrongProtocol { expected: u32, found: u32 },
     #[error("The video engine reported a problem: {message}")]
     Remote { code: i64, message: String },
+    /// The work has stopped.
     #[error("The job was cancelled.")]
     Cancelled,
+    /// The work was told to stop, but had not when the helper gave up waiting for it. It may
+    /// still be using its files.
+    #[error("The job was cancelled, but it may still be running.")]
+    NotStopped,
 }
 
 pub(crate) type Answer = Result<Value, HelperError>;
@@ -274,7 +285,7 @@ async fn write_input(
 }
 
 /// Calls `each` with every line, without its ending, until the pipe closes.
-pub(crate) async fn for_each_line(pipe: impl AsyncRead + Unpin, mut each: impl FnMut(&[u8])) {
+async fn for_each_line(pipe: impl AsyncRead + Unpin, mut each: impl FnMut(&[u8])) {
     let mut reader = BufReader::new(pipe);
     let mut line = Vec::new();
     while reader
@@ -310,6 +321,7 @@ async fn read_answers(stdout: impl AsyncRead + Unpin, state: Shared, broken: Arc
         let answer = match message.error {
             None => Ok(message.result),
             Some(error) if error.code == CANCELLED => Err(HelperError::Cancelled),
+            Some(error) if error.code == NOT_STOPPED => Err(HelperError::NotStopped),
             Some(error) => Err(HelperError::Remote {
                 code: error.code,
                 message: error.message,

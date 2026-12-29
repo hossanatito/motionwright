@@ -7,7 +7,10 @@ use serde_json::Value;
 /// The protocol version this app speaks.
 pub const PROTOCOL_VERSION: u32 = 1;
 
+/// The job was cancelled, and its work has stopped.
 pub(crate) const CANCELLED: i64 = -32001;
+/// The job was cancelled, but its work had not stopped when the helper gave up waiting for it.
+pub(crate) const NOT_STOPPED: i64 = -32002;
 
 /// What the helper says about itself when it starts.
 #[derive(Debug, Clone, Default, Deserialize)]
