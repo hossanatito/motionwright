@@ -1,0 +1,512 @@
+//! Finding out what a file is.
+
+use std::ffi::OsString;
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use mw_project::{Frames, MediaKind};
+use mw_runtime::Tools;
+use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
+
+use crate::MediaError;
+use crate::cache::blocking;
+use crate::colour::Colour;
+use crate::ffmpeg::{PictureFormat, args, ask, input_arguments};
+
+/// Files that hold times in milliseconds round them, so a time may be this much off, in seconds.
+pub(crate) const ROUNDING: f64 = 0.001;
+
+/// What there is to know of a file, whatever project it is in.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Probe {
+    pub kind: MediaKind,
+    /// There for a still picture.
+    pub picture: Option<PictureFormat>,
+    /// The size as it is seen: upright, and with square pixels.
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    /// How long a video's picture lasts, or a sound as far as the file tells, in seconds.
+    pub seconds: Option<f64>,
+    pub video: Option<Video>,
+    pub sound: Option<Sound>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Sound {
+    /// The number of its stream.
+    pub stream: u32,
+    pub channels: u32,
+}
+
+/// A video's picture.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Video {
+    /// The number of its stream.
+    pub stream: u32,
+    pub codec: String,
+    pub pixels: String,
+    /// It has to be turned to stand upright.
+    pub is_turned: bool,
+    pub is_interlaced: bool,
+    pub has_square_pixels: bool,
+    pub colour: Colour,
+    /// Its container is MP4 or MOV.
+    pub is_mp4: bool,
+    /// How much later than the file it starts, in seconds.
+    pub starts_after: f64,
+    /// Pictures a second, on average, as far as the file tells.
+    pub average_rate: Option<f64>,
+}
+
+impl Probe {
+    /// The length for a project of this many frames a second. A sound's length is only as good
+    /// as what the file says of itself.
+    pub fn frames(&self, rate: f64) -> Option<Frames> {
+        Some(whole_frames(self.seconds?, rate))
+    }
+}
+
+/// Rounded down, but at least 1.
+pub(crate) fn whole_frames(seconds: f64, rate: f64) -> Frames {
+    // `as` keeps what is too large at the largest number there is.
+    (((seconds + ROUNDING) * rate).floor() as Frames).max(1)
+}
+
+/// One picture of a video, as it lies in the file.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Packet {
+    /// In seconds from the start of the file.
+    pub time: f64,
+    pub length: f64,
+    pub is_key: bool,
+    /// The file says to leave it out.
+    pub is_left_out: bool,
+}
+
+/// Looks into a file. What is no video, sound or picture that MotionWright can use is refused,
+/// in words for the user.
+pub async fn probe(
+    tools: &Tools,
+    file: &Path,
+    cancel: &CancellationToken,
+) -> Result<Probe, MediaError> {
+    let path = file.to_owned();
+    match blocking(move || sniff(&path)).await? {
+        Sniffed::Picture(format) => probe_picture(tools, file, format, cancel).await,
+        Sniffed::Other => probe_other(tools, file, cancel).await,
+    }
+}
+
+enum Sniffed {
+    Picture(PictureFormat),
+    Other,
+}
+
+/// Tells a still picture by the way the file begins, whatever its name is.
+fn sniff(file: &Path) -> Result<Sniffed, MediaError> {
+    let found = fs::metadata(file).map_err(MediaError::reading)?;
+    if found.is_dir() {
+        return Err(MediaError::Folder);
+    }
+    if !found.is_file() {
+        return Err(MediaError::Unknown);
+    }
+    if found.len() == 0 {
+        return Err(MediaError::Empty);
+    }
+    let mut start = Vec::new();
+    let opened = File::open(file).map_err(MediaError::reading)?;
+    let read = opened.take(4096).read_to_end(&mut start);
+    read.map_err(MediaError::reading)?;
+
+    let has = |at: usize, bytes: &[u8]| start.get(at..).is_some_and(|rest| rest.starts_with(bytes));
+    // Its pictures move, so it is a video.
+    let is_animated_png = start.windows(4).any(|bytes| bytes == b"acTL");
+    let picture = if has(0, b"\x89PNG\r\n\x1a\n") && !is_animated_png {
+        PictureFormat::Png
+    } else if has(0, b"\xff\xd8\xff") {
+        PictureFormat::Jpeg
+    } else if has(0, b"RIFF") && has(8, b"WEBP") {
+        // FFmpeg shows nothing of one that moves.
+        let is_animated = has(12, b"VP8X") && start.get(20).is_some_and(|flags| flags & 2 != 0);
+        if is_animated {
+            return Err(MediaError::UnknownPicture);
+        }
+        PictureFormat::Webp
+    } else if has(0, b"BM") && has(14, &[40, 0, 0, 0]) || has(0, b"BM") && has(14, &[124, 0, 0, 0])
+    {
+        PictureFormat::Bmp
+    } else {
+        // The pictures of iPhones, among others: they look like an MP4.
+        let brands: [&[u8]; 6] = [b"heic", b"heix", b"mif1", b"msf1", b"avif", b"avis"];
+        let is_heic = has(4, b"ftyp") && brands.iter().any(|brand| has(8, brand));
+        let is_tiff = has(0, b"II*\0") || has(0, b"MM\0*");
+        if is_heic || is_tiff || has(0, b"8BPS") {
+            return Err(MediaError::UnknownPicture);
+        }
+        return Ok(Sniffed::Other);
+    };
+    Ok(Sniffed::Picture(picture))
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Answer {
+    streams: Vec<Stream>,
+    frames: Vec<Frame>,
+    format: Format,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Format {
+    format_name: String,
+    start_time: Option<String>,
+    duration: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Stream {
+    index: u32,
+    codec_type: String,
+    codec_name: Option<String>,
+    channels: u32,
+    width: u32,
+    height: u32,
+    sample_aspect_ratio: Option<String>,
+    pix_fmt: Option<String>,
+    field_order: Option<String>,
+    color_range: Option<String>,
+    color_space: Option<String>,
+    color_transfer: Option<String>,
+    color_primaries: Option<String>,
+    avg_frame_rate: Option<String>,
+    start_time: Option<String>,
+    duration: Option<String>,
+    disposition: Disposition,
+    side_data_list: Vec<SideData>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Disposition {
+    default: u8,
+    attached_pic: u8,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Frame {
+    width: u32,
+    height: u32,
+    side_data_list: Vec<SideData>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct SideData {
+    rotation: Option<f64>,
+}
+
+async fn answer(
+    tools: &Tools,
+    questions: Vec<OsString>,
+    input: Vec<OsString>,
+    cancel: &CancellationToken,
+) -> Result<Answer, MediaError> {
+    let mut json = String::new();
+    let mut questions = questions;
+    questions.extend(args(["-of", "json"]));
+    ask(tools, questions, input, cancel, |line| json += line)
+        .await
+        .map_err(not_readable)?;
+    serde_json::from_str(&json).map_err(|_| MediaError::Unknown)
+}
+
+/// FFprobe gives up on what it does not know.
+fn not_readable(error: MediaError) -> MediaError {
+    match error {
+        MediaError::NotPrepared { .. } => MediaError::Unknown,
+        other => other,
+    }
+}
+
+async fn probe_picture(
+    tools: &Tools,
+    file: &Path,
+    format: PictureFormat,
+    cancel: &CancellationToken,
+) -> Result<Probe, MediaError> {
+    // The first frame is decoded, so a picture that is damaged from the start is refused here.
+    let questions = args([
+        "-read_intervals",
+        "%+#1",
+        "-show_entries",
+        "frame=width,height:frame_side_data=rotation",
+    ]);
+    let input = input_arguments(file, Some(format));
+    let answer = answer(tools, questions, input, cancel).await?;
+    let frame = answer.frames.first().ok_or(MediaError::Unknown)?;
+    let (width, height) = turned(frame.width, frame.height, &frame.side_data_list);
+    if width == 0 || height == 0 {
+        return Err(MediaError::Unknown);
+    }
+    Ok(Probe {
+        kind: MediaKind::Image,
+        picture: Some(format),
+        width: Some(width),
+        height: Some(height),
+        seconds: None,
+        video: None,
+        sound: None,
+    })
+}
+
+async fn probe_other(
+    tools: &Tools,
+    file: &Path,
+    cancel: &CancellationToken,
+) -> Result<Probe, MediaError> {
+    const FIELDS: &str = "format=format_name,start_time,duration:\
+        stream=index,codec_type,codec_name,channels,width,height,sample_aspect_ratio,pix_fmt,field_order,\
+        color_range,color_space,color_transfer,color_primaries,avg_frame_rate,start_time,duration:\
+        stream_disposition=default,attached_pic:stream_side_data=rotation";
+    let questions = args(["-show_entries", FIELDS]);
+    let answer = answer(tools, questions, input_arguments(file, None), cancel).await?;
+
+    // Text and other data in a file are left alone, and so is what FFmpeg has no decoder for.
+    let usable = |kind: &'static str| {
+        let streams = answer.streams.iter();
+        streams.filter(move |stream| {
+            let is_known = stream
+                .codec_name
+                .as_deref()
+                .is_some_and(|name| name != "unknown");
+            stream.codec_type == kind && is_known
+        })
+    };
+    // The cover of a song is a video to FFmpeg.
+    let pictures = || {
+        usable("video").filter(|stream| {
+            stream.disposition.attached_pic == 0 && stream.width > 0 && stream.height > 0
+        })
+    };
+    let video = pictures()
+        .find(|stream| stream.disposition.default == 1)
+        .or_else(|| pictures().next());
+    let video = match video {
+        Some(video) if shows_something(tools, file, video.index, cancel).await? => Some(video),
+        _ => None,
+    };
+    let mut sound = None;
+    for stream in usable("audio") {
+        if shows_something(tools, file, stream.index, cancel).await? {
+            sound = Some(Sound {
+                stream: stream.index,
+                channels: stream.channels,
+            });
+            break;
+        }
+    }
+    let file_start = seconds(&answer.format.start_time).unwrap_or(0.0);
+    let Some(stream) = video else {
+        if sound.is_none() || pictures().next().is_some() {
+            // Such as a film whose picture lies in another file.
+            return Err(MediaError::Unknown);
+        }
+        return Ok(Probe {
+            kind: MediaKind::Audio,
+            picture: None,
+            width: None,
+            height: None,
+            seconds: seconds(&answer.format.duration).filter(|length| *length > 0.0),
+            video: None,
+            sound,
+        });
+    };
+
+    let starts_after = seconds(&stream.start_time).map_or(0.0, |start| start - file_start);
+    let is_mp4 = answer
+        .format
+        .format_name
+        .split(',')
+        .any(|name| name == "mp4");
+    // Only an MP4 tells the length of the picture alone, and even there it can be missing.
+    let length = seconds(&stream.duration).filter(|length| is_mp4 && *length > 0.0);
+    let length = match length {
+        Some(length) => starts_after + length,
+        None => {
+            let packets = packets(tools, file, stream.index, file_start, cancel).await?;
+            end_of(&packets).ok_or(MediaError::Unknown)?
+        }
+    };
+    let ratio = stream.sample_aspect_ratio.as_deref().and_then(ratio);
+    let ratio = ratio.filter(|ratio| *ratio > 0.0).unwrap_or(1.0);
+    let wide = (f64::from(stream.width) * ratio).round().max(1.0) as u32;
+    let (width, height) = turned(wide, stream.height, &stream.side_data_list);
+    let text = |field: &Option<String>| field.clone().unwrap_or_default();
+    let order = stream.field_order.as_deref();
+    Ok(Probe {
+        kind: MediaKind::Video,
+        picture: None,
+        width: Some(width),
+        height: Some(height),
+        seconds: Some(length),
+        video: Some(Video {
+            stream: stream.index,
+            codec: text(&stream.codec_name),
+            pixels: text(&stream.pix_fmt),
+            is_turned: rotation(&stream.side_data_list) != 0,
+            is_interlaced: matches!(order, Some("tt" | "bb" | "tb" | "bt")),
+            has_square_pixels: (ratio - 1.0).abs() < 0.001,
+            colour: Colour {
+                range: text(&stream.color_range),
+                matrix: text(&stream.color_space),
+                transfer: text(&stream.color_transfer),
+                primaries: text(&stream.color_primaries),
+            },
+            is_mp4,
+            starts_after,
+            average_rate: stream.avg_frame_rate.as_deref().and_then(ratio_of_rate),
+        }),
+        sound,
+    })
+}
+
+/// Whether something of a stream can really be decoded. A film can be only a list of pictures
+/// that lie in other files, which are not opened.
+async fn shows_something(
+    tools: &Tools,
+    file: &Path,
+    stream: u32,
+    cancel: &CancellationToken,
+) -> Result<bool, MediaError> {
+    let mut questions = args(["-select_streams", &stream.to_string()]);
+    // The first ones may need others that were cut off.
+    questions.extend(args(["-read_intervals", "%+#30"]));
+    questions.extend(args([
+        "-show_entries",
+        "frame=media_type",
+        "-of",
+        "csv=p=0",
+    ]));
+    let mut frames = 0;
+    let input = input_arguments(file, None);
+    let asked = ask(tools, questions, input, cancel, |line| {
+        if !line.trim().is_empty() {
+            frames += 1;
+        }
+    });
+    match asked.await {
+        Ok(()) | Err(MediaError::NotPrepared { .. }) => Ok(frames > 0),
+        Err(error) => Err(error),
+    }
+}
+
+/// Where each picture of a video lies in time, from the first shown to the last. The whole file
+/// is read for it.
+pub(crate) async fn packets(
+    tools: &Tools,
+    file: &Path,
+    stream: u32,
+    file_start: f64,
+    cancel: &CancellationToken,
+) -> Result<Vec<Packet>, MediaError> {
+    let mut questions = args(["-select_streams", &stream.to_string()]);
+    questions.extend(args([
+        "-show_entries",
+        "packet=pts_time,dts_time,duration_time,flags",
+    ]));
+    // With names, because versions differ in the order.
+    questions.extend(args(["-of", "compact=p=0"]));
+    let mut packets = Vec::new();
+    let input = input_arguments(file, None);
+    ask(tools, questions, input, cancel, |line| {
+        packets.extend(packet(line, file_start));
+    })
+    .await
+    .map_err(not_readable)?;
+    packets.sort_by(|a, b| a.time.total_cmp(&b.time));
+    Ok(packets)
+}
+
+fn packet(line: &str, file_start: f64) -> Option<Packet> {
+    let field = |name: &str| {
+        let mut fields = line.split('|').filter_map(|field| field.split_once('='));
+        fields
+            .find(|(field, _)| *field == name)
+            .map(|(_, value)| value)
+    };
+    let number = |name| field(name).and_then(|value| value.trim().parse::<f64>().ok());
+    let flags = field("flags").unwrap_or_default();
+    Some(Packet {
+        // AVI knows only the order in which pictures are decoded.
+        time: number("pts_time").or_else(|| number("dts_time"))? - file_start,
+        length: number("duration_time").unwrap_or(0.0),
+        is_key: flags.contains('K'),
+        is_left_out: flags.contains('D'),
+    })
+}
+
+/// When the last picture ends.
+fn end_of(packets: &[Packet]) -> Option<f64> {
+    let last = packets.last()?;
+    // One without a length is taken to last as long as the one before.
+    let before = packets
+        .len()
+        .checked_sub(2)
+        .map(|index| packets[index].time);
+    let length = if last.length > 0.0 {
+        last.length
+    } else {
+        before.map_or(0.0, |before| last.time - before)
+    };
+    Some(last.time + length)
+}
+
+fn seconds(field: &Option<String>) -> Option<f64> {
+    let seconds: f64 = field.as_deref()?.parse().ok()?;
+    seconds.is_finite().then_some(seconds)
+}
+
+/// Reads `16:15`.
+fn ratio(text: &str) -> Option<f64> {
+    let (a, b) = text.split_once(':')?;
+    divide(a, b)
+}
+
+/// Reads `30000/1001`.
+fn ratio_of_rate(text: &str) -> Option<f64> {
+    let (a, b) = text.split_once('/')?;
+    divide(a, b).filter(|rate| *rate > 0.0)
+}
+
+fn divide(a: &str, b: &str) -> Option<f64> {
+    let (a, b): (f64, f64) = (a.parse().ok()?, b.parse().ok()?);
+    (b != 0.0).then(|| a / b)
+}
+
+/// In quarter turns, from 0 to 3.
+fn rotation(side_data: &[SideData]) -> u8 {
+    let degrees = side_data.iter().find_map(|data| data.rotation);
+    ((degrees.unwrap_or(0.0) / 90.0).round() as i64).rem_euclid(4) as u8
+}
+
+fn turned(width: u32, height: u32, side_data: &[SideData]) -> (u32, u32) {
+    if rotation(side_data) % 2 == 1 {
+        (height, width)
+    } else {
+        (width, height)
+    }
+}
+
+/// The full path of an item's own file, as the user gave it. The export reads this one.
+pub fn original(project: &Path, item: &mw_project::MediaItem) -> PathBuf {
+    project.join(&item.file)
+}
