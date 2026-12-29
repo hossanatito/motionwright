@@ -17,7 +17,7 @@ use tokio::time::{sleep, timeout};
 
 use crate::Job;
 use crate::job::Waiting;
-use crate::process_group::ProcessGroup;
+use crate::process_group::{Kind, ProcessGroup};
 use crate::protocol::{
     CANCELLED, HelperInfo, Incoming, JobProgress, NOT_STOPPED, PROTOCOL_VERSION,
 };
@@ -285,12 +285,13 @@ impl Helper {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
-        let (mut child, group) = ProcessGroup::spawn(&mut command).map_err(|error| {
-            HelperError::CannotStart(format!(
-                "A program it needs could not be run: {} ({error})",
-                node.display()
-            ))
-        })?;
+        let (mut child, group) =
+            ProcessGroup::spawn(Kind::Helper, &mut command).map_err(|error| {
+                HelperError::CannotStart(format!(
+                    "A program it needs could not be run: {} ({error})",
+                    node.display()
+                ))
+            })?;
         let (Some(stdin), Some(stdout), Some(stderr)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
         else {

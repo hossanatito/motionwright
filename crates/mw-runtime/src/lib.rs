@@ -12,6 +12,7 @@ mod tools;
 pub use download::{Download, DownloadError, Downloader};
 pub use helper::{HELPER_OUTPUT, Helper, HelperConfig, HelperError};
 pub use job::Job;
+pub use process_group::end_all;
 pub use protocol::{HelperInfo, PROTOCOL_VERSION, Progress};
 pub use tool_folder::{ChromePin, Fetching, FfmpegPin, ToolFolder, ToolPins};
 pub use tools::{ToolError, Tools, run_tool};

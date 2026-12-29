@@ -3,20 +3,17 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use mw_runtime::{Helper, HelperConfig, HelperError};
+use mw_runtime::{Helper, HelperConfig, HelperError, end_all};
 use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{Notify, watch};
-use tokio::time::{sleep, timeout};
 
 use crate::commands::app::HelperStatus;
 
-/// How long closing the app may wait for the helper. A little longer than the 7 seconds
+/// How long closing the app may wait for its programs. A little longer than the 7 seconds
 /// `Helper::stop` gives the helper to leave before killing it, and short enough that everything
 /// is gone within the 10 seconds that `check-window.ps1` allows.
 const STOP_LIMIT: Duration = Duration::from_secs(8);
-/// How long a helper that has been dropped is given to be killed.
-const KILL_PAUSE: Duration = Duration::from_millis(200);
 /// A helper that ran this long before it stopped is started again. One that stops sooner after a
 /// restart would most likely go on doing so.
 const STEADY: Duration = Duration::from_secs(60);
@@ -97,13 +94,19 @@ impl HelperHost {
         self.finished.notify_one();
     }
 
-    /// Stops the helper for good, because the app is closing. This gives its jobs time to clean up,
-    /// which they would not get if the app just ended.
+    /// Ends every program of ours for good, because the app is closing: the helper, and tools
+    /// such as FFmpeg. The app must not end before this has.
     pub async fn stop(&self) {
+        end_all(self.stop_helper(), STOP_LIMIT).await;
+    }
+
+    /// Stops the helper for good. This gives its jobs time to clean up, which they would not get
+    /// if the app just ended.
+    async fn stop_helper(&self) {
         // The window is not told, because it is closing too.
         self.now.send_replace(Now::Closing);
         self.closing.send_replace(true);
-        let _ = timeout(STOP_LIMIT, self.finished.notified()).await;
+        self.finished.notified().await;
     }
 
     async fn closing(&self) {
@@ -119,13 +122,12 @@ impl HelperHost {
         let mut restarted = None::<Instant>;
         loop {
             let started = tokio::select! {
+                // First, because a start that fails while the app is closing is no failure.
+                biased;
+                // The unfinished start is dropped, which kills the process. `stop` sees to it
+                // that this has happened before the app ends.
+                () = self.closing() => return None,
                 started = Helper::start(config.clone()) => started,
-                () = self.closing() => {
-                    // The unfinished start has been dropped, which kills the process, but
-                    // only while the app is still there to do it.
-                    sleep(KILL_PAUSE).await;
-                    return None;
-                }
             };
             let helper = match started {
                 Ok(helper) => Arc::new(helper),
@@ -444,7 +446,7 @@ mod tests {
         let helper = timeout(PATIENCE, running.host.helper()).await.unwrap();
         assert_eq!(helper.unwrap().info().helper_version, "9.8.7");
 
-        running.host.stop().await;
+        running.host.stop_helper().await;
         let refused = timeout(PATIENCE, running.host.helper()).await.unwrap();
         assert_eq!(
             refused.map(|_| ()),
@@ -511,7 +513,7 @@ mod tests {
         assert_eq!(running.next().await, ready());
         let (connection, _) = listener.accept().await.unwrap();
 
-        running.host.stop().await;
+        running.host.stop_helper().await;
         assert!((&mut running.task).await.is_ok(), "the host still runs");
         ends(connection).await;
         assert!(running.has_no_more_changes().await);
@@ -529,7 +531,7 @@ mod tests {
         let folder = folder_with(&[("helper.mjs", &script)]);
         let mut running = Running::start(folder.path());
         assert_eq!(running.next().await, ready());
-        running.host.stop().await;
+        running.host.stop_helper().await;
         assert!(folder.path().join("cleaned").exists());
     }
 
@@ -541,7 +543,7 @@ mod tests {
         let running = Running::start(folder.path());
         let (connection, _) = listener.accept().await.unwrap();
 
-        running.host.stop().await;
+        running.host.stop_helper().await;
         ends(connection).await;
     }
 
@@ -550,7 +552,7 @@ mod tests {
         let folder = folder_with(&[]);
         let mut running = Running::start(folder.path());
         running.next_failure().await;
-        timeout(Duration::from_secs(1), running.host.stop())
+        timeout(Duration::from_secs(1), running.host.stop_helper())
             .await
             .expect("stopping took too long");
     }

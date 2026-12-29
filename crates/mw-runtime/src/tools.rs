@@ -15,7 +15,7 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 use crate::helper::{KILL_GRACE, keep_line, plain_path};
-use crate::process_group::ProcessGroup;
+use crate::process_group::{Kind, ProcessGroup, is_closing};
 
 /// How long to go on reading what a program wrote after it has ended.
 const DRAIN_GRACE: Duration = Duration::from_secs(5);
@@ -60,7 +60,8 @@ pub enum ToolError {
 /// A cancel ends the program at once, without asking it to clean up. The answer is then
 /// `Cancelled` once the program has ended, or `NotStopped` if it does not end. Files it was writing
 /// are the caller's to delete. Dropping the future ends the program too, without waiting for it.
-/// Whatever the program started ends with it, however it ends.
+/// Whatever the program started ends with it, however it ends. When the app closes, every program
+/// is ended, and the answer is `Cancelled` too.
 pub async fn run_tool(
     program: &Path,
     args: &[OsString],
@@ -119,6 +120,8 @@ pub async fn run_tool(
     match ended {
         None => Err(after_cancel(end(&mut child, &group)).await),
         Some(Ok(status)) if status.success() => Ok(()),
+        // Closing the app has ended it.
+        Some(_) if is_closing() => Err(ToolError::Cancelled),
         Some(status) => Err(ToolError::Failed {
             code: status.ok().and_then(|status| status.code()),
             last_lines: Vec::from(log).join("\n"),
@@ -184,8 +187,9 @@ async fn start(program: &Path, args: &[OsString]) -> Result<(Child, ProcessGroup
 
     let failed =
         move |why: String| ToolError::CannotStart(format!("{} ({why})", program.display()));
-    match spawn_blocking(move || ProcessGroup::spawn(&mut command)).await {
+    match spawn_blocking(move || ProcessGroup::spawn(Kind::Tool, &mut command)).await {
         Ok(Ok(started)) => Ok(started),
+        _ if is_closing() => Err(ToolError::Cancelled),
         Ok(Err(error)) => Err(failed(error.to_string())),
         Err(error) => Err(failed(error.to_string())),
     }
