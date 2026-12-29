@@ -2,6 +2,8 @@
 
 mod commands;
 mod helper_host;
+mod log_file;
+mod programs;
 
 use std::path::Path;
 use std::sync::Arc;
