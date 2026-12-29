@@ -301,8 +301,9 @@ async fn files_that_do_not_fit_together_are_refused_before_the_first_is_copied()
     assert!(!matches!(unknown, MediaError::NoRoom { .. }), "{unknown:?}");
     assert_eq!((film.media(), film.cache()), (vec![], vec![]));
 
-    // The same file a second time takes no more room.
-    pretend_free_space(film.folder(), Some(2 * alone));
+    // The same file a second time takes no more room: there is some for two, but not for three.
+    let spare = 100 << 20;
+    pretend_free_space(film.folder(), Some(2 * (alone - spare) + spare + 1000));
     let ends = together(&film, vec![one.clone(), two, one]).await;
     pretend_free_space(film.folder(), None);
     let ids: Vec<_> = ends.into_iter().map(Result::unwrap).collect();
@@ -369,6 +370,35 @@ async fn a_sound_at_another_speed_needs_room() {
     assert_eq!(film.cache(), before);
     pretend_free_space(film.folder(), None);
     at_speed().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_disk_that_fills_up_ends_an_import_and_leaves_nothing() {
+    let (_folder, file) = made("clip.mp4", LARGE);
+    // While it is copied, and while things are made of it.
+    for is_copied in [false, true] {
+        let (_place, film) = Film::new();
+        let folder = film.folder().to_owned();
+        let steps = move |step| {
+            let is_now = match step {
+                Step::Copying(share) => !is_copied && share == 0.0,
+                Step::Preparing(share) => is_copied && share == 0.0,
+            };
+            if is_now {
+                // What was looked at before had enough.
+                pretend_free_space(&folder, Some(30 << 20));
+            }
+        };
+        let ended = in_time(import(&film, &tools(), &file, steps)).await;
+        pretend_free_space(film.folder(), None);
+        let ended = ended.unwrap_err();
+        let is_right = match is_copied {
+            false => matches!(ended, MediaError::NoRoom { .. }),
+            true => matches!(ended, MediaError::DiskFull),
+        };
+        assert!(is_right, "{ended:?}");
+        assert_eq!((film.media(), film.cache()), (vec![], vec![]));
+    }
 }
 
 /// Closes the project as soon as a step of an import comes that `is_it` waits for.

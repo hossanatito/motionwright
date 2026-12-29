@@ -1,6 +1,6 @@
 //! The waves on the timeline: how loud each hundredth of a second of a sound is.
 
-use std::io::{self, Read, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use tokio_util::sync::CancellationToken;
@@ -26,7 +26,7 @@ pub(crate) async fn make(
     let expected = std::fs::metadata(&wav).map_or(0, |wav| wav.len() / u64::from(RATE / 100 * 4));
     let make = |part: PathBuf, stop| {
         blocking(move || {
-            let peaks = peaks_of(&wav, &stop).map_err(MediaError::reading)?;
+            let peaks = peaks_of(&wav, &stop)?;
             let mut file = std::fs::File::create(part).map_err(MediaError::writing)?;
             file.write_all(&peaks).map_err(MediaError::writing)
         })
@@ -34,16 +34,19 @@ pub(crate) async fn make(
     cache::make(work, made, Lane::small_things(), expected, make).await
 }
 
-fn peaks_of(wav: &Path, cancel: &CancellationToken) -> io::Result<Vec<u8>> {
-    let mut samples = Samples::open(wav)?;
+fn peaks_of(wav: &Path, cancel: &CancellationToken) -> Result<Vec<u8>, MediaError> {
+    let mut samples = Samples::open(wav).map_err(MediaError::reading)?;
     let mut peaks = Vec::new();
     // A hundredth of a second, of two channels of 2 bytes.
     let mut piece = vec![0; RATE as usize / 100 * 4];
     let mut left = samples.count as usize * 4;
-    // What is made of a sound that is cancelled here is thrown away.
-    while left > 0 && !cancel.is_cancelled() {
+    while left > 0 {
+        if cancel.is_cancelled() {
+            return Err(MediaError::Cancelled);
+        }
         let size = left.min(piece.len());
-        samples.reader.read_exact(&mut piece[..size])?;
+        let read = samples.reader.read_exact(&mut piece[..size]);
+        read.map_err(MediaError::reading)?;
         peaks.push(loudest(&piece[..size]));
         left -= size;
     }
@@ -61,6 +64,19 @@ fn loudest(piece: &[u8]) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Such as when the disk fills up. A part of the waves must not pass for all of them.
+    #[test]
+    fn waves_that_were_stopped_are_a_failure() {
+        let folder = tempfile::tempdir().unwrap();
+        let wav = folder.path().join("a.wav");
+        let sound = [&b"RIFF\0\0\0\0WAVEdata\0\0\0\0"[..], &[0; 48_000]].concat();
+        std::fs::write(&wav, sound).unwrap();
+        let cancel = CancellationToken::new();
+        assert_eq!(peaks_of(&wav, &cancel).unwrap().len(), 25);
+        cancel.cancel();
+        assert!(peaks_of(&wav, &cancel).unwrap_err().is_cancelled());
+    }
 
     #[test]
     fn silence_is_0_and_the_loudest_sound_is_255() {

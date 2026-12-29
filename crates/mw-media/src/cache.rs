@@ -346,7 +346,8 @@ async fn make_in_lane<Making: Future<Output = Result<(), MediaError>> + Send>(
         made = making => made,
         () = watching => Ok(()),
     };
-    if made.is_err() && stop.is_cancelled() && !cancel.is_cancelled() {
+    // What was stopped is not whole, even if it does not say so.
+    if stop.is_cancelled() && !cancel.is_cancelled() {
         return Err(MediaError::DiskFull);
     }
     made?;
@@ -489,7 +490,20 @@ mod tests {
             stop.cancelled().await;
             Err(MediaError::Cancelled)
         });
-        assert!(matches!(filled.await, Err(MediaError::DiskFull)));
+        // Without the watch on the disk it would never end.
+        let filled = tokio::time::timeout(Duration::from_secs(60), filled).await;
+        assert!(matches!(filled.unwrap(), Err(MediaError::DiskFull)));
+
+        // Something that was stopped does not count, whatever it says of itself.
+        pretend_free_space(project, Some(2 * SPARE));
+        let half = make(&work_on, to.clone(), lane, 1, |part, stop| async move {
+            fs::write(part, "half").unwrap();
+            pretend_free_space(project, Some(SPARE / 3));
+            stop.cancelled().await;
+            Ok(())
+        });
+        let half = tokio::time::timeout(Duration::from_secs(60), half).await;
+        assert!(matches!(half.unwrap(), Err(MediaError::DiskFull)));
         let refused = make(&work_on, to.clone(), lane, 1, |_, _| async { Ok(()) });
         assert!(matches!(refused.await, Err(MediaError::NoRoom { .. })));
         pretend_free_space(project, None);
