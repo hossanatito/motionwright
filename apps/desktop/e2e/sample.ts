@@ -308,7 +308,7 @@ function drawPeaks(seconds: number, seed: number): string {
     const i = n / 4.5;
     const parts = [Math.sin(i * 0.19 + seed) / 2, Math.sin(i * 0.53 * seed) * 0.3];
     const loud = Math.abs((parts[0] ?? 0) + (parts[1] ?? 0) + Math.sin(i * 1.7 + seed) * 0.2);
-    const swell = 0.6 + 0.4 * Math.sin(n / (seconds * 2.3) + seed) * Math.sin(n / (seconds * 0.7));
+    const swell = 0.6 + 0.4 * Math.sin(n / (seconds * 6) + seed) * Math.sin(n / (seconds * 3.1));
     return Math.round((loud * 0.85 + 0.08) * swell * 255);
   });
   return URL.createObjectURL(new Blob([peaks]));
