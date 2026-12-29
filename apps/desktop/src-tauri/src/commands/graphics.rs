@@ -612,7 +612,8 @@ mod tests {
               write(folder, "theme.css", "/* " + "x".repeat(30) + " */");
               chmodSync(join(folder, "src", "theme.css"), 0o444);
             }
-            if (how.create === "block") mkdirSync(join(folder, "graphic.json"));
+            // Not a folder: Windows has another error for one, and so another sentence.
+            if (how.create === "block") writeFileSync(join(folder, "graphic.json"), "taken");
             if (how.create !== "slow") return null;
             await new Promise((done) => {
               const limit = setTimeout(done, how.takes ?? 60000);
