@@ -3,6 +3,7 @@
 mod commands;
 mod helper_host;
 mod log_file;
+mod preview_server;
 mod programs;
 
 use std::path::Path;
@@ -15,23 +16,36 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 use commands::app::{HelperStatus, HelperStatusChanged};
 use helper_host::HelperHost;
+use preview_server::PreviewServer;
 
 pub fn run() {
     let api = api();
     let (host, changes) = HelperHost::new();
     let host = Arc::new(host);
     let closing_host = host.clone();
+    let mut context = tauri::generate_context!();
+    let last_port = dirs::data_local_dir().map(|folder| {
+        folder
+            .join(&context.config().identifier)
+            .join("preview-port")
+    });
+    let (previews, listener) = PreviewServer::new(last_port.as_deref());
+    previews.close_off(context.config_mut(), tauri::is_dev());
     commands::prepare(tauri::Builder::default())
         .invoke_handler(api.invoke_handler())
         // State that commands use is added here and in `commands::prepare`, not in `setup`,
         // because the window can call a command as soon as it exists.
         .manage(host.clone())
+        .manage(previews.clone())
         .setup(move |app| {
             api.mount_events(app)?;
             start_helper(app, host, changes)?;
+            if let Some(listener) = listener {
+                tauri::async_runtime::spawn(previews.serve(listener));
+            }
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("could not start MotionWright")
         .run(move |_, event| {
             if let RunEvent::Exit = event {
