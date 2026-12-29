@@ -1,14 +1,15 @@
 //! Making the MP4.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use mw_export::{ExportError, Places, Progress, export, plan};
 use mw_project::safe_name;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use specta::Type;
-use tauri::{AppHandle, Manager, State, Wry};
+use tauri::{AppHandle, Manager, RunEvent, State, Wry};
 use tauri_plugin_dialog::DialogExt;
 use tauri_specta::Event;
 use tokio::sync::oneshot;
@@ -69,9 +70,23 @@ type Tell = dyn Fn(ExportState) + Send + Sync;
 /// finished. The app's state has one, as `State<'_, Arc<Exports>>`.
 pub struct Exports {
     tell: Box<Tell>,
-    now: Mutex<Option<CancellationToken>>,
+    now: Mutex<Now>,
+    /// Hears when an export has ended.
+    ended: Condvar,
     last: Mutex<Option<PathBuf>>,
 }
+
+#[derive(Default)]
+struct Now {
+    export: Option<CancellationToken>,
+    /// The user has chosen a place, so there are programs and files to clear away.
+    is_working: bool,
+    is_closing: bool,
+}
+
+/// How long the app waits, when it closes, for an export to end its programs and to delete its
+/// files. What is left then is deleted by the next export of the project.
+const CLEANING: Duration = Duration::from_secs(5);
 
 /// A panic in one export must not refuse all later ones.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -86,15 +101,30 @@ struct Turn {
 
 impl Drop for Turn {
     fn drop(&mut self) {
-        *lock(&self.exports.now) = None;
+        let mut now = lock(&self.exports.now);
+        (now.export, now.is_working) = (None, false);
+        self.exports.ended.notify_all();
     }
 }
 
 impl Exports {
+    /// The app closes, so the export is cancelled, and no other one can begin. This waits until
+    /// it has cleaned up, but not longer than `most`. The answer says whether it has.
+    fn close(&self, most: Duration) -> bool {
+        self.cancel();
+        let mut now = lock(&self.now);
+        now.is_closing = true;
+        let waited = self
+            .ended
+            .wait_timeout_while(now, most, |now| now.is_working);
+        !waited.unwrap_or_else(PoisonError::into_inner).0.is_working
+    }
+
     fn new(tell: impl Fn(ExportState) + Send + Sync + 'static) -> Exports {
         Exports {
             tell: Box::new(tell),
             now: Mutex::default(),
+            ended: Condvar::new(),
             last: Mutex::default(),
         }
     }
@@ -102,11 +132,14 @@ impl Exports {
     /// `closed` is cancelled when the project is closed, which cancels the export too.
     fn begin(self: &Arc<Self>, closed: &CancellationToken) -> Result<Turn, String> {
         let mut now = lock(&self.now);
-        if now.is_some() {
+        if now.is_closing {
+            return Err("MotionWright is closing.".into());
+        }
+        if now.export.is_some() {
             return Err("An export is already under way.".into());
         }
         let cancel = closed.child_token();
-        *now = Some(cancel.clone());
+        now.export = Some(cancel.clone());
         Ok(Turn {
             exports: self.clone(),
             cancel,
@@ -114,7 +147,7 @@ impl Exports {
     }
 
     fn cancel(&self) {
-        if let Some(cancel) = &*lock(&self.now) {
+        if let Some(cancel) = &lock(&self.now).export {
             cancel.cancel();
         }
     }
@@ -133,7 +166,16 @@ impl Exports {
 impl Turn {
     /// Waits for the work and tells the window how it ended. The next export can begin before the
     /// window hears of that.
-    async fn finish(
+    fn finish(
+        self,
+        work: impl Future<Output = Result<PathBuf, ExportError>> + Send + 'static,
+    ) -> impl Future<Output = ()> + Send {
+        // From here on a closing app waits for it, also before anybody looks at the answer.
+        lock(&self.exports.now).is_working = true;
+        self.finish_work(work)
+    }
+
+    async fn finish_work(
         self,
         work: impl Future<Output = Result<PathBuf, ExportError>> + Send + 'static,
     ) {
@@ -182,6 +224,15 @@ pub fn prepare(builder: tauri::Builder<Wry>) -> tauri::Builder<Wry> {
                     let _ = ExportChanged(state).emit(&window);
                 })));
                 Ok(())
+            })
+            // Plugins hear of the end before the app stops the helper, which the export still
+            // needs to end a render.
+            .on_event(|app, event| {
+                if let RunEvent::Exit = event
+                    && !app.state::<Arc<Exports>>().close(CLEANING)
+                {
+                    log::warn!("The app closes before an export has cleaned up.");
+                }
             })
             .build(),
     )
@@ -367,6 +418,7 @@ fn open_with(program: &mut std::process::Command) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc::{Receiver, channel};
+    use std::time::Duration;
 
     use super::*;
 
@@ -454,6 +506,46 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         exports.last().unwrap_err();
         exports.begin(&open).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_closing_app_waits_until_the_export_has_cleaned_up() {
+        let (exports, _told) = start();
+        let folder = tempfile::tempdir().unwrap();
+        let part = folder.path().join("half a film");
+        std::fs::write(&part, "half").unwrap();
+        let turn = exports.begin(&CancellationToken::new()).unwrap();
+        let (cancel, file) = (turn.cancel.clone(), part.clone());
+        let ending = tokio::spawn(turn.finish(async move {
+            cancel.cancelled().await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            std::fs::remove_file(file).unwrap();
+            Err(ExportError::Cancelled)
+        }));
+        let closing = exports.clone();
+        // As in the app, the thread that waits is not one that works.
+        let close = move || closing.close(Duration::from_secs(60));
+        assert!(tokio::task::spawn_blocking(close).await.unwrap());
+        assert!(!part.exists());
+        ending.await.unwrap();
+        // Nothing begins any more.
+        exports.begin(&CancellationToken::new()).err().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_closing_app_waits_for_no_work_that_hangs_and_for_no_question() {
+        let (exports, _told) = start();
+        // The user is still asked where to save.
+        let turn = exports.begin(&CancellationToken::new()).unwrap();
+        assert!(exports.close(Duration::from_secs(60)));
+        assert!(turn.cancel.is_cancelled());
+
+        let (exports, _told) = start();
+        let turn = exports.begin(&CancellationToken::new()).unwrap();
+        let hanging = tokio::spawn(turn.finish(std::future::pending()));
+        let close = move || exports.close(Duration::from_millis(100));
+        assert!(!tokio::task::spawn_blocking(close).await.unwrap());
+        hanging.abort();
     }
 
     #[test]
