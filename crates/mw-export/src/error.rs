@@ -29,6 +29,11 @@ pub enum ExportError {
     GraphicMissing,
     #[error("“{name}” is not in the project's folder any more. Put it back, or remove its clips.")]
     FileMissing { name: String },
+    #[error(
+        "“{name}” breaks off before the end of a clip that uses it. It may be damaged, or only a \
+         part of it was copied. Put a whole copy in its place, or shorten the clip."
+    )]
+    FileCut { name: String },
     /// `reason` is a sentence for the user.
     #[error("“{name}” could not be used. {reason}")]
     Media { name: String, reason: MediaError },
@@ -73,6 +78,7 @@ impl ExportError {
     pub fn for_log(&self) -> String {
         match self {
             Self::FileMissing { .. } => "A file of the project is missing.".into(),
+            Self::FileCut { .. } => "A file of the project breaks off.".into(),
             Self::Media { reason, .. } => format!("A file could not be used: {}", reason.for_log()),
             Self::Graphic { .. } => "A graphic could not be rendered.".into(),
             Self::TargetInUse { .. } => "The file to replace is in use.".into(),
@@ -136,6 +142,9 @@ mod tests {
     fn names_and_what_an_engine_says_stay_out_of_the_log() {
         for error in [
             ExportError::FileMissing {
+                name: "secret".into(),
+            },
+            ExportError::FileCut {
                 name: "secret".into(),
             },
             ExportError::Graphic {

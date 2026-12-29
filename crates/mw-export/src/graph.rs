@@ -3,6 +3,7 @@
 //! Nothing that a project's author wrote is in a graph. Files are named by their numbers, and all
 //! else is numbers and our own words.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt::Write;
 use std::ops::Range;
@@ -104,7 +105,49 @@ pub struct Drawing {
     pub inputs: Vec<Vec<OsString>>,
     /// The filters. The finished frames come out at `[out]`, numbered from 0.
     pub graph: String,
+    /// What each input has to give, in the order of `inputs`.
+    pub needs: Vec<Need>,
 }
+
+/// Up to where a source has to have pictures. The graph says on the way where they are: see
+/// `Reached`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Need {
+    pub source: Source,
+    /// The last of its frames that is shown. Before it, the last picture that came is held.
+    pub last: u64,
+}
+
+/// Reads from FFmpeg's output how far the pictures of each input went. For each frame that passes,
+/// the graph prints a line with its number, and one that names the input.
+#[derive(Debug, Default)]
+pub struct Reached {
+    frame: Option<u64>,
+    /// The last frame of each input that came.
+    pub inputs: BTreeMap<usize, u64>,
+}
+
+impl Reached {
+    pub fn hear(&mut self, line: &str) {
+        if line.starts_with("frame:") {
+            let mut words = line.split_whitespace();
+            let number = words.find_map(|word| word.strip_prefix("pts:"));
+            // It is below 0 only for what lies before the start of a file.
+            self.frame = number
+                .and_then(|number| number.parse::<i64>().ok())
+                .map(|n| n.max(0) as u64);
+        } else if let Some((input, _)) = line
+            .strip_prefix(MARK)
+            .and_then(|line| line.split_once('='))
+            && let (Ok(input), Some(frame)) = (input.parse(), self.frame)
+        {
+            self.inputs.insert(input, frame);
+        }
+    }
+}
+
+/// How the lines begin that name an input.
+const MARK: &str = "input";
 
 /// Draws a stretch of the timeline. `material` finds the file of a source.
 pub fn draw<'a>(
@@ -160,9 +203,19 @@ struct Pace {
     moving: Frames,
     /// How many frames are drawn.
     length: Frames,
+    /// How many frames the source has, if it is known.
+    all: Option<Frames>,
 }
 
 impl Pace {
+    /// The last frame of the source that is shown.
+    fn source_last(&self) -> u64 {
+        let i = u64::from(self.from + self.moving.max(1) - 1);
+        let shown = self.first + i * self.num / self.den;
+        self.all
+            .map_or(shown, |all| shown.min(u64::from(all.max(1)) - 1))
+    }
+
     fn of_clip(layer: &Layer, seen: &Range<Frames>) -> Pace {
         let clip = &layer.clip;
         let length = seen.end - seen.start;
@@ -177,6 +230,7 @@ impl Pace {
             source_from: source_frame(clip, from).min(last.saturating_sub(1)),
             moving: (clip.length - from).min(length),
             length,
+            all: layer.source_length,
         }
     }
 
@@ -190,6 +244,7 @@ impl Pace {
             source_from: u64::from(from) * num / den,
             moving: length,
             length,
+            all: Some(matte.graphic_length),
         }
     }
 }
@@ -262,6 +317,7 @@ impl Fitted {
 
 /// A stream whose picture moves, and how to find a moment in it.
 struct Reading<'a> {
+    source: Source,
     file: &'a Path,
     stream: &'a str,
     run_up: u64,
@@ -270,8 +326,9 @@ struct Reading<'a> {
 }
 
 impl Reading<'_> {
-    fn graphic(file: &Path) -> Reading<'_> {
+    fn graphic(source: Source, file: &Path) -> Reading<'_> {
         Reading {
+            source,
             file,
             stream: "v:0",
             run_up: RUN_UP,
@@ -295,8 +352,10 @@ impl Artist {
         graph.push_str(&text);
     }
 
-    fn input(&mut self, arguments: Vec<OsString>) -> usize {
+    /// `last` is the last frame of the source that is shown.
+    fn input(&mut self, arguments: Vec<OsString>, source: Source, last: u64) -> usize {
         self.drawing.inputs.push(arguments);
+        self.drawing.needs.push(Need { source, last });
         self.drawing.inputs.len() - 1
     }
 
@@ -324,7 +383,8 @@ impl Artist {
         matte: Option<(Matte, &Material)>,
     ) -> (u32, u32) {
         let pace = Pace::of_clip(layer, seen);
-        let (mut steps, place, has_alpha) = self.picture(material, layer.clip.fit, &pace);
+        let (mut steps, place, has_alpha) =
+            self.picture(layer.source, material, layer.clip.fit, &pace);
         let corner = (place.x, place.y);
 
         let from = seen.start - layer.clip.start;
@@ -332,7 +392,8 @@ impl Artist {
         let matte = matte.and_then(|(matte, material)| {
             let length = matte.length.checked_sub(from)?.min(pace.length);
             let pace = Pace::of_matte(&matte, from, length);
-            (length > 0).then_some((material, pace))
+            let source = Source::Graphic(matte.graphic);
+            (length > 0).then_some((source, material, pace))
         });
         let fades = self.fades(number, layer, seen);
         if (fades.is_some() || matte.is_some()) && !has_alpha {
@@ -341,14 +402,14 @@ impl Artist {
         if let Some(fades) = fades {
             steps = format!("{steps},{fades}");
         }
-        let Some((material, of_matte)) = matte else {
+        let Some((source, material, of_matte)) = matte else {
             self.line(format!("{steps}[layer{number}]"));
             return corner;
         };
         self.line(format!(
             "{steps},split[whole{number}][copy{number}];[copy{number}]alphaextract[own{number}]"
         ));
-        self.matte(number, material, &of_matte, pace.length, place);
+        self.matte(number, (source, material), &of_matte, pace.length, place);
         self.line(format!(
             "[own{number}][matte{number}]blend=all_mode=multiply[alpha{number}];\
              [whole{number}][alpha{number}]alphamerge[layer{number}]"
@@ -385,7 +446,13 @@ impl Artist {
 
     /// Reads a clip's picture and brings it to its size and to BT.709, with a colour for every
     /// pixel. The answer also tells where it goes, and whether it has alpha.
-    fn picture(&mut self, material: &Material, fit: Fit, pace: &Pace) -> (String, Place, bool) {
+    fn picture(
+        &mut self,
+        source: Source,
+        material: &Material,
+        fit: Fit,
+        pace: &Pace,
+    ) -> (String, Place, bool) {
         let whole = Place {
             x: 0,
             y: 0,
@@ -394,7 +461,7 @@ impl Artist {
         let length = pace.length;
         match material {
             Material::Graphic { file } => {
-                let steps = self.moving(&Reading::graphic(file), "", pace);
+                let steps = self.moving(&Reading::graphic(source, file), "", pace);
                 let look = format!("{BT709},format=yuva444p");
                 (format!("{steps},{look},{}", still(length)), whole, true)
             }
@@ -412,6 +479,7 @@ impl Artist {
                 };
                 let stream = video.stream.to_string();
                 let reading = Reading {
+                    source,
                     file,
                     stream: &stream,
                     run_up: *run_up,
@@ -427,7 +495,7 @@ impl Artist {
                 (steps, fitted.place, false)
             }
             Material::Picture { file, size, format } => {
-                let input = self.input(input_arguments(file, Some(*format)));
+                let input = self.input(input_arguments(file, Some(*format)), source, 0);
                 let fitted = fitted(*size, self.canvas, fit);
                 let Size { width, height } = fitted.drawn;
                 let has_alpha = matches!(format, PictureFormat::Png | PictureFormat::Webp);
@@ -446,8 +514,9 @@ impl Artist {
                     )
                 };
                 let steps = format!(
-                    "[{input}:v:0]fps=fps={}:start_time=0,trim=end_frame=1,{look},{},{BT709},{}",
+                    "[{input}:v:0]fps=fps={}:start_time=0,trim=end_frame=1,{},{look},{},{BT709},{}",
                     self.rate(),
+                    told(input),
                     fitted.cut(),
                     still(length)
                 );
@@ -459,6 +528,7 @@ impl Artist {
     /// Reads the frames that a clip shows of a file whose picture moves, each at its time.
     fn moving(&mut self, reading: &Reading, first: &str, pace: &Pace) -> String {
         let Reading {
+            source,
             file,
             stream,
             run_up,
@@ -472,16 +542,17 @@ impl Artist {
             arguments.push(seconds(start - run_up).into());
         }
         arguments.extend(input_arguments(file, None));
-        let input = self.input(arguments);
+        let last = pace.source_last();
+        let input = self.input(arguments, source, last);
 
         let rate = self.rate();
         // As for the copy that the preview plays: a frame shows the last picture at or before its
         // time, and a millisecond later is still in time. Times count from the file's own start.
         let mut steps = format!(
             "[{input}:{stream}]{first}settb=1/1000000,setpts=PTS-({}),\
-             fps=fps={rate}:round=up:start_time={}",
+             fps=fps={rate}:round=up,{}",
             file_start + 1000,
-            seconds(start)
+            told(input)
         );
         let Pace {
             first,
@@ -491,17 +562,18 @@ impl Artist {
             moving,
             ..
         } = pace;
+        // The last picture that there is goes on for ever, whatever comes. This has to be done
+        // before the frames get new numbers, or the last ones are lost.
+        steps += ",tpad=stop=-1:stop_mode=clone";
         // From the number of a frame in the source to that in the clip where it is first shown.
-        // Of several with one number, the last is shown.
+        // Of several with one number, such as all that come too early, the last is shown. The first
+        // is also shown before its time.
         // Writing to a text does not fail.
         let _ = write!(
             steps,
-            ",setpts='max(ceil((PTS-{first})*{den}/{num})-{from},0)'"
+            ",setpts='max(ceil((PTS-{first})*{den}/{num})-{from},0)',fps=fps={rate}:start_time=0,\
+             trim=end_frame={moving}"
         );
-        if num != den {
-            let _ = write!(steps, ",fps=fps={rate}:start_time=0");
-        }
-        let _ = write!(steps, ",trim=end_frame={moving}");
         steps
     }
 
@@ -510,7 +582,7 @@ impl Artist {
     fn matte(
         &mut self,
         number: usize,
-        material: &Material,
+        (source, material): (Source, &Material),
         pace: &Pace,
         length: Frames,
         place: Place,
@@ -519,7 +591,7 @@ impl Artist {
             // A matte is always a graphic.
             unreachable!("a matte that is not a graphic");
         };
-        let moving = self.moving(&Reading::graphic(file), "", pace);
+        let moving = self.moving(&Reading::graphic(source, file), "", pace);
         let under = self.black(pace.length);
         let still_matte = still(pace.length);
         self.line(format!(
@@ -535,6 +607,13 @@ impl Artist {
              extractplanes=y,lut=c0='clip(round((val-16)*255/219),0,255)'[matte{number}]"
         ));
     }
+}
+
+/// The filters that tell of each frame that comes from an input: see `Reached`.
+fn told(input: usize) -> String {
+    let key = format!("{MARK}{input}");
+    // Each line goes out by itself, because FFmpeg tells its progress in the same place.
+    format!("metadata=mode=add:key={key}:value=1,metadata=mode=print:key={key}:file=-:direct=1")
 }
 
 /// The filters that hold the last frame until there are so many, and number them from 0.
@@ -637,6 +716,25 @@ mod tests {
             media: Vec::new(),
             missing: Vec::new(),
         }
+    }
+
+    #[test]
+    fn how_far_each_input_went_is_read_between_the_lines_of_progress() {
+        let mut reached = Reached::default();
+        for line in [
+            "frame:0    pts:7       pts_time:0.233333",
+            "input0=1",
+            "frame=12",
+            "frame:1    pts:8       pts_time:0.266667",
+            "input0=1",
+            "frame:0    pts:-3      pts_time:-0.1",
+            "input12=1",
+            "out_time_us=400000",
+            "progress=continue",
+        ] {
+            reached.hear(line);
+        }
+        assert_eq!(reached.inputs, BTreeMap::from([(0, 8), (12, 0)]));
     }
 
     #[test]

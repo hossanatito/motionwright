@@ -19,11 +19,12 @@ use crate::ExportError;
 use crate::awake::Awake;
 use crate::cache::{Cache, Recipe, Work, copy_graphic, sync};
 use crate::files::{can_be_replaced, is_in_use, patiently};
-use crate::graph::{Material, RUN_UP, draw, stretches};
+use crate::graph::{Material, Need, RUN_UP, Reached, draw, stretches};
 use crate::media::{self, MediaError, original, sound_at_speed};
 use crate::plan::{ExportPlan, Size, Source};
 use crate::sound::{Voice, mix};
 use crate::timing::{SAMPLE_RATE, micros_at};
+use crate::whole;
 
 /// Where an export finds things, and where it puts the MP4.
 #[derive(Debug, Clone)]
@@ -387,12 +388,19 @@ impl<P: FnMut(Progress) + Send> Export<'_, P> {
                     name: name_of(item),
                 });
             }
+            let probe = media::probe(self.tools, &file, &self.cancel).await;
+            let probe = probe.map_err(|error| self.media_trouble(item, error))?;
+            let rate = self.plan.frame_rate;
+            let has = probe.frames(f64::from(rate.num) / f64::from(rate.den));
+            if whole::has_lost(item.length, has, whole::used(&self.plan, item.id), rate) {
+                return Err(ExportError::FileCut {
+                    name: name_of(item),
+                });
+            }
             let source = Source::Media(item.id);
             if !seen.contains(&source) {
                 continue;
             }
-            let probe = media::probe(self.tools, &file, &self.cancel).await;
-            let probe = probe.map_err(|error| self.media_trouble(item, error))?;
             let (Some(width), Some(height)) = (probe.width, probe.height) else {
                 return Err(self.media_trouble(item, MediaError::Unknown));
             };
@@ -433,14 +441,14 @@ impl<P: FnMut(Progress) + Send> Export<'_, P> {
         let all = plan.sounds.len().max(1) as f64;
         for (index, piece) in plan.sounds.iter().enumerate() {
             let key = (piece.media, piece.clip.speed_percent);
+            let mut items = plan.media.iter();
+            let item = items.find(|item| item.id == piece.media);
+            // The plan names each file that is heard.
+            let item = item.ok_or(ExportError::Failed { code: None })?;
+            let project = &self.places.project;
             let file = match files.get(&key) {
                 Some(file) => file.clone(),
                 None => {
-                    let mut items = plan.media.iter();
-                    let item = items.find(|item| item.id == piece.media);
-                    // The plan names each file that is heard.
-                    let item = item.ok_or(ExportError::Failed { code: None })?;
-                    let project = &self.places.project;
                     let cancel = self.cancel.clone();
                     let file = sound_at_speed(self.tools, project, item, key.1, cancel).await;
                     let file = file.map_err(|error| self.media_trouble(item, error))?;
@@ -448,6 +456,21 @@ impl<P: FnMut(Progress) + Send> Export<'_, P> {
                     file
                 }
             };
+            let (source, rate) = (original(project, item), plan.frame_rate);
+            let breaks_off = whole::sound_breaks_off(
+                self.tools,
+                &source,
+                &file,
+                &piece.clip,
+                rate,
+                &self.cancel,
+            );
+            let breaks_off = breaks_off.await;
+            if breaks_off.map_err(|error| self.media_trouble(item, error))? {
+                return Err(ExportError::FileCut {
+                    name: name_of(item),
+                });
+            }
             voices.push(Voice {
                 piece: piece.clone(),
                 file,
@@ -498,8 +521,10 @@ impl<P: FnMut(Progress) + Send> Export<'_, P> {
             let (start, all) = (f64::from(stretch.start), f64::from(self.plan.length));
             let teller = &mut self.teller;
             let mut drawn = None;
-            let tell = |name: &str, number: u64| {
-                if name == "frame" {
+            let mut reached = Reached::default();
+            let hear = |line: &str| {
+                reached.hear(line);
+                if let Some(("frame", number)) = progress_in(line) {
                     drawn = Some(number);
                     let share = (start + number as f64) / all;
                     let share = SOUND_READY + share * (PICTURE_READY - SOUND_READY);
@@ -507,11 +532,59 @@ impl<P: FnMut(Progress) + Send> Export<'_, P> {
                 }
             };
             let full = ExportError::ProjectDiskFull;
-            ffmpeg(self.tools, &arguments, &self.cancel, full, tell).await?;
+            ffmpeg(self.tools, &arguments, &self.cancel, full, hear).await?;
+            for (input, need) in drawing.needs.iter().enumerate() {
+                self.check_source(need, reached.inputs.get(&input), materials)?;
+            }
             check_frames(drawn, length)?;
             done.push((stretch, file));
         }
         Ok(done)
+    }
+
+    /// Refuses a source that had no picture where one is shown. `reached` is its last frame that
+    /// came.
+    fn check_source(
+        &self,
+        need: &Need,
+        reached: Option<&u64>,
+        materials: &HashMap<Source, Material>,
+    ) -> Result<(), ExportError> {
+        let slack = match &materials[&need.source] {
+            // An engine renders exactly what it is asked for.
+            Material::Graphic { .. } => Some(0),
+            Material::Video { video, .. } if video.is_mp4 => {
+                Some(whole::slack(self.plan.frame_rate))
+            }
+            // For others it was looked at before, and how long their last picture stands is not
+            // known for sure.
+            Material::Video { .. } | Material::Picture { .. } => None,
+        };
+        let is_there = match (reached, slack) {
+            (None, _) => false,
+            (Some(reached), Some(slack)) => reached + slack >= need.last,
+            (Some(_), None) => true,
+        };
+        if is_there {
+            return Ok(());
+        }
+        let plan = &self.plan;
+        Err(match need.source {
+            Source::Media(id) => {
+                let item = plan.media.iter().find(|item| item.id == id);
+                let name = item.map(name_of).unwrap_or_default();
+                ExportError::FileCut { name }
+            }
+            Source::Graphic(id) => {
+                let graphic = plan.graphics.iter().find(|graphic| graphic.id == id);
+                ExportError::Graphic {
+                    name: graphic
+                        .map(|graphic| graphic.name.clone())
+                        .unwrap_or_default(),
+                    reason: "Not all of it was drawn.".into(),
+                }
+            }
+        })
     }
 
     /// The option that takes the filters from a file, so that they can be longer than what Windows
@@ -601,8 +674,8 @@ impl<P: FnMut(Progress) + Send> Export<'_, P> {
         let length = self.plan.length;
         let micros = micros_at(length.into(), self.plan.frame_rate) as f64;
         let teller = &mut self.teller;
-        let tell = |name: &str, number: u64| {
-            if name == "out_time_us" {
+        let hear = |line: &str| {
+            if let Some(("out_time_us", number)) = progress_in(line) {
                 let share = (number as f64 / micros).min(1.0);
                 // The end is told once the file is in its place.
                 let share = PICTURE_READY + share * (0.999 - PICTURE_READY);
@@ -610,7 +683,7 @@ impl<P: FnMut(Progress) + Send> Export<'_, P> {
             }
         };
         let full = ExportError::TargetDiskFull;
-        ffmpeg(self.tools, &arguments, &self.cancel, full, tell).await?;
+        ffmpeg(self.tools, &arguments, &self.cancel, full, hear).await?;
         check_frames(self.frames_in_part().await?, length)
     }
 
@@ -727,22 +800,22 @@ fn beginning() -> Vec<OsString> {
     arguments
 }
 
-/// Runs FFmpeg. `tell` hears each line of its progress, as a name and a number. `full` is what a
-/// full disk means.
+/// Reads a line of FFmpeg's progress that holds a number.
+fn progress_in(line: &str) -> Option<(&str, u64)> {
+    let (name, number) = line.split_once('=')?;
+    Some((name, number.trim().parse().ok()?))
+}
+
+/// Runs FFmpeg. `hear` gets each line that it prints, which is its progress and what the graph
+/// tells. `full` is what a full disk means.
 async fn ffmpeg(
     tools: &Tools,
     arguments: &[OsString],
     cancel: &CancellationToken,
     full: ExportError,
-    mut tell: impl FnMut(&str, u64) + Send,
+    hear: impl FnMut(&str) + Send,
 ) -> Result<(), ExportError> {
-    let ran = run_tool(&tools.ffmpeg, arguments, cancel.clone(), |line| {
-        if let Some((name, number)) = line.split_once('=')
-            && let Ok(number) = number.trim().parse()
-        {
-            tell(name, number);
-        }
-    });
+    let ran = run_tool(&tools.ffmpeg, arguments, cancel.clone(), hear);
     ran.await
         .map_err(|error| ExportError::from_tool(error, full))
 }

@@ -136,6 +136,11 @@ impl Reading {
     }
 }
 
+/// How many samples a WAV file has on each side.
+pub fn samples_in(file: &Path) -> io::Result<u64> {
+    open_wav(file).map(|(_, samples)| samples)
+}
+
 /// Finds the sound in a WAV file that `mw-media` has made. The reader stands at its beginning,
 /// and the number says how many samples each channel has.
 fn open_wav(file: &Path) -> io::Result<(BufReader<File>, u64)> {

@@ -619,6 +619,124 @@ async fn a_stream_whose_picture_begins_later_keeps_its_time() {
     assert!(found[0].abs_diff(24_000) < 1600, "{found:?}");
 }
 
+/// The picture that is held has to be the last one, also after the drawing has begun anew.
+#[tokio::test]
+async fn a_graphic_at_any_speed_holds_its_last_frame() {
+    let helper = helper(&[]).await;
+    // Speeds in percent, and how many frames each graphic has.
+    for graphics in [
+        [(40, 30), (75, 90), (150, 90), (230, 64)],
+        [(1000, 97), (10, 9), (150, 1), (40, 1)],
+        [(667, 200), (99, 45), (101, 45), (100, 1)],
+    ] {
+        let mut film = Film::new();
+        let source = film.numbered("a.mp4", 60, RATE, X264);
+        // So many cuts that it is drawn in several stretches.
+        let clips = (0..25).map(|n| Clip {
+            trim_start: n * 17 % 50,
+            ..clip(source, n * 10, 10)
+        });
+        film.track(TrackKind::Footage, clips.collect());
+        let mut titles = Vec::new();
+        for (band, (speed_percent, length)) in (1..).zip(graphics) {
+            let title = film.drawn(number(band), length);
+            // One of them does not begin with its first frame.
+            let trim_start = if length > 80 { 5 } else { 0 };
+            let clip = Clip {
+                speed_percent,
+                trim_start,
+                ..clip(title, 3, 245)
+            };
+            film.track(TrackKind::Graphics, vec![clip]);
+            titles.push((band, speed_percent, title));
+        }
+        let plan = plan(&film.document, 1);
+        let made = film.export_with(&helper).await.unwrap();
+        let pictures = Pictures::of(&made);
+        for (band, speed, title) in titles {
+            for frame in 3..248 {
+                let expected = front(&plan, frame, &[title]).unwrap().source_frame as usize;
+                let found = pictures.number(frame, band);
+                assert_eq!(found, expected, "{speed}% at {frame}");
+                // The rest of the row is black, not the footage, so the graphic is there.
+                let bits = (0..10).map(|bit| (f64::from(bit) + 0.5) / 10.0);
+                let y = (band as f64 + 0.5) / 5.0;
+                let is_there = |x| pictures.at(frame, x, y)[0].abs_diff(100) > 60;
+                assert!(bits.into_iter().all(is_there), "{speed}% at {frame}");
+            }
+        }
+    }
+}
+
+/// None of these is damaged, although something ends before something else.
+#[tokio::test]
+async fn whole_files_whose_ends_are_uneven_are_exported() {
+    let mut film = Film::new();
+    let folder = film.folder().join("media");
+    let sound = folder.join("short.wav");
+    write_wav(&sound, &vec![8000; 24_000]);
+    let with_sound = |film: &mut Film, name: &str, rate: FrameRate, length: Frames| {
+        let picture = folder.join("picture.mkv");
+        film.numbered("picture.mkv", 60, rate, X264);
+        film.document.project.media.pop();
+        // The sound is much shorter than the picture.
+        let source = film.file(name, MediaKind::Video, |to| {
+            ffmpeg(&[&picture, &sound], "-c:v copy -c:a aac", to);
+        });
+        let item = film.document.project.media.last_mut().unwrap();
+        (item.length, item.has_audio) = (Some(length), true);
+        source
+    };
+    let cinema = FrameRate {
+        num: 24_000,
+        den: 1001,
+    };
+    let fifty = FrameRate { num: 50, den: 1 };
+    // Their lengths in frames of the film, rounded up and down.
+    let even = with_sound(&mut film, "even.mp4", RATE, 60);
+    let slow = with_sound(&mut film, "slow.mp4", cinema, 75);
+    let slow_too = with_sound(&mut film, "slow.mkv", cinema, 76);
+    let fast = with_sound(&mut film, "fast.mov", fifty, 36);
+    // Between its last two pictures lie two seconds, as in a recording of a screen.
+    film.numbered("few.mkv", 4, RATE, X264);
+    film.document.project.media.pop();
+    let rare = film.file("rare.mkv", MediaKind::Video, |to| {
+        let times = "-vf setpts=(N+58*gte(N\\,3))/30/TB,settb=1/1000 -fps_mode passthrough";
+        ffmpeg(&[&folder.join("few.mkv")], &format!("{times} {X264}"), to);
+    });
+    film.document.project.media.last_mut().unwrap().length = Some(62);
+    let mut clips = Vec::new();
+    let mut at = 0;
+    let mut expected = Vec::new();
+    for (source, length, last) in [
+        (even, 60, 59),
+        (slow, 75, 59),
+        (slow_too, 76, 59),
+        (fast, 36, 58),
+        (rare, 62, 3),
+    ] {
+        // One to its last frame, and one that shows only that.
+        for count in [15, 1] {
+            clips.push(Clip {
+                trim_start: length - count,
+                ..clip(source, at, count)
+            });
+            at += count;
+            expected.push((at - 1, last));
+        }
+    }
+    clips.push(clip(even, at, 60));
+    film.track(TrackKind::Footage, clips);
+    let helper = helper(&[]).await;
+    let made = film.export_with(&helper).await.unwrap();
+    let pictures = Pictures::of(&made);
+    for (frame, last) in expected {
+        // One picture off is what the rounding can take.
+        let found = pictures.number(frame as usize, VIDEO_BAND);
+        assert!((last..=last + 1).contains(&found), "{found} at {frame}");
+    }
+}
+
 /// So many files are not read at once, so the picture is drawn in stretches that are joined.
 #[tokio::test]
 async fn many_clips_are_joined_without_a_seam() {

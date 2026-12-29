@@ -385,3 +385,64 @@ async fn an_earlier_file_is_there_until_the_new_one_is_whole() {
     assert!(seen > 2);
     assert_eq!(Pictures::of(&made).count(), 120);
 }
+
+/// Files that were only half copied. Each says of itself that it is whole, or did so when it was
+/// brought into the project.
+#[tokio::test]
+async fn a_file_that_breaks_off_is_named_where_a_clip_needs_the_rest() {
+    let helper = helper(&[]).await;
+    let front = format!("{X264} -movflags +faststart");
+    let mut sounds = 0;
+    for (name, output) in [
+        ("a.mp4", front.as_str()),
+        ("b.mkv", X264),
+        ("c.ts", X264),
+        ("d.wav", ""),
+        ("e.m4a", "-c:a aac -b:a 256k -movflags +faststart"),
+        ("f.flac", ""),
+        ("g.mp3", "-c:a libmp3lame -b:a 192k"),
+    ] {
+        let mut film = Film::new();
+        let is_sound = !output.contains("264");
+        let source = if is_sound {
+            sounds += 1;
+            film.file(name, MediaKind::Audio, |to| {
+                let plain = to.with_file_name("plain.wav");
+                // Noise, so that all of it takes room.
+                let noise = (0..192_000_u32).map(|n| (n.wrapping_mul(40_503) >> 3) as i16 / 4);
+                write_wav(&plain, &noise.collect::<Vec<_>>());
+                ffmpeg(&[&plain], output, to);
+            })
+        } else {
+            film.numbered(name, 120, RATE, output)
+        };
+        let item = film.document.project.media.last_mut().unwrap();
+        (item.length, item.has_audio) = (Some(120), is_sound);
+        let file = film.folder().join("media").join(name);
+        let bytes = fs::read(&file).unwrap();
+        fs::write(&file, &bytes[..bytes.len() * 2 / 5]).unwrap();
+        let expected = format!(
+            "“{name}” breaks off before the end of a clip that uses it. It may be damaged, or \
+             only a part of it was copied. Put a whole copy in its place, or shorten the clip."
+        );
+        // Past the place where it breaks off, across it, and before it.
+        for (trim_start, length, is_whole) in [(90, 20, false), (10, 90, false), (5, 20, true)] {
+            let part = Clip {
+                trim_start,
+                ..clip(source, 0, length)
+            };
+            film.document.project.tracks.clear();
+            film.track(TrackKind::Footage, vec![part]);
+            let done = film.export_with(&helper).await;
+            match done {
+                Ok(_) => assert!(is_whole, "{name} from {trim_start}"),
+                Err(error) => {
+                    assert!(!is_whole, "{name} from {trim_start}: {error}");
+                    assert_eq!(error.to_string(), expected);
+                    assert_clean(&mut film, &[]);
+                }
+            }
+        }
+    }
+    assert_eq!(sounds, 4);
+}

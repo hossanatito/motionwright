@@ -13,6 +13,7 @@ mod plan;
 mod run;
 mod sound;
 mod timing;
+mod whole;
 
 pub use error::ExportError;
 pub use plan::{ExportPlan, Layer, Matte, Missing, Shown, Size, SoundPiece, Source, plan};
