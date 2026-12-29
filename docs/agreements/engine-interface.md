@@ -1,0 +1,210 @@
+# The engine interface
+
+An engine turns a graphic's source into pictures. HyperFrames is the first; Remotion and community engines connect the same way. This document says what an engine must do. The types are in `packages/engine-api/src/types.ts`, and the tests in `packages/engine-api/src/conformance.ts` hold an engine to it.
+
+The interface version is 1 (`ENGINE_API_VERSION`). An engine's manifest names the version it was written for.
+
+## Words used here
+
+- **Frame.** Time is counted in whole frames, starting at 0. A graphic of length 90 has frames 0 to 89. A frame rate is a fraction: 30 is `{ "num": 30, "den": 1 }`.
+- **The graphic's folder.** The folder in `graphics/` that holds one graphic. The app owns `graphic.json` in it. Everything else in it belongs to the graphic; the engine writes only in `src/`.
+- **The context.** Every call that does work receives the app's own Chrome, FFmpeg and ffprobe, a folder to work in (`workDir`), and `log`.
+
+## What an engine provides
+
+An engine is an object with a manifest and six abilities.
+
+| | Receives | Gives back |
+| --- | --- | --- |
+| `manifest` | | `id`, `name`, `version`, `engineVersion`, `apiVersion: 1`, `license`. The id is written like a setting's id and never changes. Project files store it with `version`, the plugin's own; `engineVersion` is that of the engine inside |
+| `create` | The graphic's folder, a length, a frame rate, perhaps the name of a template | Nothing. The new source is in `src/` |
+| `describe` | The graphic's folder and a frame rate | The length, the editable settings, and any problems in the source |
+| `preparePreview` | A target | A folder to serve and the page in it to open |
+| `render` | A target, a range of frames, a format, where to write | How many frames it wrote |
+| `still` | A target, one frame, where to write | Nothing. A transparent PNG is at `output` |
+| `guide` | | Markdown that teaches the AI to write graphics for this engine |
+
+A **target** is what to draw: the graphic's folder, the project's folder, the setting values, the size and the frame rate.
+
+### Rules for every ability
+
+- Only `create` writes to the graphic's folder, and only to `src/`. Everything else goes in `workDir` or at `output`.
+- The app owns `workDir`. An engine deletes its own temporary files there when a call ends, and leaves prepared previews alone.
+- Chrome is always the app's. An engine may use other programs that it ships itself, as Remotion does its own FFmpeg, but it never downloads one.
+- Any path may contain spaces and non-English letters.
+- Calls may overlap, for the same graphic or for different ones.
+- When a call ends, whether it finished, failed or was cancelled, it leaves no program running. An engine that keeps a pool of browsers must turn it off or empty it.
+
+### Describing
+
+A broken source is not a crash. `describe` reports it as a problem with severity `error` and a message a person can act on, with the file and line if known. A length is at least 1, as `graphic.json` requires. If the source is too broken to give one, the description has no length, and has an error that says why.
+
+### Settings and values
+
+A setting has the same JSON shape here as in `graphic.json`, and `project-format.md` gives the rules for it. The app refuses a graphic that breaks them, so the engine tests check them:
+
+- An `id` is 1 to 64 letters, digits, `.`, `-` or `_`, and does not start with a dot. No two settings share one.
+- Numbers are finite, `min` is not above `max`, and `step` is above zero.
+- A choice has at least one option, and no option twice.
+- A default fits its own setting: within `maxLength` or `min` to `max`, one of the options, a colour as `#RRGGBB` or `#RRGGBBAA`, a path that stays inside its folder.
+
+`values` holds values by setting id. A setting that is missing from it uses its default. The app checks values against their settings before the engine sees them.
+
+The value of an `image` setting is a path with forward slashes:
+
+| Value | Meaning |
+| --- | --- |
+| `media/logo.png` | A file in the project's media folder: `projectFolder` + `media/logo.png` |
+| `src/mark.png`, or any other path | A file in the graphic's own folder: `folder` + the path |
+| `""` | No picture. A default of `null` means the same |
+
+### Rendering
+
+- `from` is included and `to` is not: 5 to 15 is ten frames.
+- The app asks `render` and `still` only for frames inside the graphic, 0 to its length less 1. Where a clip is longer, the app repeats the last frame itself.
+- The background is transparent, in renders and in stills.
+- Alpha is straight, not premultiplied. Video colour is BT.709. A render has no sound track.
+- A video file has the frame rate that was asked for, exactly: 30000/1001 is not 30.
+- The folder that holds `output` exists. A file already at `output` is replaced.
+
+| Format | `output` is |
+| --- | --- |
+| `prores4444` | A `.mov` file, ProRes 4444 with transparency |
+| `webm-alpha` | A `.webm` file, VP9 or VP8 with transparency |
+| `png-sequence` | A folder the engine makes, holding one PNG for each frame and nothing else. Sorting the names gives the frame order |
+
+- `progress(done, total)` counts frames. `total` is the number asked for, `done` never goes down, and the last report is `total` of `total`.
+- When `signal` is aborted, `render` and `still` reject with an error whose `name` is `RenderCancelled`, within 5 seconds, and leave nothing at `output`. This holds until the moment they end, so also while the last frame is being stored. If the signal is already aborted, they do not begin. Trouble with cleaning up, such as a file Windows still holds, is logged and does not replace that error. `RenderCancelled` is exported from `@motionwright/engine-api`. It is recognised by name because a plugin may carry its own copy of the class.
+
+A person who presses Cancel should see it work at once. 5 seconds is the limit for a slow machine, not the aim. What makes an engine slow to answer, and what to do about it:
+
+- **Chrome is asked to close.** On Windows it can agree and then stay. Puppeteer's `browser.close()` waits 5 seconds before it ends Chrome. Do not ask: end Chrome and every program it started at once, then wait until it is gone, for 2 seconds at most. Its profile is temporary, so nothing is lost. With Puppeteer, aborting the `signal` given to `launch` does this.
+- **The cancel is noticed only between steps.** Starting Chrome alone can take 15 seconds on a slow machine. Ending Chrome from the signal itself covers every step.
+- **A step does not notice that Chrome is gone.** If Chrome ends while Puppeteer is opening a page, Puppeteer can wait 30 seconds before it says so. Stop waiting for the step when Chrome's program ends.
+- **FFmpeg is asked to stop.** It does not heed a polite request while it waits for its next picture. End it with `SIGKILL`.
+- **A busy file is retried for long.** Windows can hold a file for a moment after its program has ended. Try again for a second or two, then log it. Node's own `maxRetries: 10` with `retryDelay: 100` can take over 5 seconds.
+- **The waits add up.** Limits of 2 seconds each for Chrome, FFmpeg and files can pass 5 seconds together. Start one clock at the cancel and let it end every wait, the one for Chrome to start included.
+- **A dropped step finishes later.** A picture still being written when the engine gives up on it can appear at `output` after `output` was deleted. Do not begin a write after a cancel. If one is under way, wait for it, then delete.
+
+`packages/engine-api/test/plain-engine/engine.ts` is an example. From the cancel, it gives programs and unfinished work 2 seconds and its files 3 seconds, then answers whatever happens. What has not stopped or been deleted by then is logged and left, so a program that cannot be ended, or a disk that takes over 2 seconds to write a picture, can still leave something behind.
+
+## The preview page
+
+The page follows; it never leads. It does not play by itself. The editor's clock says "show frame 10" and the page answers "frame 10 is showing". This is what keeps several engines, footage and sound together.
+
+`preparePreview` returns `{ root, entry }`. The app serves the folder `root` at an address of that preview's own and opens `entry`, a path inside it with forward slashes. Everything the page needs must be in `root`, including fonts, scripts and the pictures its settings name. The values are fixed when the page is made.
+
+**When something changes,** the app prepares the preview again, gives the frame its new address, and the new page says `ready` in its turn. `connectPreview` then sends it the last frame that was asked for, so it goes back to where the old page was. A last `shown` from the old page can still arrive after the editor has asked for the new one, so the editor disregards `shown` from then until the next `ready`.
+
+**A preview's `root` lasts until the app deletes it.** The app does that when the preview has been replaced or closed. Each call gives a new folder inside `workDir`. An engine never deletes or reuses an earlier one, because a page may still be loading from it.
+
+### Messages
+
+| From | Message | Meaning |
+| --- | --- | --- |
+| Editor | `{ "mw": 1, "type": "show", "frame": 10 }` | Show this frame |
+| Page | `{ "mw": 1, "type": "ready", "length": 90 }` | Any frame can now be drawn |
+| Page | `{ "mw": 1, "type": "shown", "frame": 10 }` | This frame has been drawn |
+| Page | `{ "mw": 1, "type": "problem", "message": "…" }` | Something went wrong |
+
+- `ready` is sent once by each page, after fonts and pictures have loaded.
+- `shown` is sent once the frame is on the page as the browser paints it. After the drawing settles, the page waits for one `requestAnimationFrame`, posts itself a task from inside it, and sends `shown` from that task. The animation frame's callback runs before layout and paint; the task runs after them. Waiting for a second animation frame would be too slow.
+- If several `show` messages arrive while a frame is being drawn, only the newest is drawn next. The others get no answer.
+- A frame past the end shows the last frame, and `shown` names the frame that was drawn. Asking a 90-frame graphic for frame 200 is answered with `shown` 89.
+- If drawing a frame fails, the page sends `problem` in place of `shown`, and later frames still work.
+- A frame looks the same whichever frame was shown before it.
+- Each side ignores messages it cannot read. The page listens only to its parent window, and the editor only to the window of its own preview frame. The editor must check the window and not the origin: every isolated page has the origin `"null"`.
+- The newest frame asked for wins, on both sides, also when it is asked for before the page is ready.
+- **The editor sets a time limit** for `ready` and for `shown`, and says that the preview does not work when it passes. A page can fail without a word: a script that does not load cannot report it. Chrome also stops animation frames in a hidden preview, so the limit counts only while the preview can be seen.
+
+### The two files that speak them
+
+An engine does not write these messages itself. In the page:
+
+```js
+import { followHost, reportProblem } from "@motionwright/engine-api/follow-page";
+
+try {
+  await document.fonts.ready;
+  followHost({
+    length: 90,
+    showFrame(frame) {
+      // Draw it. Return a promise if drawing takes time.
+    },
+  });
+} catch (error) {
+  reportProblem(error);
+}
+```
+
+`followHost` reports a `showFrame` that fails. `reportProblem` is for whatever goes wrong before that.
+
+In the editor, connect before setting the frame's address:
+
+```js
+import { connectPreview } from "@motionwright/engine-api/follow-host";
+
+const preview = connectPreview(frame, { onReady, onShown, onProblem });
+frame.src = address;
+preview.show(10); // kept, and sent whenever a page says it is ready
+preview.close();
+```
+
+Neither file depends on anything. They are TypeScript, written so that removing the types leaves plain browser JavaScript: bundle them, or strip their types with Node's `stripTypeScriptTypes`.
+
+## The sandbox
+
+Graphics are untrusted. The preview frame has `sandbox="allow-scripts"` and never `allow-same-origin`, so the page has no address of its own, no storage, and no way to reach the app. The app serves it like this:
+
+- Each prepared preview has its own address, which serves its `root` and nothing else.
+- Every file is sent with `Access-Control-Allow-Origin: *`. Without it an isolated page cannot load its own fonts or script modules.
+- Every page is sent with this policy:
+
+```
+default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval'; object-src 'none'; base-uri 'self'; form-action 'none'
+```
+
+- The editor's own policy lists only the graphics' addresses in `frame-src`, so a page cannot send its frame elsewhere.
+
+**The policy alone does not cut a page off from the network.** Tried in Chrome 159: a `preconnect` link, a WebRTC connection, and a page that tries to leave for another address each reach a server of the page's choosing, although nothing is loaded from it. The app must also block the network below the page. The tests' Chrome does it with three switches, and all are needed:
+
+| Switch | Stops |
+| --- | --- |
+| `--proxy-server=http://127.0.0.1:9` | Connections, by sending them to a proxy that does not exist. `127.0.0.1` itself still works |
+| `--webrtc-ip-handling-policy=disable_non_proxied_udp` | WebRTC's UDP packets, which go around a proxy |
+| `--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1` | Name lookups. WebRTC looks up the name of a TURN server reached over TCP even with the other two, and a graphic could put data in that name |
+
+A test in `packages/engine-api/test/follow.test.ts` counts the UDP packets and name lookups that WebRTC gets out of Chrome with and without them. The similar switch `--force-webrtc-ip-handling-policy` had no effect in Chrome 159. None of the three has been tried in WebView2, whose version changes on its own: the app needs the same test there.
+
+Renders run with the same limits.
+
+## Testing an engine
+
+Add a test file to the engine's package and run it with Vitest:
+
+```ts
+import { defineEngineTests, testContext } from "@motionwright/engine-api/conformance";
+import { myEngine } from "../src/index.js";
+
+defineEngineTests("my engine", async () => ({
+  engine: myEngine,
+  ctx: testContext(),
+  template: "engine-test", // may be left out
+}));
+```
+
+`testContext()` finds Chrome, FFmpeg and ffprobe in the usual places. To choose others, set `MW_CHROME_PATH`, `MW_FFMPEG_PATH` and `MW_FFPROBE_PATH`. If one is missing the suite fails and names it; it never skips. Name the real programs, not launchers for them: some Windows installers put a small `ffmpeg.exe` on PATH that starts the real one, and stopping it leaves the real one running. FFmpeg needs the `libvpx-vp9`, `prores_ks` and `png` encoders, which the common builds have.
+
+The suite works on a graphic made from `template`, so an engine can have a template just for this. If it is left out, the suite uses what `create` makes when no template is named. With its default settings, that graphic must:
+
+- leave part of the picture empty,
+- look different on every frame from 5 to 20,
+- have a text setting and an image setting that both show on frame 10.
+
+`packages/engine-api/test/plain-engine` is the smallest engine that passes, and a good place to start reading. It is for tests only.
+
+The graphic made when no template is named is always tested a little, with a short render at 29.97 frames a second.
+
+The check for programs left running follows them from the test's own process. It relies on Vitest running each test file in a process of its own, as it does unless told otherwise, and it cannot see a program that has cut itself loose from the one that started it.
+
+Some rules above are for the engine's author to keep, because the suite does not check them: a render cannot reach the network, alpha is straight, colour is BT.709, there is no sound track, a file already at `output` is replaced, earlier previews are left alone, and fonts have loaded before `ready`. How the messages behave is tested in `packages/engine-api/test/follow.test.ts`; an engine that uses `followHost` has that behaviour already.

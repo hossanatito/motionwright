@@ -1,0 +1,11 @@
+{
+  "identifier": "default",
+  "description": "What the main window may do.",
+  "windows": ["main"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-app-status",
+    "allow-retry-helper"
+  ]
+}

@@ -1,0 +1,67 @@
+{
+  "formatVersion": 1,
+  "id": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01",
+  "name": "Title",
+  "engine": { "id": "hyperframes", "version": "0.1.0" },
+  "length": 90,
+  "settings": [
+    {
+      "id": "headline",
+      "label": "Headline",
+      "group": "text",
+      "type": "text",
+      "default": "Hello",
+      "maxLength": 80
+    },
+    {
+      "id": "size",
+      "label": "Text size",
+      "group": "other",
+      "type": "number",
+      "default": 96,
+      "min": 24,
+      "max": 200,
+      "step": 1
+    },
+    {
+      "id": "spacing",
+      "label": "Letter spacing",
+      "group": "other",
+      "type": "number",
+      "default": 0.5
+    },
+    {
+      "id": "accent",
+      "label": "Accent colour",
+      "group": "colour",
+      "type": "colour",
+      "default": "#FF6600"
+    },
+    { "id": "shadow", "label": "Shadow", "group": "other", "type": "toggle", "default": true },
+    {
+      "id": "align",
+      "label": "Alignment",
+      "group": "other",
+      "type": "choice",
+      "default": "centre",
+      "options": [{ "value": "left", "label": "Left" }, { "value": "centre", "label": "Centre" }]
+    },
+    { "id": "font", "label": "Font", "group": "font", "type": "font", "default": "Inter" },
+    { "id": "logo", "label": "Logo", "group": "other", "type": "image", "default": null },
+    {
+      "id": "delay",
+      "label": "Delay in frames",
+      "group": "timing",
+      "type": "number",
+      "default": 0,
+      "min": 0
+    }
+  ],
+  "values": {
+    "headline": "Meet MotionWright",
+    "size": 120,
+    "shadow": false,
+    "logo": "media/logo.png"
+  },
+  "editedByHand": ["headline", "size"]
+}

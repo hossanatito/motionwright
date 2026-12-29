@@ -1,0 +1,111 @@
+name: Windows app
+
+on:
+  push:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  installer:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      # With no toolchain named, rustup installs what rust-toolchain.toml asks for.
+      - name: Install Rust
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      # The pnpm version comes from packageManager in package.json.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Build the installer
+        id: build
+        run: pnpm --filter @motionwright/desktop tauri build --bundles nsis
+
+      # Once the app is built, every check runs even if an earlier one failed, because each
+      # says something different about what went wrong.
+      - name: Start the built app as a user would
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: >
+          ./apps/desktop/scripts/windows/check-window.ps1 target/release/MotionWright.exe
+          windows-checks/built/desktop.png
+
+      # The folder has a space and an accented letter, as a user's own folder can.
+      - name: Install the app
+        id: install
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: |
+          $folder = Join-Path $env:RUNNER_TEMP 'Zoë Smith\MotionWright'
+          $installer = (Get-Item target/release/bundle/nsis/*-setup.exe).FullName
+          # The installer needs /D last and without quotes.
+          $install = Start-Process $installer -ArgumentList '/S', "/D=$folder" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "The installer ended with $($install.ExitCode)." }
+          Get-ChildItem $folder -Recurse | Select-Object Length, FullName | Format-Table -AutoSize
+          foreach ($file in 'MotionWright.exe', 'LICENSE.txt', 'runtime\node.exe', 'runtime\node-LICENSE.txt', 'runtime\helper.mjs') {
+            if (-not (Test-Path "$folder\$file")) { throw "The installer left out $file." }
+          }
+          "INSTALLED_APP=$folder\MotionWright.exe" >> $env:GITHUB_ENV
+
+      - name: Start the installed app as a user would
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        timeout-minutes: 5
+        run: >
+          ./apps/desktop/scripts/windows/check-window.ps1 $env:INSTALLED_APP
+          windows-checks/installed/desktop.png
+
+      # This opens WebView2's debugging port, which smoke.mjs reads the window through. It is a
+      # setting of this machine, not of the app. The runner is an administrator, and WebView2
+      # ignores the usual WEBVIEW2_* variables for programs that an administrator runs.
+      - name: Let the checks read the app's window
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item $policy -Force | Out-Null
+          New-ItemProperty $policy -Name MotionWright.exe -Value '--remote-debugging-port=9222' | Out-Null
+
+      - name: Check the built app
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 10
+        run: >
+          node apps/desktop/scripts/smoke.mjs target/release/MotionWright.exe
+          --devtools-port 9222 --screenshots windows-checks/built
+
+      - name: Check the installed app
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        timeout-minutes: 10
+        run: >
+          node apps/desktop/scripts/smoke.mjs $env:INSTALLED_APP
+          --devtools-port 9222 --screenshots windows-checks/installed
+
+      - name: Attach the installer
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: MotionWright-Windows-installer${{ job.status != 'success' && '-CHECKS-FAILED' || '' }}
+          path: target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+
+      - name: Attach the pictures
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: Windows-app-pictures
+          path: windows-checks
+          if-no-files-found: ignore

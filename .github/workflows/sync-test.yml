@@ -1,0 +1,285 @@
+name: Sync test
+
+on:
+  push:
+    paths:
+      - spikes/sync-test/**
+      - .github/workflows/sync-test.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  HYPERFRAMES_NO_TELEMETRY: 1
+  DO_NOT_TRACK: 1
+  # The runner has Chrome already; no package may fetch another.
+  PUPPETEER_SKIP_DOWNLOAD: 1
+
+defaults:
+  run:
+    shell: pwsh
+    working-directory: spikes/sync-test
+
+jobs:
+  # Renders with both engines and exports, which proves both work on Windows.
+  material:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    outputs:
+      app-ready: ${{ steps.app.outputs.ready }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: See whether the app is there to build
+        id: app
+        run: |
+          $ready = (Test-Path src-tauri).ToString().ToLower()
+          "ready=$ready" >> $env:GITHUB_OUTPUT
+          if ($ready -eq 'false') {
+            Write-Host '::notice title=App skipped::spikes/sync-test/src-tauri does not exist yet, so only the material is made.'
+          }
+
+      # Chocolatey puts a launcher on PATH. The tools are pointed at the real program,
+      # because stopping a launcher would leave FFmpeg running.
+      - name: Install FFmpeg
+        run: |
+          choco install ffmpeg -y --no-progress
+          $real = Get-ChildItem "$env:ChocolateyInstall\lib" -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          if (-not $real) { throw "ffmpeg.exe not found" }
+          Write-Host (& $real.FullName -version)[0]
+          "MW_FFMPEG_PATH=$($real.FullName)" >> $env:GITHUB_ENV
+
+      - name: Find Chrome
+        run: |
+          $chrome = @($env:ProgramFiles, ${env:ProgramFiles(x86)}) |
+            ForEach-Object { Join-Path $_ 'Google\Chrome\Application\chrome.exe' } |
+            Where-Object { Test-Path $_ } |
+            Select-Object -First 1
+          if (-not $chrome) { throw "chrome.exe not found" }
+          Write-Host "Chrome $((Get-Item $chrome).VersionInfo.ProductVersion) at $chrome"
+          "MW_CHROME_PATH=$chrome" >> $env:GITHUB_ENV
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: spikes/sync-test/package-lock.json
+
+      - run: npm ci
+      - run: npm test
+
+      # Rendering takes most of this job, so a push that only changes the app reuses the last material.
+      - name: Look for finished material
+        id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: spikes/sync-test/app/public/material
+          key: sync-material-60-${{ hashFiles('spikes/sync-test/tools/**', 'spikes/sync-test/graphics/**', 'spikes/sync-test/package-lock.json') }}
+
+      - name: Make 60 seconds of material
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: node tools/build-material.mjs --seconds 60 --out app/public/material
+
+      - name: Check the material
+        run: node tools/check-material.mjs app/public/material --seconds 60
+
+      - name: Keep the material for later runs
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: spikes/sync-test/app/public/material
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      - uses: actions/upload-artifact@v7
+        # Also when the check failed: the pictures and videos show what went wrong.
+        if: always()
+        with:
+          name: sync-test-material
+          path: spikes/sync-test/app/public/material
+          if-no-files-found: ignore
+          retention-days: 7
+          compression-level: 0
+
+  # Builds the app and runs it. GitHub's machines have no graphics card, so its verdict
+  # here is shown but fails nothing: the result that counts is the one on the owner's PC.
+  app:
+    needs: material
+    if: needs.material.outputs.app-ready == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      REPORT_FOLDER: ${{ github.workspace }}\sync-test-report
+    steps:
+      - uses: actions/checkout@v7
+
+      # With no toolchain named, rustup installs what rust-toolchain.toml asks for.
+      - name: Install Rust
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: spikes/sync-test/src-tauri
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: spikes/sync-test/package-lock.json
+
+      - run: npm ci
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: sync-test-material
+          path: spikes/sync-test/app/public/material
+
+      - name: Test the Windows program
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+
+      - name: Build the installer
+        run: npx tauri build --bundles nsis
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: MotionWright-Sync-Test-installer
+          path: spikes/sync-test/src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+
+      # As the owner will have it: installed, and here in a folder with a space and an accent.
+      - name: Install the app
+        timeout-minutes: 5
+        run: |
+          $programs = @(Get-ChildItem src-tauri/target/release -Filter *.exe)
+          if ($programs.Count -ne 1) { throw "Expected one built program, found $($programs.Count): $($programs.Name -join ', ')" }
+          $installers = @(Get-ChildItem src-tauri/target/release/bundle/nsis -Filter *-setup.exe)
+          if ($installers.Count -ne 1) { throw "Expected one installer, found $($installers.Count): $($installers.Name -join ', ')" }
+
+          $folder = Join-Path $env:RUNNER_TEMP 'Zoë Smith\Sync Test'
+          # The installer needs /D last and without quotes.
+          $install = Start-Process $installers[0].FullName -ArgumentList '/S', "/D=$folder" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "The installer ended with $($install.ExitCode)." }
+          Get-ChildItem $folder -Recurse | Select-Object Length, FullName | Format-Table -AutoSize
+          foreach ($file in $programs[0].Name, 'material\footage.mp4', 'material\preview\remotion\index.html', 'licences\THIRD-PARTY-LICENCES.txt') {
+            if (-not (Test-Path "$folder\$file")) { throw "The installer left out $file." }
+          }
+          if (Test-Path "$folder\material\export.mp4") { throw 'The installer carries export.mp4, which the app does not use.' }
+          "INSTALLED_APP=$folder\$($programs[0].Name)" >> $env:GITHUB_ENV
+
+      - name: Run the installed app
+        timeout-minutes: 15
+        run: |
+          New-Item $env:REPORT_FOLDER -ItemType Directory -Force | Out-Null
+          $report = Join-Path $env:REPORT_FOLDER 'report.json'
+
+          $test = Start-Process $env:INSTALLED_APP -ArgumentList '--auto', "`"$report`"" -PassThru
+          $null = $test.Handle # without this, PowerShell loses the exit code
+          $finished = $test.WaitForExit(10 * 60 * 1000)
+          if (-not $finished) { taskkill /PID $test.Id /T /F }
+
+          if (-not $finished) { throw 'The test did not end within 10 minutes.' }
+          if (-not (Test-Path $report)) { throw "The test ended with $($test.ExitCode) and wrote no report." }
+          if ($test.ExitCode -ne 0) { throw "The test wrote a report but ended with $($test.ExitCode)." }
+          $written = Get-Content $report -Raw | ConvertFrom-Json
+          foreach ($part in $written.runs.live, $written.runs.swapped, $written.jumpTest) {
+            if ($null -eq $part.files) { throw 'The report does not say how the files were answered.' }
+            if (-not $part.windowThread.count) { throw 'The report does not say whether the window''s thread was held up.' }
+          }
+
+      # Short, because this machine decodes in software either way: it can show that the argument
+      # reaches the second window's browser and which decoder that used, not what freezes a video.
+      - name: Find the cause, in short
+        timeout-minutes: 12
+        run: |
+          $report = Join-Path $env:REPORT_FOLDER 'cause.json'
+          $test = Start-Process $env:INSTALLED_APP -ArgumentList '--auto', "`"$report`"", '--find-cause', '--rounds', '1', '--seconds', '6' -PassThru
+          $null = $test.Handle # without this, PowerShell loses the exit code
+          $finished = $test.WaitForExit(10 * 60 * 1000)
+          if (-not $finished) { taskkill /PID $test.Id /T /F }
+
+          $text = Join-Path $env:REPORT_FOLDER 'cause.txt'
+          if (Test-Path $text) { Get-Content $text -Encoding utf8 | ForEach-Object { Write-Host $_ } }
+          if (-not $finished) { throw 'Finding the cause did not end within 10 minutes.' }
+          if (-not (Test-Path $report)) { throw "It ended with $($test.ExitCode) and wrote no report." }
+          if ($test.ExitCode -ne 0) { throw "It wrote a report but ended with $($test.ExitCode)." }
+          if (-not (Test-Path $text)) { throw 'Nothing was saved after the runs.' }
+          if ((Get-Item $text).Length -ge 40000) { throw "The text to copy has $((Get-Item $text).Length) bytes." }
+
+          $cause = Get-Content $report -Raw -Encoding utf8 | ConvertFrom-Json
+          if ($cause.stopped) { throw "It ended early: $($cause.stopped)" }
+          if ($cause.keptAwake -ne $true) { throw 'The computer was not kept awake.' }
+          if ($cause.checks.now.argument -ne $false) { throw 'The main window should run without the argument for software decoding.' }
+          $software = $cause.checks.software
+          if ($software.argument -ne $true) { throw 'The argument for software decoding is not in the second browser''s process.' }
+          if ($software.powerEfficient -ne $false) { throw "The second browser calls its decoding power efficient: '$($software.powerEfficient)'." }
+          foreach ($kind in 'live', 'live-software', 'rendered') {
+            $runs = @($cause.runs | Where-Object kind -eq $kind)
+            if ($runs.Count -ne 1) { throw "Expected one run of $kind, found $($runs.Count)." }
+            if ($runs[0].outcome -eq 'unusable') { throw "The run of $kind could not be used: $($runs[0].problem)" }
+            if (-not $runs[0].decoder.name) { throw "The browser did not name the decoder of the $kind run." }
+          }
+          foreach ($decoder in $software.decoder, ($cause.runs | Where-Object kind -eq 'live-software').decoder) {
+            if (-not $decoder.name -or $decoder.hardware -ne $false) { throw "The footage was not shown to be decoded in software: $($decoder | ConvertTo-Json -Compress)" }
+          }
+
+      - name: Show the result
+        if: always()
+        run: |
+          $file = Join-Path $env:REPORT_FOLDER 'report.json'
+          if (-not (Test-Path $file)) {
+            '## Sync test: no report was written' >> $env:GITHUB_STEP_SUMMARY
+            exit 0
+          }
+          $report = Get-Content $file -Raw | ConvertFrom-Json
+          $live = $report.runs.live
+          $swapped = $report.runs.swapped
+          $worstPicture = { param($run) ($run.pictureChecks.differentShare | Measure-Object -Maximum).Maximum }
+          $worstSpread = { param($run) ($run.playingChecks.spread | Measure-Object -Maximum).Maximum }
+          $unread = { param($run) @($run.playingChecks | Where-Object { $null -eq $_.spread }).Count }
+          $lines = @(
+            "## Sync test: $($report.verdict)"
+            ''
+            'GitHub''s machines have no graphics card, so this verdict is only a first look. The one that counts comes from the owner''s PC.'
+            ''
+            '| | Live pages | Rendered versions |'
+            '| --- | --- | --- |'
+            "| Passed | $($live.pass) | $($swapped.pass) |"
+            "| Worst gap in frames: footage | $($live.worstGapFrames.footage) | $($swapped.worstGapFrames.footage) |"
+            "| Worst gap in frames: HyperFrames | $($live.worstGapFrames.hyperframes) | $($swapped.worstGapFrames.hyperframes) |"
+            "| Worst gap in frames: Remotion | $($live.worstGapFrames.remotion) | $($swapped.worstGapFrames.remotion) |"
+            "| Worst gap between two layers | $($live.worstBetweenLayers) | $($swapped.worstBetweenLayers) |"
+            "| Moments over one frame | $($live.samplesOverOneFrame) of $($live.samples) | $($swapped.samplesOverOneFrame) of $($swapped.samples) |"
+            "| Separate stretches of those, and the longest in ms | $($live.offStretches.count), $($live.offStretches.longestMs) | $($swapped.offStretches.count), $($swapped.offStretches.longestMs) |"
+            "| Measuring began at frame | $($live.measuredFrom) | $($swapped.measuredFrom) |"
+            "| Window drawn, times a second | $($live.drawnHz) | $($swapped.drawnHz) |"
+            "| Frames shown | $($live.framesShown) of $($live.framesExpected) | $($swapped.framesShown) of $($swapped.framesExpected) |"
+            "| Sound drift in ms | $($live.soundDriftMs) | $($swapped.soundDriftMs) |"
+            "| Clicks sent to the sound output on time | $($live.soundClicks.heard) of $($live.soundClicks.expected) | $($swapped.soundClicks.heard) of $($swapped.soundClicks.expected) |"
+            "| Footage video off by, in frames, on average and at most | $($live.steering.footage.averageOffsetFrames), $($live.steering.footage.largestOffsetFrames) | $($swapped.steering.footage.averageOffsetFrames), $($swapped.steering.footage.largestOffsetFrames) |"
+            "| Its changes of speed, and its jumps | $($live.steering.footage.rateChanges), $($live.steering.footage.seeks) | $($swapped.steering.footage.rateChanges), $($swapped.steering.footage.seeks) |"
+            "| Slowest answer for a file, in ms | $(($live.files.slowestMs | Measure-Object -Maximum).Maximum) | $(($swapped.files.slowestMs | Measure-Object -Maximum).Maximum) |"
+            "| Widest spread in one photograph, in frames | $(& $worstSpread $live) | $(& $worstSpread $swapped) |"
+            "| Photographs with a layer that could not be read | $(& $unread $live) | $(& $unread $swapped) |"
+            "| Largest difference from the export, as a share of the picture | $(& $worstPicture $live) | $(& $worstPicture $swapped) |"
+            ''
+            "Build $($report.build), $($report.startedAt). Window: $($report.window.width)×$($report.window.height) at scaling $($report.window.scaling)."
+            "Screen: $($report.refreshHz) Hz. Machine: $($report.machine.cpu); $($report.machine.gpu); $($report.machine.memoryGb) GB; $($report.machine.os); WebView2 $($report.machine.webview)."
+          )
+          if (-not $report.valid) {
+            $lines += @('', 'The run is not valid because:') + @($report.invalidReasons | ForEach-Object { "- $($_.reason) $($_.advice)" })
+          }
+          foreach ($run in @(@('live pages', $live), @('rendered versions', $swapped))) {
+            if ($run[1].problems) { $lines += @('', "Problems with the $($run[0]):") + @($run[1].problems | ForEach-Object { "- $_" }) }
+          }
+          $lines >> $env:GITHUB_STEP_SUMMARY
+          # Also in the log, for anyone who can read only that.
+          $lines | ForEach-Object { Write-Host $_ }
+          Write-Host 'The whole report:'
+          Write-Host ($report | ConvertTo-Json -Depth 10 -Compress)
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: sync-test-report
+          path: sync-test-report
+          if-no-files-found: ignore

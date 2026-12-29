@@ -1,0 +1,16 @@
+[package]
+name = "mw-project"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+specta = { version = "=2.0.0-rc.29", optional = true, features = ["derive", "uuid1"] }
+thiserror.workspace = true
+uuid.workspace = true
+
+[features]
+specta = ["dep:specta"]

@@ -1,0 +1,21 @@
+{
+  "name": "@motionwright/engine-api",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./follow-page": "./src/follow-page.ts",
+    "./follow-host": "./src/follow-host.ts",
+    "./conformance": "./src/conformance.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "puppeteer-core": "^26.3.0"
+  }
+}

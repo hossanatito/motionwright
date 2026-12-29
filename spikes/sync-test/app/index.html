@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>MotionWright Sync Test</title>
+  </head>
+  <body>
+    <main class="panel" data-screen="start" hidden>
+      <h1>Sync test</h1>
+      <p>
+        This checks whether graphics, footage and sound stay together on this computer. It takes a little over three minutes. You will see the
+        same one-minute video twice, and hear a click every second. At the end the video jumps about for some seconds without sound.
+      </p>
+      <p>Please leave the window alone until the result appears: do not move it, make it smaller or put another window over it.</p>
+      <p id="muted" class="warning" role="status" hidden>
+        Windows' sound is off or at zero volume. Please turn it up first, so that you can hear whether the clicks fit the picture.
+      </p>
+      <button id="start" class="main" type="button">Start the test</button>
+      <section class="second">
+        <h2>Did the video freeze?</h2>
+        <p>
+          This plays the same minute 15 times, in three different ways, to find out which part stops the video. It takes about 17 minutes
+          and needs nobody. The sound may be off. One time may not be enough; the result says when to run it once more.
+        </p>
+        <button id="find" type="button">Find the cause</button>
+      </section>
+    </main>
+
+    <section class="test" data-screen="test" hidden>
+      <div class="room"><div id="stage"></div></div>
+      <div class="bar">
+        <progress id="progress" max="1" value="0" aria-label="Test progress"></progress>
+        <span id="doing"></span>
+        <video id="pulse" muted playsinline aria-hidden="true"></video>
+      </div>
+    </section>
+
+    <main class="panel" data-screen="result" hidden>
+      <h1 id="verdict"></h1>
+      <table id="table" hidden></table>
+      <div id="lead"></div>
+      <section id="why" hidden>
+        <h2>Why it does not count</h2>
+        <ul id="reasons"></ul>
+      </section>
+      <div class="buttons">
+        <button id="copy" class="main" type="button">Copy result</button>
+        <button id="save" type="button">Save result</button>
+        <button id="again" type="button">Run it again</button>
+      </div>
+      <p id="said" role="status"></p>
+      <h2>Measurements</h2>
+      <ul id="measurements"></ul>
+      <p id="computer"></p>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

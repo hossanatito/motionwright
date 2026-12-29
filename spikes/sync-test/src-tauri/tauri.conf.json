@@ -1,0 +1,36 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "productName": "MotionWright Sync Test",
+  "mainBinaryName": "MotionWright Sync Test",
+  "identifier": "org.motionwright.synctest",
+  "build": {
+    "beforeBuildCommand": "npm run build:page && node app/installer-files.mjs",
+    "frontendDist": "../app/dist"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": {
+        "default-src": "'self'",
+        "connect-src": "ipc: http://ipc.localhost material: http://material.localhost graphic: http://graphic.localhost",
+        "media-src": "material: http://material.localhost",
+        "frame-src": "graphic: http://graphic.localhost",
+        "img-src": "'self' data:",
+        "object-src": "'none'",
+        "base-uri": "'none'",
+        "form-action": "'none'"
+      }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "publisher": "MotionWright",
+    "copyright": "MotionWright contributors",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.ico"],
+    "resources": { "files/material/": "material/", "files/licences/": "licences/" },
+    "windows": {
+      "nsis": { "installMode": "currentUser" }
+    }
+  }
+}

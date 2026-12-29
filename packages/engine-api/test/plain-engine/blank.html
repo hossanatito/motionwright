@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Blank graphic</title>
+<style>
+  body { margin: 0; overflow: hidden; }
+  #box { position: absolute; top: 30vh; width: 40vw; height: 30vh; background: #204080; }
+</style>
+</head>
+<body>
+<div id="box"></div>
+<script>
+  window.graphic = { length: 90, settings: [] };
+  window.showFrame = (n) => {
+    document.querySelector("#box").style.left = `${n / 4}vw`;
+  };
+</script>
+</body>
+</html>
