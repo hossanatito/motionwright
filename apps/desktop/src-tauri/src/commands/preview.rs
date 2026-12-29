@@ -143,7 +143,16 @@ impl Drop for Page {
 struct Renders {
     /// The next one is the last.
     waiting: Vec<Render>,
-    now: Option<(GraphicId, String, CancellationToken)>,
+    now: Option<Now>,
+}
+
+/// The render that is being made, or that is still stopping.
+struct Now {
+    graphic: GraphicId,
+    key: String,
+    given_up: CancellationToken,
+    /// Of its project. One that was opened again since has another.
+    closed: CancellationToken,
 }
 
 struct Render {
@@ -387,23 +396,21 @@ impl Previews {
         let mut renders = lock(&self.renders);
         let is_old = |render: &Render| render.look.graphic.id == id && render.look.key != key;
         renders.waiting.retain(|render| !is_old(render));
-        if let Some((now, now_key, given_up)) = &renders.now
-            && *now == id
-            && now_key != key
+        if let Some(now) = &renders.now
+            && now.graphic == id
+            && now.key != key
         {
-            given_up.cancel();
+            now.given_up.cancel();
         }
     }
 
     fn render_next(&self, render: Render) {
         let mut renders = lock(&self.renders);
         let (id, key) = (render.look.graphic.id, render.look.key.clone());
-        let is_now = renders
-            .now
-            .as_ref()
-            .is_some_and(|(now, now_key, given_up)| {
-                *now == id && *now_key == key && !given_up.is_cancelled()
-            });
+        let is_now = renders.now.as_ref().is_some_and(|now| {
+            let is_ending = now.given_up.is_cancelled() || now.closed.is_cancelled();
+            now.graphic == id && now.key == key && !is_ending
+        });
         if is_now {
             return;
         }
@@ -423,9 +430,11 @@ impl Previews {
             let next = {
                 let mut renders = lock(&self.renders);
                 let next = renders.waiting.pop();
-                renders.now = next.as_ref().map(|render| {
-                    let look = &render.look;
-                    (look.graphic.id, look.key.clone(), render.given_up.clone())
+                renders.now = next.as_ref().map(|render| Now {
+                    graphic: render.look.graphic.id,
+                    key: render.look.key.clone(),
+                    given_up: render.given_up.clone(),
+                    closed: render.project.closed(),
                 });
                 next
             };
@@ -768,7 +777,7 @@ mod tests {
     const PATIENCE: Duration = Duration::from_secs(30);
 
     /// Stands in for the helper. `how.json` beside it says what a render does, and may change
-    /// while it runs. It writes down each request in `asked.jsonl`, and answers one that is
+    /// while it runs. One that is cancelled takes `stopMs` to stop. It writes down each request in `asked.jsonl`, and answers one that is
     /// cancelled once its work has stopped, as the real one does.
     const HELPER: &str = r#"
         import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -803,7 +812,10 @@ mod tests {
               if (render === "refuse") throw new Error("This graphic takes too long to draw.");
               if (render === "empty") writeFileSync(request.output, "");
               if (render === "empty") return { frames: 0 };
-              if (cancelled.has(id) && render !== "deaf") throw new Error("cancelled");
+              if (cancelled.has(id) && render !== "deaf") {
+                await pause(how().stopMs ?? 0);
+                throw new Error("cancelled");
+              }
               if (!render) break;
               await pause(20);
             }
@@ -971,6 +983,18 @@ mod tests {
         async fn prepare(&self, id: GraphicId) -> Result<GraphicPreview, String> {
             let preparing = self.previews.prepare(&self.project, id);
             timeout(PATIENCE, preparing).await.expect("it should end")
+        }
+
+        async fn close(&self) {
+            let current = self.current.clone();
+            in_background(move || current.close()).await.unwrap();
+        }
+
+        /// Opens the project again that was closed.
+        async fn reopen(&mut self) {
+            let (current, folder) = (self.current.clone(), self.project.folder().to_owned());
+            in_background(move || current.open(&folder)).await.unwrap();
+            self.project = self.current.get().unwrap();
         }
 
         async fn told(&mut self) -> Told {
@@ -1330,8 +1354,7 @@ mod tests {
         let a = test.prepare(ids[0]).await.unwrap();
         test.prepare(ids[1]).await.unwrap();
         test.wait_until(|| test.renders().len() == 1).await;
-        let current = test.current.clone();
-        in_background(move || current.close()).await.unwrap();
+        test.close().await;
         test.wait_until(|| test.asked("job/cancel").len() == 1)
             .await;
         test.wait_until(|| test.previews_made().is_empty()).await;
@@ -1344,6 +1367,75 @@ mod tests {
         sleep(WAIT * 3).await;
         assert_eq!(test.renders().len(), 1);
         assert!(test.told.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_project_opened_again_gets_a_render_that_is_still_stopping() {
+        let mut test = Test::start(json!({ "render": "wait", "stopMs": 1500 }));
+        let id = test.add("Title");
+        let before = test.prepare(id).await.unwrap();
+        test.wait_until(|| test.renders().len() == 1).await;
+        test.close().await;
+        test.wait_until(|| test.asked("job/cancel").len() == 1)
+            .await;
+        test.reopen().await;
+        let again = test.prepare(id).await.unwrap();
+        assert_eq!((&again.key, &again.rendered_url), (&before.key, &None));
+        test.how(json!({}));
+        assert!(matches!(test.told().await, Told::Rendered(_, key, _) if key == before.key));
+        assert_eq!(test.renders().len(), 2);
+        assert!(test.told.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn the_page_asked_for_longest_ago_makes_room_for_another() {
+        let test = Test::start(json!({ "render": "wait" }));
+        let mut urls = Vec::new();
+        let mut ids = Vec::new();
+        for number in 0..PAGES {
+            let id = test.add(&format!("Title {number}"));
+            urls.push(test.prepare(id).await.unwrap().live_url);
+            ids.push(id);
+        }
+        // The first is asked for again, so now the second has waited longest.
+        assert_eq!(test.prepare(ids[0]).await.unwrap().live_url, urls[0]);
+        assert_eq!(test.previews_made().len(), PAGES);
+        test.prepare(test.add("One more")).await.unwrap();
+        assert_eq!(test.get(&urls[1]).await.0, 404);
+        for url in [&urls[0], &urls[2], &urls[PAGES - 1]] {
+            assert_eq!(test.get(url).await.0, 200);
+        }
+        test.wait_until(|| test.previews_made().len() == PAGES)
+            .await;
+        // It comes back when it is wanted.
+        let back = test.prepare(ids[1]).await.unwrap();
+        assert_eq!(test.get(&back.live_url).await.0, 200);
+    }
+
+    #[tokio::test]
+    async fn a_page_that_is_ready_after_the_project_closed_is_not_kept() {
+        let test = Test::start(json!({}));
+        let id = test.add("Title");
+        let closed = test.project.closed();
+        let root = test.folder.path().join("work").join("preview-late");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("index.html"), "Late").unwrap();
+        let address = test.previews.server.open(&root, "index.html").unwrap();
+        let url = address.url.clone();
+        let page = Page {
+            key: "late".into(),
+            address: Some(address),
+            root: root.clone(),
+            closed,
+            asked: Instant::now(),
+        };
+        assert_eq!(test.get(&url).await.0, 200);
+        test.close().await;
+        let refusal = test.previews.keep(id, page).unwrap_err();
+        assert_eq!(refusal, EditError::Closed.to_string());
+        assert!(lock(&test.previews.pages).is_empty());
+        assert_eq!(test.get(&url).await.0, 404);
+        test.wait_until(|| !root.exists()).await;
     }
 
     #[tokio::test]
