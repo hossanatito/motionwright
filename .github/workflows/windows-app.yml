@@ -80,12 +80,22 @@ jobs:
           New-Item $policy -Force | Out-Null
           New-ItemProperty $policy -Name MotionWright.exe -Value '--remote-debugging-port=9222' | Out-Null
 
+      # It takes the browser that the app's window needs, to see what the app does then. It is no
+      # part of the installer.
+      - name: Build the program that holds the browser
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 15
+        run: >
+          cargo build --release -p motionwright-desktop --features tauri/custom-protocol
+          --example hold-browser
+
       - name: Check the built app
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 10
         run: >
           node apps/desktop/scripts/smoke.mjs target/release/MotionWright.exe
           --devtools-port 9222 --screenshots windows-checks/built
+          --holder target/release/examples/hold-browser.exe
 
       - name: Check the installed app
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
