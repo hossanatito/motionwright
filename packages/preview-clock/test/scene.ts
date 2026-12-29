@@ -24,6 +24,14 @@ export const isAt = (preview: Api, frame: number, ...names: string[]) => {
   return names.every((name) => shown[name] === frame);
 };
 
+/** Where each file or page draws the number of its frame. */
+const ROWS: Record<string, number> = {
+  "field.mp4": 0,
+  [page]: 1,
+  "title.webm": 1,
+  "loops/index.html": 2,
+};
+
 /** What the stage told of problems so far, in order. */
 export const told = (preview: Api) =>
   preview.events
@@ -47,7 +55,7 @@ const SLOW_LIMIT_SECONDS = 4;
 const IS_ALWAYS_STRICT = Boolean(process.env.CI) && process.platform !== "darwin";
 
 /** Whether the computer kept up with the preview while these samples were taken. */
-export function keptUp(samples: Sample[]): boolean {
+export function keptUp(samples: readonly { at: number }[]): boolean {
   const [first, last] = [samples[0], samples.at(-1)];
   if (!first || !last) throw new Error("The stage did not play.");
   let late = 0;
@@ -110,11 +118,41 @@ export function useScene() {
   afterEach(async () => {
     await opened?.close();
     opened = undefined;
-  });
+  }, 60_000);
   /** A stage without a project. */
   const open = async (trouble?: Trouble) => {
-    opened = await openStage(folder, look, { trouble });
-    return opened;
+    const own = await openStage(folder, look, { trouble });
+    opened = own;
+    return {
+      ...own,
+      /** Waits until these are at a frame, and until a photograph shows it. */
+      async untilSeen(frame: number, ...names: string[]) {
+        await own.until(`frame ${frame} of ${names.join(" and ")}`, isAt, frame, ...names);
+        const rows = names.map((name) => ROWS[name] ?? Number.NaN);
+        const seen = () => own.photograph(...rows);
+        await expect.poll(seen, { timeout: 30_000 }).toEqual(rows.map(() => frame));
+      },
+      /**
+       * Pauses, and compares a recording with the music from this frame on. Answers with how many
+       * seconds were heard from the right place, without a gap or a jump. A soft end may follow.
+       * Sound that had yet to be loaded may come in up to `mostLate` seconds after the start.
+       */
+      async heardFrom(frame: number, mostLate = 0): Promise<number> {
+        await own.run((preview) => preview.stage.pause());
+        await own.until("a rest", (preview) => preview.output() === "suspended");
+        const { shift, exact, rest } = await own.run(
+          async (preview, url, sample) =>
+            preview.compareRecording(await preview.samples(url), sample),
+          `${own.server.address}/music.wav`,
+          (frame / look.framesPerSecond) * 48_000,
+        );
+        // Its very first sample is silent, as it starts softly.
+        expect(shift, "samples too early").toBeGreaterThanOrEqual(-1);
+        expect(shift, "samples too late").toBeLessThanOrEqual(1 + mostLate * 48_000);
+        expect(rest, "samples after a gap or a jump").toBeLessThan(0.03 * 48_000);
+        return exact / 48_000;
+      },
+    };
   };
 
   return {

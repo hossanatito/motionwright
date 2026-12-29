@@ -7,7 +7,6 @@ import {
   expectOnTime,
   field,
   frames,
-  isAt,
   keptUp,
   look,
   page,
@@ -18,27 +17,27 @@ import {
 } from "./scene.ts";
 
 // A busy computer takes its time to start Chrome.
-vi.setConfig({ testTimeout: 60_000 });
+vi.setConfig({ testTimeout: 240_000 });
 
 const { open, openAll } = useScene();
 
 describe("while it stands still", () => {
   test("every layer shows exactly the frame of the playhead", async () => {
-    const { run, until, photograph } = await openAll();
+    const { run, untilSeen, photograph } = await openAll();
     for (const frame of [0, 1, 137, 136, 299, 0]) {
       await run((preview, frame) => preview.stage.seek(frame), frame);
-      await until(`frame ${frame}`, isAt, frame, "field.mp4", page);
+      await untilSeen(frame, "field.mp4", page);
       expect(await photograph(0, 1)).toEqual([frame, frame]);
     }
   });
 
   test("only the last of many quick steps counts", async () => {
-    const { run, until, photograph } = await openAll();
+    const { run, untilSeen, photograph } = await openAll();
     await run((preview) => {
       for (let frame = 0; frame < 200; frame += 3) preview.stage.seek(frame);
       preview.stage.seek(77);
     });
-    await until("frame 77", isAt, 77, "field.mp4", page);
+    await untilSeen(77, "field.mp4", page);
     expect(await photograph(0, 1)).toEqual([77, 77]);
   });
 });
@@ -49,9 +48,9 @@ describe("while it plays", () => {
     { liveGraphics: true, rendered: true },
     { liveGraphics: false, rendered: true },
   ])("all layers move with the clock ($liveGraphics, $rendered)", async (options) => {
-    const { run, until } = await openAll(options);
+    const { run, untilSeen, photograph } = await openAll(options);
     const names = ["field.mp4", options.rendered ? "title.webm" : page];
-    await until("the first frame", isAt, 0, ...names);
+    await untilSeen(0, ...names);
     await run((preview) => preview.stage.play());
     await run((preview) => preview.watch(1500));
     const samples = await run((preview) => preview.watch(3000));
@@ -59,17 +58,23 @@ describe("while it plays", () => {
     // This computer may be busy. How smooth it is on a quiet one is for `measure.ts`.
     expectOnTime(samples, samples.length / 5);
     if (keptUp(samples)) expect(samples.at(-1)?.clock).toBeGreaterThan(100);
+    // Not only by what the video and the page say of themselves.
+    const [first, second] = [await photograph(0, 1), await photograph(0, 1)];
+    for (const [layer, frame] of first.entries()) {
+      expect(frame).toBeTypeOf("number");
+      expect(second[layer]).toBeGreaterThan(frame ?? 0);
+    }
   });
 
   test("it stops on the last frame, with every layer on it", async () => {
-    const { run, until, photograph } = await openAll();
+    const { run, until, untilSeen, photograph } = await openAll();
     await run((preview) => {
       preview.stage.seek(270);
       preview.stage.play();
     });
     await until("the end", (preview) => !preview.stage.playing);
     expect(await run((preview) => preview.stage.frame)).toBe(299);
-    await until("the last frame", isAt, 299, "field.mp4", page);
+    await untilSeen(299, "field.mp4", page);
     expect(await photograph(0, 1)).toEqual([299, 299]);
   });
 
@@ -91,8 +96,8 @@ describe("a graphic", () => {
   const shows = (preview: Api, name: string) => name in preview.shown();
 
   test("plays live until it is rendered, and is swapped once it stands still", async () => {
-    const { run, until, photograph, server } = await openAll();
-    await until("the page", isAt, 0, page);
+    const { run, until, untilSeen, photograph, server } = await openAll();
+    await untilSeen(0, page);
     await run((preview) => preview.stage.play());
     await run((preview) => preview.watch(300));
     await run(render, `${server.address}/title.webm`, "first");
@@ -101,17 +106,17 @@ describe("a graphic", () => {
     await run((preview) => preview.stage.pause());
     await until("the render", shows, "title.webm");
     const frame = await run((preview) => preview.stage.frame);
-    await until("its frame", isAt, frame, "title.webm", "field.mp4");
+    await untilSeen(frame, "title.webm", "field.mp4");
     expect(await photograph(0, 1)).toEqual([frame, frame]);
     // The page is gone, so it takes no more time.
     expect(await run(() => document.querySelectorAll("iframe").length)).toBe(0);
   });
 
   test("stands still until it is rendered when graphics may not play live", async () => {
-    const { run, until, server } = await openAll({ liveGraphics: false });
-    await until("the page", isAt, 0, page);
+    const { run, untilSeen, server } = await openAll({ liveGraphics: false });
+    await untilSeen(0, page);
     await run((preview) => preview.stage.play());
-    await until("the still", isAt, 150, page);
+    await untilSeen(150, page);
     const samples = await run((preview) => preview.watch(700));
     expect(new Set(samples.map(({ shown }) => shown[page]))).toEqual(new Set([150]));
     // It is not moving, so there is no need to wait. Until then it may not come to its end.
@@ -126,7 +131,7 @@ describe("a graphic", () => {
     expect(isPlaying).toBe(true);
     await run((preview) => preview.stage.pause());
     const frame = await run((preview) => preview.stage.frame);
-    await until("the frame", isAt, frame, "title.webm");
+    await untilSeen(frame, "title.webm");
   });
 
   test("without a live page says so until its render is there", async () => {
@@ -150,9 +155,9 @@ describe("a graphic", () => {
   });
 
   test("without a live page shows a render that is there at once", async () => {
-    const { run, until, photograph } = await openAll({ hasPage: false, rendered: true });
+    const { run, untilSeen, photograph } = await openAll({ hasPage: false, rendered: true });
     await run((preview) => preview.stage.seek(137));
-    await until("the frame", isAt, 137, "title.webm", "field.mp4");
+    await untilSeen(137, "title.webm", "field.mp4");
     expect(await photograph(0, 1)).toEqual([137, 137]);
     expect(await run((preview) => preview.words())).toEqual([]);
   });
@@ -166,8 +171,8 @@ describe("a graphic", () => {
   });
 
   test("ignores the render of an older look, and keeps one that comes too early", async () => {
-    const { run, until, server } = await openAll();
-    await until("the page", isAt, 0, page);
+    const { run, until, untilSeen, server } = await openAll();
+    await untilSeen(0, page);
     await run(render, `${server.address}/title.webm`, "older");
     await run((preview) => preview.watchFor(300));
     expect(await run(shows, page)).toBe(true);
@@ -186,8 +191,8 @@ describe("a graphic", () => {
   });
 
   test("says that it has a problem until it is ready again, and the rest plays", async () => {
-    const { run, until } = await openAll();
-    await until("the page", isAt, 0, page);
+    const { run, until, untilSeen } = await openAll();
+    await untilSeen(0, page);
     const say = (preview: Api, message: Record<string, unknown>) => {
       const source = document.querySelector("iframe")?.contentWindow;
       dispatchEvent(new MessageEvent("message", { source, data: { mw: 1, ...message } }));
@@ -212,8 +217,8 @@ describe("a graphic", () => {
   });
 
   test("tells of a failed render once, and that it is over when a render succeeds", async () => {
-    const { run, until, server } = await openAll();
-    await until("the page", isAt, 0, page);
+    const { run, until, untilSeen, server } = await openAll();
+    await untilSeen(0, page);
     const reason = "This graphic could not be rendered.";
     const fail = (preview: Api, reason: string) =>
       preview.send("failed", { graphicId: "title", key: "first", reason });
@@ -253,7 +258,7 @@ describe("a graphic", () => {
 });
 
 test("clips that begin together are loaded one after the other, and in time", async () => {
-  const { run, until, server } = await open();
+  const { run, untilSeen, server } = await open();
   const names = ["one", "two", "three", "four"];
   const media = names.map((name) => footage(name, frames));
   const state = project(look, {
@@ -269,7 +274,7 @@ test("clips that begin together are loaded one after the other, and in time", as
     (preview, state, answers) => preview.open(state, answers, { liveGraphics: true }),
     ...([state, { views, sounds: {}, graphics: {} }] as const),
   );
-  await until("the first frame", isAt, 0, "field.mp4");
+  await untilSeen(0, "field.mp4");
   const counts = await run(async (preview) => {
     const counts: number[] = [];
     preview.stage.play();
@@ -287,7 +292,7 @@ test("clips that begin together are loaded one after the other, and in time", as
 
 describe("what cannot be shown", () => {
   test("is named on the stage, and the rest still plays", async () => {
-    const { run, until, server } = await open();
+    const { run, until, isPainted, server } = await open();
     const [gone, bad] = [footage("gone", frames), footage("bad", frames)];
     const broken = graphic("broken", frames);
     const state = project(look, {
@@ -319,6 +324,7 @@ describe("what cannot be shown", () => {
     ];
     await until("the words", (preview) => preview.words().length === 3);
     expect(await run((preview) => preview.words())).toEqual(expected);
+    expect(await isPainted("#stage p")).toBe(true);
     await run((preview) => preview.stage.play());
     expect(await run((preview) => preview.watchFrames("field.mp4", 11))).toBe(11);
     await run((preview) => preview.stage.pause());
@@ -336,7 +342,7 @@ describe("what cannot be shown", () => {
   });
 
   test("is not said of a clip that has only just been loaded or come back to", async () => {
-    const { run, until, server } = await open();
+    const { run, until, untilSeen, server } = await open();
     const [early, late] = [footage("early", frames), footage("late", frames)];
     const state = project(look, {
       media: [early, late],
@@ -351,21 +357,21 @@ describe("what cannot be shown", () => {
       state,
       { views, sounds: {}, graphics: {} },
     );
-    await until("the first frame", isAt, 0, "field.mp4");
+    await untilSeen(0, "field.mp4");
     // By now a video would be called lost that had been waited for since the beginning.
     await run((preview) => preview.stage.play());
     await until("the end of the clip", (preview) => preview.stage.frame > 315);
     await run((preview) => preview.stage.pause());
     await run((preview) => preview.stage.seek(20));
-    await until("the first clip again", isAt, 20, "field.mp4");
+    await untilSeen(20, "field.mp4");
     await run((preview) => preview.stage.seek(600));
-    await until("the second clip", isAt, 200, "field.mp4");
+    await untilSeen(200, "field.mp4");
     expect(await run(told)).toEqual([]);
   });
 
   test("is not said while the user drags the playhead on and on", async () => {
-    const { run, until } = await openAll();
-    await until("the first frame", isAt, 0, "field.mp4", page);
+    const { run, untilSeen } = await openAll();
+    await untilSeen(0, "field.mp4", page);
     await run(async (preview) => {
       for (const start = performance.now(); performance.now() - start < 9000; ) {
         preview.stage.seek(Math.floor(performance.now() / 10) % 300);
@@ -373,7 +379,7 @@ describe("what cannot be shown", () => {
       }
       preview.stage.seek(7);
     });
-    await until("frame 7", isAt, 7, "field.mp4", page);
+    await untilSeen(7, "field.mp4", page);
     expect(await run(told)).toEqual([]);
     expect(await run((preview) => preview.videosOf("field.mp4"))).toBe(1);
   });
@@ -411,7 +417,7 @@ describe("what cannot be shown", () => {
   });
 
   test("tells of a sound that cannot be played, and when it can", async () => {
-    const { run, until, server } = await openAll();
+    const { run, until, heardFrom, server } = await openAll();
     await run((preview) => {
       preview.answer({ sounds: { music: { error: "There is no room for this sound." } } });
       const state = structuredClone(preview.state);
@@ -426,41 +432,43 @@ describe("what cannot be shown", () => {
     }, `${server.address}/music.wav`);
     await until("the end of the problem", toldTimes, 2);
     expect(await run(told)).toEqual(["There is no room for this sound.", null]);
+    await run((preview) => preview.record());
+    await run((preview) => preview.stage.play());
+    await until("a second", (preview) => preview.stage.frame > 30);
+    expect(await heardFrom(0, 0.8)).toBeGreaterThan(0.2);
   });
 });
 
 describe("footage that stands still while it should play", () => {
   /** Plays, and holds the video still for so long behind the stage's back. */
   async function stop(ms: number) {
-    const { run, until } = await openAll();
-    await until("the first frame", isAt, 0, "field.mp4");
+    const { run, untilSeen, heardFrom } = await openAll();
+    await run((preview) => preview.record());
+    await untilSeen(0, "field.mp4");
     await run((preview) => preview.stage.play());
     await run((preview) => preview.watch(1200));
-    const before = await run((preview) => preview.sound());
     await run((preview, ms) => preview.hold("field.mp4", ms), ms);
     const samples = await run((preview) => preview.watch(6500));
-    return { samples, before, after: await run((preview) => preview.sound()) };
+    return { samples, seconds: await heardFrom(0) };
   }
 
   test.each([120, 700, 1500, 3000])(
     "for %d ms is back on time, and the sound never stops",
     async (ms) => {
-      const { samples, before, after } = await stop(ms);
+      const { samples, seconds } = await stop(ms);
       expectOnTime(samples.slice(-40), 10);
-      // Nothing was started, stopped or left out.
-      expect(after.started).toBe(before.started);
-      expect(after.stopped).toBe(before.stopped);
       const [first, final] = [samples[0], samples.at(-1)] as [Sample, Sample];
+      // From the first sample to the pause, and the pause came after the last look.
+      expect(seconds).toBeGreaterThan(final.clock / 30);
       const played = ((final.clock - first.clock) / 30) * 1000;
       // On a computer that is too slow, the sound output itself falls behind.
       if (keptUp(samples)) expect(Math.abs(played - (final.at - first.at))).toBeLessThan(150);
     },
-    30_000,
   );
 
   test("for good gets a new video, which plays", async () => {
-    const { run, until } = await openAll({ hasMusic: false });
-    await until("the first frame", isAt, 0, "field.mp4");
+    const { run, until, untilSeen } = await openAll({ hasMusic: false });
+    await untilSeen(0, "field.mp4");
     await run((preview) => preview.stage.play());
     await run((preview) => preview.watch(500));
     await run((preview) => preview.hold("field.mp4", Number.POSITIVE_INFINITY));
@@ -474,7 +482,7 @@ describe("footage that stands still while it should play", () => {
 });
 
 test("footage that nothing can get going is named, and the sound goes on", async () => {
-  const { run, until, server } = await open();
+  const { run, until, untilSeen, heardFrom, server } = await open();
   const long = footage("field", 26 * 30);
   const state = project(look, {
     media: [long, song],
@@ -489,16 +497,15 @@ test("footage that nothing can get going is named, and the sound goes on", async
       graphics: {},
     },
   );
-  await until("the first frame", isAt, 0, "field.mp4");
+  await untilSeen(0, "field.mp4");
+  await run((preview) => preview.record());
   await run((preview) => preview.holdAll());
   await run((preview) => preview.stage.play());
   await until("the words", (preview) => preview.words().length === 1);
   expect(await run((preview) => preview.words())).toEqual([
     "This video keeps stopping in the preview. It goes on as soon as it can.",
   ]);
-  const { started, stopped } = await run((preview) => preview.sound());
-  expect(started).toBeGreaterThan(0);
-  expect(stopped).toBe(0);
+  const frame = await run((preview) => preview.stage.frame);
   await run((preview) => preview.letGo());
   await until("no more words", (preview) => preview.words().length === 0);
   await until("the end of the problem", toldTimes, 2);
@@ -506,6 +513,7 @@ test("footage that nothing can get going is named, and the sound goes on", async
     "This video keeps stopping in the preview. It goes on as soon as it can.",
     null,
   ]);
+  expect(await heardFrom(0)).toBeGreaterThan(frame / 30);
 });
 
 describe("the sound", () => {

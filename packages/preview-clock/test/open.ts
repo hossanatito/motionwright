@@ -21,6 +21,8 @@ export interface Opened {
   ): Promise<void>;
   /** The frame that a layer's strip shows in a photograph, or nothing if it is not to be read. */
   photograph(...rows: number[]): Promise<(number | undefined)[]>;
+  /** Whether what this finds is painted: a photograph is another one without it. */
+  isPainted(selector: string): Promise<boolean>;
   /** Another window hides this one until the answer is called. */
   hide(): Promise<() => Promise<void>>;
   close(): Promise<void>;
@@ -51,8 +53,8 @@ export async function openStage(
   // The media and the graphics are of another site than the stage, as in the app. The graphics then
   // have a process of their own, and are drawn only where they can be seen.
   const address = server.address.replace("127.0.0.1", "localhost");
-  await page.goto(`${address}/index.html`);
-  await page.waitForFunction("globalThis.preview");
+  await page.goto(`${address}/index.html`, { timeout: UNTIL_MS });
+  await page.waitForFunction("globalThis.preview", { timeout: UNTIL_MS });
 
   const run: Opened["run"] = (work, ...args) =>
     page.evaluate(`(${work})(globalThis.preview, ...${JSON.stringify(args)})`) as never;
@@ -72,6 +74,17 @@ export async function openStage(
       return (await page.evaluate(
         `(${readStrips})(${JSON.stringify([picture, strips, BITS])})`,
       )) as (number | undefined)[];
+    },
+    async isPainted(selector) {
+      const before = await page.screenshot({ encoding: "base64" });
+      const show = (visibility: string) =>
+        page.evaluate(
+          `for (const one of document.querySelectorAll(${JSON.stringify(selector)})) one.style.visibility = ${JSON.stringify(visibility)}`,
+        );
+      await show("hidden");
+      const without = await page.screenshot({ encoding: "base64" });
+      await show("");
+      return before !== without;
     },
     async hide() {
       const other = await browser.newPage();
