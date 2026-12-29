@@ -1,0 +1,422 @@
+/* The timeline. The window that shows it sets the colours, such as --panel. */
+.tl {
+  --video: #34495a;
+  --missing: #4a3a38;
+  --on-clip: #eef0fa;
+
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  outline: 0;
+  background: var(--stage);
+  scrollbar-width: thin;
+  scrollbar-color: #5c5c5c transparent;
+  /* What gets the focus comes out from under the names and the ruler. */
+  scroll-padding: 28px 8px 4px 120px;
+  user-select: none;
+}
+.tl-content {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+.tl-top {
+  position: sticky;
+  z-index: 5;
+  top: 0;
+  display: flex;
+  flex: none;
+  background: var(--stage);
+}
+.tl-head {
+  position: sticky;
+  z-index: 6;
+  left: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  width: 112px;
+  padding-left: 14px;
+  background: var(--panel);
+  color: var(--quiet);
+}
+.tl-track-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tl-icon {
+  flex: none;
+}
+.tl-ruler {
+  position: relative;
+  flex: 1;
+  overflow: hidden;
+  color: var(--quiet);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.tl-ruler span {
+  position: absolute;
+  bottom: 5px;
+  padding-left: 5px;
+  border-left: 1px solid var(--line);
+  white-space: nowrap;
+}
+.tl-row {
+  display: flex;
+}
+.tl-row .tl-head,
+.tl-lane {
+  border-bottom: 1px solid var(--stage);
+}
+.tl-lane {
+  position: relative;
+  flex: 1;
+  box-sizing: border-box;
+}
+.tl-rest {
+  display: flex;
+  flex: 1;
+}
+
+/* Clips */
+.tl-clip,
+.tl-waiting {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  box-sizing: border-box;
+  overflow: hidden;
+  border-radius: 2px;
+  white-space: nowrap;
+}
+.tl-clip {
+  contain: layout paint;
+  outline: 0;
+}
+.is-off .tl-clip {
+  opacity: 0.4;
+}
+.tl-clip canvas {
+  position: absolute;
+  top: 0;
+}
+/* While a zoom goes on, one picture stands for hundreds of clips. They stay where they were, out
+   of sight, but with the focus and for screen readers. */
+.tl-plain {
+  position: sticky;
+  z-index: 1;
+  left: 112px;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+.tl-plain canvas {
+  position: absolute;
+  display: block;
+}
+.is-plain .tl-lane {
+  contain: strict;
+  opacity: 0;
+}
+/* Even out of sight, each of them would be a layer of its own for the browser. */
+.is-plain .tl-lane canvas {
+  display: none;
+}
+.tl-graphic {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 6px 0;
+  background: var(--graphic);
+  color: #eef0fa;
+}
+/* The room beside the words belongs to the words, so that a short clip can be narrower than it. */
+.tl-graphic > :is(b, span) {
+  padding: 0 10px;
+}
+.tl-graphic b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font: 600 15px / 1.15 var(--font);
+}
+.tl-graphic span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  line-height: 1.15;
+}
+.tl-video {
+  background: var(--video);
+  color: #fff;
+}
+.tl-video .tl-name {
+  position: absolute;
+  bottom: 5px;
+  left: 6px;
+  box-sizing: border-box;
+  max-width: calc(100% - 12px);
+  overflow: hidden;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: #0c1319b8;
+  text-overflow: ellipsis;
+  font-size: 11px;
+}
+.tl-missing {
+  background: var(--missing);
+}
+.tl-missing .tl-name {
+  position: absolute;
+  inset: auto 8px 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11px;
+}
+.tl-audio {
+  background: var(--sound);
+}
+.tl-audio .tl-name,
+.tl-row-sound .tl-video .tl-name {
+  position: absolute;
+  top: 3px;
+  bottom: auto;
+  left: 8px;
+  max-width: calc(100% - 14px);
+  overflow: hidden;
+  padding: 0;
+  background: none;
+  color: var(--text);
+  text-overflow: ellipsis;
+  font-size: 11px;
+}
+.tl-row-sound .tl-video {
+  background: var(--sound);
+}
+.tl-note {
+  font-style: normal;
+}
+.tl-name .tl-note {
+  margin-left: 8px;
+}
+.tl-note svg {
+  margin-right: 4px;
+  vertical-align: -1px;
+}
+[data-tone="problem"]::after {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 2px;
+  background: var(--problem);
+  content: "";
+}
+[data-tone="problem"] .tl-note,
+.tl-graphic .tl-note svg {
+  color: var(--problem);
+}
+/* On the colour of the graphics, only something this light can be read. */
+.tl-graphic[data-tone="problem"] .tl-note {
+  color: #ffe3d9;
+}
+.tl-video[data-tone="problem"] .tl-name {
+  background: #0c1319e6;
+}
+
+/* The chosen clip has a light edge. The focus adds a second line inside it, for the keyboard. */
+.tl-clip[aria-selected="true"] {
+  z-index: 2;
+  contain: layout;
+  box-shadow: 0 0 0 2px var(--accent);
+}
+.tl-clip:focus-visible {
+  z-index: 3;
+  outline: 2px solid var(--accent);
+  outline-offset: -5px;
+}
+.tl-clip.is-held {
+  z-index: 4;
+  opacity: 0.88;
+}
+.tl-edge {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  bottom: 0;
+  width: min(8px, 25%);
+  cursor: ew-resize;
+}
+.tl-edge[data-edge="start"] {
+  left: 0;
+}
+.tl-edge[data-edge="end"] {
+  right: 0;
+}
+.tl-edge:hover {
+  background: #f4f1e866;
+}
+.is-dragging .tl-edge:hover {
+  background: none;
+}
+
+/* Places that are kept for something */
+.tl-waiting {
+  padding: 7px 0;
+  text-indent: 10px;
+  border: 1px dashed #9aa5cb;
+  background: #5a669059;
+  color: var(--text);
+  font-size: 11px;
+}
+.tl-waiting span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tl-waiting.is-ghost {
+  border-color: var(--accent);
+  background: #f4f1e81f;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .tl-waiting:not(.is-ghost) span {
+    animation: tl-breathe 1.6s ease-in-out infinite alternate;
+  }
+  @keyframes tl-breathe {
+    to {
+      opacity: 0.55;
+    }
+  }
+}
+
+/* Gaps */
+.tl-gap {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  display: grid;
+  place-content: center;
+}
+.is-dragging .tl-gap {
+  visibility: hidden;
+}
+.tl-gap button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border: 0;
+  border-radius: 3px;
+  background: var(--panel);
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--accent);
+  font: 12px / 1.35 var(--font);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.tl-gap button:not(:has(span)) {
+  padding: 5px;
+}
+.tl-gap button:hover {
+  background: #3a3a3a;
+}
+.tl-gap button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+/* On tracks where gaps are nothing unusual, the button shows itself only when it is wanted. */
+.tl-gap.is-quiet button {
+  opacity: 0;
+}
+.tl-gap.is-quiet:hover button,
+.tl-gap.is-quiet button:focus-visible {
+  opacity: 1;
+}
+.tl-gap:has(button:focus-visible) {
+  z-index: 3;
+}
+
+/* The playhead and the line that shows where an edge snaps */
+.tl-playhead,
+.tl-guide {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  pointer-events: none;
+}
+.tl-playhead {
+  z-index: 5;
+  width: 1.5px;
+  background: var(--playhead);
+}
+.tl-playhead i {
+  position: sticky;
+  top: 4px;
+  display: block;
+  width: 13px;
+  height: 15px;
+  margin-left: -6px;
+  background: var(--playhead);
+  clip-path: polygon(0 0, 100% 0, 100% 60%, 50% 100%, 0 60%);
+}
+.tl-guide {
+  z-index: 4;
+  width: 1px;
+  background: var(--accent);
+}
+
+/* High contrast: the system has a few colours of its own, and no backgrounds or shadows. */
+@media (forced-colors: active) {
+  .tl {
+    --graphic: Canvas;
+    --video: Canvas;
+    --missing: Canvas;
+    --sound: Canvas;
+    --on-clip: CanvasText;
+    --accent: Highlight;
+    --problem: CanvasText;
+    --clip-edge: CanvasText;
+  }
+  .tl-clip {
+    border: 1px solid CanvasText;
+  }
+  .tl-clip[aria-selected="true"] {
+    border: 3px solid Highlight;
+  }
+  .tl-clip:focus-visible {
+    outline: 2px dashed CanvasText;
+    outline-offset: -8px;
+  }
+  .tl-edge:hover {
+    border-inline: 2px solid Highlight;
+  }
+  .tl-gap button {
+    border: 1px solid ButtonBorder;
+  }
+  .tl-waiting.is-ghost {
+    border: 2px dashed Highlight;
+  }
+  [data-tone="problem"]::after {
+    height: 0;
+    border-top: 3px double CanvasText;
+  }
+  .tl-playhead,
+  .tl-playhead i {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+  /* Its edge keeps it apart from pictures that are as light or as dark as it is. */
+  .tl-playhead {
+    width: 3px;
+    outline: 1px solid Canvas;
+  }
+  .tl-guide {
+    width: 0;
+    background: none;
+    border-left: 2px dashed CanvasText;
+  }
+}

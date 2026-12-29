@@ -11,6 +11,12 @@ import puppeteer, { type Browser } from "puppeteer-core";
 import type { EngineContext, PreparedPreview, Size } from "./types.js";
 
 /**
+ * How long a test waits for Chrome, in milliseconds. A computer whose disk is busy with other work
+ * can stand still for 40 seconds.
+ */
+const PATIENCE = 90_000;
+
+/**
  * A context for test runs, with the Chrome and FFmpeg found on this machine. `MW_CHROME_PATH` and
  * `MW_FFMPEG_PATH` win; otherwise the usual system places are searched. Throws, naming what is
  * missing, rather than letting tests skip.
@@ -108,6 +114,7 @@ export function launchChrome(
     userDataDir: profile,
     // Nothing uses the first page, and a Chrome that ends during this wait is not noticed.
     waitForInitialPage: false,
+    timeout: PATIENCE,
     // The page's own policy is not enough: a preconnect link, WebRTC and a refused navigation all
     // still reach the network.
     args: [
@@ -160,13 +167,20 @@ export type OpenPreview = Awaited<ReturnType<typeof openPreview>>;
 
 /**
  * Opens a prepared preview as the editor does: in an isolated frame, served from its own folder
- * with no other network access, and driven by `connectPreview`.
+ * with no other network access, and driven by `connectPreview`. A file is answered only once what
+ * `hold` gives for its path has ended.
  */
-export async function openPreview(browser: Browser, preview: PreparedPreview, size: Size) {
+export async function openPreview(
+  browser: Browser,
+  preview: PreparedPreview,
+  size: Size,
+  { hold }: { hold?: (path: string) => Promise<void> | undefined } = {},
+) {
   /** What the page tried to load from outside its folder, or asked for and did not find. */
   const refused: string[] = [];
 
   const graphic = await serve(async (path) => {
+    await hold?.(path);
     const file = resolve(preview.root, `.${path}`);
     if (!file.startsWith(resolve(preview.root) + sep) || !isFile(file)) {
       if (path !== "/favicon.ico") refused.push(`${path} (not in the preview folder)`);
@@ -202,12 +216,16 @@ export async function openPreview(browser: Browser, preview: PreparedPreview, si
 
   const page = await browser.newPage();
   await page.setViewport(size);
-  await page.goto(`${host.address}/`);
+  await page.goto(`${host.address}/`, { timeout: PATIENCE });
 
   const events = () =>
     page.evaluate(() => (globalThis as unknown as { events: PreviewEvent[] }).events);
 
-  const waitFor = async (what: string, test: (event: PreviewEvent) => boolean, limit = 10_000) => {
+  const waitFor = async (
+    what: string,
+    test: (event: PreviewEvent) => boolean,
+    limit = PATIENCE,
+  ) => {
     const end = Date.now() + limit;
     for (;;) {
       const seen = await events();

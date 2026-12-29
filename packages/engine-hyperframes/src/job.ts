@@ -18,8 +18,12 @@ export interface Job {
  * serves them all, so that a slow stop at each step cannot add up to the 5 seconds an engine has.
  */
 const AFTER_A_CANCEL = { programs: 2000, folder: 2500, output: 3000 };
-/** The same when nobody has cancelled. A virus scanner can hold on to files for this long. */
-const OTHERWISE = { programs: 15_000, folder: 20_000, output: 25_000 };
+/**
+ * The same when nobody has cancelled. A virus scanner can hold on to files, and a disk that is busy
+ * with other work can hold up everything, for most of a minute. The folder has less, as the next job
+ * tries again to delete it.
+ */
+const OTHERWISE = { programs: 60_000, folder: 20_000, output: 70_000 };
 type Step = keyof typeof OTHERWISE;
 
 /**

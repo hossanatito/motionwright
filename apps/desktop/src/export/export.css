@@ -1,0 +1,56 @@
+.export-sizes {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.export-sizes label {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 1px 10px;
+  padding: 9px 12px;
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1px var(--line);
+  cursor: pointer;
+}
+.export-sizes label:has(:checked) {
+  background: #363636;
+  --quiet: #a9a9a9;
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+.export-sizes label:has(:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.export-sizes input {
+  grid-row: span 2;
+  align-self: center;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.export-sizes label > span {
+  color: var(--quiet);
+}
+.dialog .progress {
+  margin-bottom: 14px;
+}
+.export-file {
+  padding: 8px 10px;
+  border-radius: 3px;
+  background: var(--field);
+  overflow-wrap: anywhere;
+}
+@media (forced-colors: active) {
+  .export-sizes label,
+  .export-file {
+    border: 1px solid CanvasText;
+  }
+  .export-sizes label:has(:checked) {
+    border-color: Highlight;
+    outline: 2px solid Highlight;
+  }
+  .export-sizes label:has(:focus-visible) {
+    outline: 3px solid CanvasText;
+  }
+}

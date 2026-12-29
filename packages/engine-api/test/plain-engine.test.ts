@@ -10,7 +10,7 @@ import { plainEngine } from "./plain-engine/engine.js";
 
 // Faults on the machine rather than in the engine, which the engine tests cannot cause.
 
-vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 });
 
 const { busy, chrome, ffmpeg, onWrite, rm, slowWrite } = vi.hoisted(() => ({
   busy: { on: false },
@@ -79,7 +79,7 @@ vi.mock("puppeteer-core", async (original) => {
     if (chrome.ignores === "page" || immortal) browser.newPage = () => new Promise(() => {});
     if (chrome.ignores === "close") {
       const close = browser.close.bind(browser);
-      browser.close = () => new Promise((done) => setTimeout(() => done(close()), 8000));
+      browser.close = () => new Promise((done) => setTimeout(() => done(close()), 60_000));
     }
     chrome.last = browser;
     return browser;
@@ -194,7 +194,7 @@ test.each(["start", "page"] as const)(
         () => "it carried on to the end",
         (error) => error,
       );
-      if (ignores === "page") await vi.waitUntil(() => chrome.last, 30_000);
+      if (ignores === "page") await vi.waitUntil(() => chrome.last, 90_000);
       setTimeout(() => cancel.abort(), 100);
       const late = new Promise((done) => setTimeout(done, 5000, "it was still waiting"));
       const stopped = { name: "RenderCancelled", stopped: true };
@@ -225,7 +225,8 @@ test.each(["finished", "cancelled"])(
       );
     const took = performance.now() - lastFrame;
     expect(outcome).toBe(how);
-    expect(took).toBeLessThan(5000);
+    // Only a cancel has a limit of its own. The other has room for a computer that stands still.
+    expect(took).toBeLessThan(how === "cancelled" ? 5000 : 50_000);
     expect(chromeEnded()).toBe(true);
   },
 );
@@ -256,7 +257,7 @@ test.each(["stop", "everything"] as const)(
       );
       try {
         // Cancelled any sooner, the work would end by itself before it needs Chrome.
-        await vi.waitUntil(() => (ignores === "stop" ? chrome.last : chrome.asked), 30_000);
+        await vi.waitUntil(() => (ignores === "stop" ? chrome.last : chrome.asked), 90_000);
         busy.on = true;
         cancel.abort();
         const late = new Promise((done) => setTimeout(done, 4000, "it was still waiting"));

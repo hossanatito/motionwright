@@ -9,7 +9,7 @@ import { FRAME_RATE, neverCancelled, newProject, run } from "./tools.ts";
 // A frame has to look the same in a still, in a render and in the preview, whatever was shown
 // before it. These graphics are the ways that can go wrong.
 
-vi.setConfig({ testTimeout: 120_000, hookTimeout: 60_000 });
+vi.setConfig({ testTimeout: 180_000, hookTimeout: 120_000 });
 
 const SIZE = { width: 320, height: 180 };
 

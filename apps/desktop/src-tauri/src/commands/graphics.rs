@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use mw_project::{
     Clip, ClipId, ClipSource, Disk, Edit, EditError, EditRequest, EngineRef, FORMAT_VERSION, Fit,
-    FrameRate, Frames, Graphic, GraphicId, Setting, TrackId, is_same_file, patiently,
+    FrameRate, Frames, Graphic, GraphicId, Setting, Track, TrackId, is_same_file, patiently,
 };
 use mw_runtime::{Helper, HelperError};
 use serde::{Deserialize, Serialize};
@@ -41,6 +41,36 @@ pub struct GraphicTemplate {
     // Exported as `i32` is, as `number`: see `SettingKind` in `mw-project`.
     #[specta(type = i32)]
     pub seconds: f64,
+}
+
+/// A track to make for a new graphic, as the edit `addTrack` makes one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+pub struct NewTrack {
+    /// Its place in the list of tracks, where 0 is the back.
+    pub index: u32,
+    pub track: Track,
+}
+
+/// Where a new graphic goes.
+#[derive(Clone)]
+struct Place {
+    track_id: TrackId,
+    start: Frames,
+    /// The track, if it is not there yet.
+    new_track: Option<NewTrack>,
+}
+
+impl Place {
+    /// The edits that put a graphic there.
+    fn edits(&self, graphic_id: GraphicId, length: Frames) -> Vec<Edit> {
+        let new_track = self.new_track.clone();
+        let new_track = new_track.map(|NewTrack { index, track }| Edit::AddTrack { index, track });
+        let clip = Edit::AddClip {
+            track_id: self.track_id,
+            clip: clip_with(graphic_id, self.start, length),
+        };
+        new_track.into_iter().chain([clip]).collect()
+    }
 }
 
 /// What tests make graphics from. It is not for users.
@@ -127,13 +157,18 @@ async fn add(
     engines: &Engines,
     project: &ProjectHandle,
     template: &str,
-    track_id: TrackId,
-    start: Frames,
+    place: Place,
 ) -> Result<ProjectState, String> {
+    let new_track = place.new_track.as_ref();
+    if new_track.is_some_and(|new| new.track.id != place.track_id) {
+        // Only a mistake in the window explains it.
+        log::error!("A new graphic was not to go on the track that is made for it");
+        return Err("That change could not be made.".into());
+    }
     let from = templates(programs).await?.into_iter();
     let from = { from }.find(|from| from.template.id == template);
     let from = from.ok_or("There is no such graphic to start from.")?;
-    make(disk, programs, engines, project, from, track_id, start).await
+    make(disk, programs, engines, project, from, place).await
 }
 
 /// Makes a graphic and its clip. If that fails, or the project closes, nothing of it stays.
@@ -143,8 +178,7 @@ async fn make(
     engines: &Engines,
     project: &ProjectHandle,
     from: Start,
-    track_id: TrackId,
-    start: Frames,
+    place: Place,
 ) -> Result<ProjectState, String> {
     let Start { version, template } = from;
     let document = project.document();
@@ -152,10 +186,7 @@ async fn make(
     let id = GraphicId(Uuid::new_v4());
     let request = move |name: &str, length| EditRequest {
         label: format!("Add {}", name.to_lowercase()),
-        edits: vec![Edit::AddClip {
-            track_id,
-            clip: clip_with(id, start, length),
-        }],
+        edits: place.edits(id, length),
     };
 
     // A place that is taken is refused before any work is done. The track can still change
@@ -515,22 +546,26 @@ pub async fn graphic_templates(
     Ok(found.map(|from| from.template).collect())
 }
 
-/// Makes a graphic from a template and puts a clip with it on a track. That is one undo step.
+/// Makes a graphic from a template and puts a clip with it on a track. With `new_track`, that
+/// track is made first, and `track_id` has to be its id. All of it is one undo step.
 #[tauri::command]
 pub async fn add_graphic(
     template: String,
     track_id: TrackId,
     start: Frames,
+    new_track: Option<NewTrack>,
     programs: State<'_, Arc<Programs>>,
     engines: State<'_, Arc<Engines>>,
     current: State<'_, Arc<CurrentProject>>,
 ) -> Result<ProjectState, String> {
     let project = current.get()?;
     let disk: Arc<dyn Disk> = Arc::new(RealDisk);
-    add(
-        &disk, &programs, &engines, &project, &template, track_id, start,
-    )
-    .await
+    let place = Place {
+        track_id,
+        start,
+        new_track,
+    };
+    add(&disk, &programs, &engines, &project, &template, place).await
 }
 
 /// Makes a copy of a graphic, which no clip uses yet, and answers with the copy's id. It is not
@@ -708,16 +743,27 @@ mod tests {
         }
 
         async fn add(&self, template: &str, start: Frames) -> Result<ProjectState, String> {
+            self.add_at(template, self.place(start)).await
+        }
+
+        /// A place on the track for graphics.
+        fn place(&self, start: Frames) -> Place {
+            Place {
+                track_id: self.track(),
+                start,
+                new_track: None,
+            }
+        }
+
+        async fn add_at(&self, template: &str, place: Place) -> Result<ProjectState, String> {
             let (programs, engines) = (&self.programs, &self.engines);
-            let track = self.track();
             let adding = add(
                 &self.disk,
                 programs,
                 engines,
                 &self.project,
                 template,
-                track,
-                start,
+                place,
             );
             timeout(PATIENCE, adding).await.expect("it should end")
         }
@@ -860,6 +906,80 @@ mod tests {
         assert!(graphics_track(&state.project).clips.is_empty());
     }
 
+    /// Frame 40 of a new track at this place among the others.
+    fn on_a_new_track(index: u32) -> Place {
+        let track_id = TrackId(Uuid::new_v4());
+        let track = json!({
+            "id": track_id, "kind": "graphics", "name": "Graphics 2", "clips": [],
+        });
+        Place {
+            track_id,
+            start: 40,
+            new_track: Some(NewTrack {
+                index,
+                track: serde_json::from_value(track).unwrap(),
+            }),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_graphic_can_bring_its_track_in_the_same_undo_step() {
+        let test = Test::start(THIRTY, json!({}));
+        let before = test.project.document().project.clone();
+        let place = on_a_new_track(1);
+        let state = test.add_at("card", place.clone()).await.unwrap();
+        let track = &state.project.tracks[1];
+        assert_eq!(
+            (track.id, track.name.as_str()),
+            (place.track_id, "Graphics 2")
+        );
+        assert_eq!((track.clips.len(), track.clips[0].start), (1, 40));
+        assert_eq!(state.project.tracks.len(), before.tracks.len() + 1);
+
+        assert_eq!(state.undo.as_deref(), Some("Add end card"));
+        let undone = test.project.undo().unwrap();
+        assert_eq!((undone.project, undone.undo), (before, None));
+        assert_eq!(test.project.redo().unwrap().project, state.project);
+    }
+
+    #[tokio::test]
+    async fn a_new_track_that_is_refused_is_refused_before_any_work_is_done() {
+        let test = Test::start(THIRTY, json!({}));
+        let before = test.project.document().project.clone();
+        let too_high = on_a_new_track(before.tracks.len() as u32 + 1);
+        let mut another = on_a_new_track(0);
+        another.track_id = test.track();
+        let mut taken = on_a_new_track(0);
+        taken.track_id = test.track();
+        taken.new_track.as_mut().unwrap().track.id = test.track();
+        for (place, sentence) in [
+            (too_high, "There is no such place for a track."),
+            // The clip would go on a track that is there already.
+            (another, "That change could not be made."),
+            (taken, "This id is used more than once."),
+        ] {
+            assert_eq!(test.add_at("title", place).await.unwrap_err(), sentence);
+        }
+        assert!(!test.asked_for("engine/create"));
+        assert_eq!(test.folders(), [""; 0]);
+        assert_eq!(test.project.document().project, before);
+    }
+
+    #[tokio::test]
+    async fn a_graphic_that_cannot_be_made_leaves_no_track() {
+        for how in [
+            json!({ "create": "refuse" }),
+            json!({ "describe": { "length": -5 } }),
+        ] {
+            let test = Test::start(THIRTY, how);
+            let before = test.project.document().project.clone();
+            test.add_at("title", on_a_new_track(0)).await.unwrap_err();
+            assert_eq!(test.project.document().project, before);
+            assert_eq!(test.project.undo().unwrap().undo, None);
+            assert_eq!(test.folders(), [""; 0]);
+        }
+    }
+
     #[tokio::test]
     async fn the_length_is_in_frames_of_the_project() {
         let rate = FrameRate {
@@ -896,20 +1016,10 @@ mod tests {
             test.add("banner", 0).await.unwrap_err(),
             "There is no such graphic to start from."
         );
-        let nowhere = TrackId(Uuid::new_v4());
-        let (programs, engines) = (&test.programs, &test.engines);
-        let adding = add(
-            &test.disk,
-            programs,
-            engines,
-            &test.project,
-            "title",
-            nowhere,
-            0,
-        )
-        .await;
+        let mut nowhere = test.place(0);
+        nowhere.track_id = TrackId(Uuid::new_v4());
         assert_eq!(
-            adding.unwrap_err(),
+            test.add_at("title", nowhere).await.unwrap_err(),
             "What you tried to change is no longer there."
         );
         // Only the templates were looked up.
@@ -1327,7 +1437,7 @@ mod tests {
         let mut start = 0;
         for ((id, name), length) in starters.into_iter().zip(lengths) {
             let (disk, project) = (&test.disk, &test.project);
-            let adding = add(disk, programs, engines, project, id, test.track(), start);
+            let adding = add(disk, programs, engines, project, id, test.place(start));
             let state = timeout(FOR_REAL, adding).await.unwrap().unwrap();
             assert_eq!(state.problems, [], "{id}");
             let clip = graphics_track(&state.project).clips.last().unwrap();
@@ -1405,8 +1515,7 @@ mod tests {
             engines,
             &test.project,
             from,
-            test.track(),
-            7,
+            test.place(7),
         );
         let state = timeout(FOR_REAL, making).await.unwrap();
         let state = state.unwrap();

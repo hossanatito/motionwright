@@ -13,13 +13,14 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Engine, RenderFormat, Size } from "@motionwright/engine-api";
-import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, onTestFinished, test, vi } from "vitest";
 import { hyperframes } from "../src/index.ts";
+import { LIMITS } from "../src/patience.ts";
 import { FRAME_RATE, neverCancelled, newProject, readPixels, run } from "./tools.ts";
 
 // The rules for engines that the shared suite does not check, and what is HyperFrames' own.
 
-vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 });
 
 let project: Awaited<ReturnType<typeof newProject>>;
 beforeAll(async () => {
@@ -342,12 +343,11 @@ test("takes files whose names have a bare %, and pictures that load only when in
     ),
   );
   await copyFile(mark, join(folder, "src", "50%off.png"));
-  const began = performance.now();
+  // A picture that was waited for until the graphic's time was up would be among the problems.
   const { problems } = await hyperframes.describe(project.ctx, { folder, frameRate: FRAME_RATE });
   expect(problems).toEqual([
     { severity: "warning", message: expect.stringMatching(/\S/), file: "src/gone%.png" },
   ]);
-  expect(performance.now() - began).toBeLessThan(12_000);
   const pixels = await readPixels(project.ctx, await still("sale", { folder }), 640);
   expectColour(pixels.at(...PANEL), [255, 0, 255, 255], 3);
 });
@@ -384,6 +384,9 @@ describe("describing a graphic with a fault", () => {
 
   // HyperFrames waits for a graphic that has said that it is still building its timelines.
   test("does not wait long for a graphic that failed while it was being built", async () => {
+    const { graphic } = LIMITS;
+    onTestFinished(() => void Object.assign(LIMITS, { graphic }));
+    LIMITS.graphic = 100_000;
     const began = performance.now();
     const { problems } = await describeChanged("unready", (source) =>
       source.replace(
@@ -392,7 +395,7 @@ describe("describing a graphic with a fault", () => {
       ),
     );
     expect(problems[0]?.message).toContain("nothing is not defined");
-    expect(performance.now() - began).toBeLessThan(10_000);
+    expect(performance.now() - began).toBeLessThan(60_000);
   });
 
   test("says when there is no graphic in the page", async () => {

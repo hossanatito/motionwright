@@ -43,20 +43,23 @@ export class ScriptFaults {
 
   /** The first script to have thrown, if one has. */
   async thrown(): Promise<Fault | undefined> {
-    await this.#catchUp();
+    await this.answer();
     return this.#thrown[0];
   }
 
   /** All that is wrong when the work is done, after a moment for promises to be caught. */
   async all(): Promise<Fault[]> {
-    await this.#catchUp();
+    await this.answer();
     const end = performance.now() + CATCH_LIMIT;
     while (this.#rejected.size > 0 && performance.now() < end) await sleep(10);
     return this.known;
   }
 
-  /** Chrome answers in turn, so whatever happened before this has been told once it is answered. */
-  async #catchUp(): Promise<void> {
+  /**
+   * Resolves when the page answers, which it does not while a script runs. Chrome answers in turn,
+   * so whatever happened before this has been told by then.
+   */
+  async answer(): Promise<void> {
     await this.#session.send("Runtime.evaluate", { expression: "0" });
   }
 

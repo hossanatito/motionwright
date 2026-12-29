@@ -350,7 +350,8 @@ async function withPage<T>(
     const page = await browser.newPage();
     await page.setViewport({ ...size, deviceScaleFactor: scale });
     page.on("pageerror", (error) => ctx.logGraphic(`${basename(file)}: ${error}`));
-    await page.goto(pathToFileURL(file).href);
+    // The disk may be busy with other work, which is no fault of the graphic's.
+    await page.goto(pathToFileURL(file).href, { timeout: 90_000 });
     return use(page);
   };
   const gone = async () => {

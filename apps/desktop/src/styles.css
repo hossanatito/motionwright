@@ -1,79 +1,404 @@
-:root {
-  color-scheme: dark;
-  background: #17181a;
-  color: #e6e7e9;
-  font:
-    16px / 1.5 system-ui,
-    sans-serif;
-}
+/* The look of the window: grey and quiet, so that the user's own pictures have the colour.
+   docs/design/editor-look.png is what it has to match. */
+@import "./fonts.css";
 
+:root {
+  --window: #1f1f1f;
+  --panel: #2d2d2d;
+  --stage: #262626;
+  --field: #1c1c1c;
+  --line: #454545;
+  --text: #dedede;
+  --quiet: #9b9b9b;
+  --accent: #f4f1e8;
+  --playhead: #e8643c;
+  --graphic: #5a6690;
+  --sound: #3d5548;
+  --waves: #9cc4ab;
+  /* The playhead's colour, light enough to be read on the panels. */
+  --problem: #f3a184;
+  --font: "IBM Plex Sans", "Segoe UI", sans-serif;
+
+  color-scheme: dark;
+  background: var(--window);
+  color: var(--text);
+  font: 12.5px / 1.35 var(--font);
+  -webkit-font-smoothing: antialiased;
+}
+* {
+  box-sizing: border-box;
+}
 body {
   margin: 0;
+  overflow: hidden;
+}
+h1,
+h2,
+h3,
+legend,
+p,
+ul,
+dl,
+dd,
+fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+ul {
+  list-style: none;
+}
+em,
+i {
+  font-style: normal;
+}
+b {
+  font-weight: 600;
+}
+button,
+input,
+select {
+  color: inherit;
+  font: inherit;
+}
+.quiet {
+  color: var(--quiet);
+}
+.numbers {
+  font-variant-numeric: tabular-nums;
+}
+.icon {
+  flex: none;
+}
+.space {
+  flex: 1;
+}
+.for-screen-readers {
+  position: fixed;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
-main {
-  box-sizing: border-box;
-  min-height: 100vh;
-  padding: 48px;
+/* ---- Buttons ---- */
+
+button {
+  cursor: pointer;
+}
+button:disabled,
+button[aria-disabled="true"] {
+  cursor: default;
+}
+:focus {
+  outline: 0;
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 29px;
+  padding: 5px 14px;
+  border: 0;
+  border-radius: 3px;
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.button:disabled {
+  opacity: 0.45;
+}
+.button:hover:not(:disabled) {
+  background: #3a3a3a;
+}
+.button.is-main {
+  background: var(--text);
+  box-shadow: none;
+  color: #1c1c1c;
+  font-weight: 600;
+}
+.button.is-main:hover:not(:disabled) {
+  background: #fff;
+}
+.icon-button {
+  display: inline-grid;
+  flex: none;
+  place-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: none;
+}
+.icon-button.is-small {
+  width: 28px;
+  height: 28px;
+}
+.icon-button:focus-visible {
+  outline-offset: -2px;
+}
+.icon-button[aria-disabled="true"] {
+  opacity: 0.38;
+}
+.icon-button:hover:not([aria-disabled="true"]) {
+  background: #ffffff14;
+}
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 20px;
+}
+
+/* ---- Fields ---- */
+
+.field {
+  display: block;
+  margin-bottom: 14px;
+}
+.field > span:first-child,
+.field > label,
+.field > legend,
+.shapes legend,
+.export-sizes legend {
+  display: block;
+  margin-bottom: 5px;
+  color: var(--quiet);
+}
+.input {
+  display: block;
+  width: 100%;
+  height: 31px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 3px;
+  background: var(--field);
+  text-overflow: ellipsis;
+}
+.input:focus {
+  /* Windows shows this one in its high contrast colours, where shadows are gone. */
+  outline: 2px solid transparent;
+  box-shadow: 0 0 0 1.5px var(--accent);
+}
+select.input {
+  appearance: none;
+  padding-right: 26px;
+  background: var(--field) url("/icons/down.svg") no-repeat right 9px center;
+}
+progress {
+  display: block;
+  width: 100%;
+  height: 5px;
+  border: 0;
+  border-radius: 3px;
+  overflow: hidden;
+  appearance: none;
+  background: var(--field);
+}
+progress::-webkit-progress-bar {
+  background: var(--field);
+}
+progress::-webkit-progress-value {
+  border-radius: 3px;
+  background: var(--accent);
+}
+progress:indeterminate {
+  background:
+    linear-gradient(90deg, var(--field) 30%, var(--accent) 50%, var(--field) 70%) 0 0 / 200% 100%;
+}
+progress:indeterminate::-webkit-progress-bar {
+  background: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  progress:indeterminate {
+    animation: progress-runs 1.6s linear infinite;
+  }
+  progress::-webkit-progress-value {
+    transition: width 0.2s;
+  }
+  @keyframes progress-runs {
+    from {
+      background-position: 150% 0;
+    }
+    to {
+      background-position: -50% 0;
+    }
+  }
+}
+.progress > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+.progress > p {
+  margin-top: 10px;
+}
+
+/* ---- What went wrong ---- */
+
+.notices {
+  display: grid;
+  gap: 8px;
+}
+.notice,
+.helper-problem {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 8px 8px 12px;
+  border: 1px solid #5e5e5e;
+  border-radius: 4px;
+  background: #383838;
+  --quiet: #a9a9a9;
+  box-shadow: 0 8px 24px #0006;
+}
+.notice > .icon,
+.helper-problem > .icon {
+  color: var(--problem);
+}
+.notice > p {
+  flex: 1;
+  padding: 5px 4px 5px 0;
+  overflow-wrap: anywhere;
+}
+.helper-problem > div {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.start-notices,
+.editor-notices {
+  position: fixed;
+  z-index: 10;
+  display: grid;
+  gap: 8px;
+  width: min(480px, calc(100vw - 24px));
+}
+.start-notices {
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+.only-message {
   display: grid;
   place-content: center;
   justify-items: center;
-  gap: 12px;
+  gap: 16px;
+  height: 100vh;
+  padding: 24px;
   text-align: center;
 }
+.only-message > p {
+  max-width: 56ch;
+  font-size: 14px;
+}
 
-h1 {
-  margin: 0;
-  font-size: 32px;
+/* ---- Dialogs and menus ---- */
+
+.dialog {
+  width: min(440px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 16px 48px #0009;
+}
+.dialog::backdrop {
+  background: #0000008c;
+}
+.dialog h2 {
+  margin-bottom: 14px;
+  font-size: 15px;
   font-weight: 600;
 }
-
-p {
-  margin: 0;
-  color: #b4b7bc;
+.dialog p + p {
+  margin-top: 8px;
 }
-
-[role="alert"] {
-  display: grid;
-  justify-items: center;
-  gap: 12px;
-  max-width: 60ch;
+.dialog .field {
+  margin-bottom: 0;
 }
-
-[role="alert"] > p:first-child {
-  color: #e6e7e9;
+.dialog .notice {
+  margin-top: 16px;
 }
-
-.reason {
-  font-size: 14px;
-  /* The reason can hold a long file path. */
-  overflow-wrap: anywhere;
-}
-
-button {
-  margin-top: 12px;
-  padding: 8px 20px;
-  border: 0;
-  border-radius: 6px;
-  background: #e6e7e9;
-  color: #17181a;
-  font: inherit;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-button:hover {
-  background: #fff;
-}
-
-button:focus-visible {
-  outline: 2px solid #8ab4f8;
-  outline-offset: 2px;
-}
-
-footer {
+.menu {
   position: fixed;
-  inset: auto 0 24px;
-  color: #8b8f96;
-  font-size: 13px;
+  z-index: 20;
+  min-width: 176px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel);
+  box-shadow: 0 8px 24px #0008;
+}
+.menu button {
+  display: flex;
+  justify-content: space-between;
+  gap: 24px;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 3px;
+  background: none;
+  text-align: left;
+}
+.menu button:hover,
+.menu button:focus-visible {
+  outline: 2px solid transparent;
+  outline-offset: -2px;
+  background: #474747;
+}
+.menu button[aria-disabled="true"] {
+  color: #8a8a8a;
+}
+kbd {
+  color: var(--quiet);
+  font: inherit;
+}
+/* ---- High contrast ----
+   Windows sets its own few colours here, and takes all backgrounds and shadows away. What only they
+   had shown gets a line instead. Each style sheet of the window says the same for its own parts. */
+@media (forced-colors: active) {
+  .button,
+  .input {
+    border: 1px solid ButtonBorder;
+  }
+  .button.is-main {
+    border: 3px double ButtonBorder;
+  }
+  button:disabled,
+  button[aria-disabled="true"] {
+    border-color: GrayText;
+    color: GrayText;
+    opacity: 1;
+  }
+  .icon-button[aria-disabled="true"] {
+    opacity: 1;
+  }
+  select.input {
+    appearance: auto;
+    background-image: none;
+  }
+  progress {
+    height: 9px;
+    border: 1px solid CanvasText;
+  }
+  progress::-webkit-progress-value {
+    forced-color-adjust: none;
+    border-radius: 0;
+    background: Highlight;
+  }
+  progress:indeterminate {
+    forced-color-adjust: none;
+    background: linear-gradient(90deg, Canvas 30%, Highlight 50%, Canvas 70%) 0 0 / 200% 100%;
+  }
 }

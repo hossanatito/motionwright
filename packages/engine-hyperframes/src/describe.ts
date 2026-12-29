@@ -5,7 +5,7 @@ import type {
   GraphicDescription,
   GraphicProblem,
 } from "@motionwright/engine-api";
-import { type GraphicPage, inTime, withGraphic } from "./browser.ts";
+import { type GraphicPage, NO_ANSWER, withGraphic } from "./browser.ts";
 import { runJob } from "./job.ts";
 import { buildPage } from "./page.ts";
 import { GraphicFault, toGraphicProblems } from "./problems.ts";
@@ -21,22 +21,28 @@ export async function describe(
     try {
       const root = join(job.folder, "page");
       await buildPage(ctx, root, target);
-      const found = await withGraphic(ctx, job, root, target, async (page, faults) => {
-        const answers = page.evaluate(async () => {
-          const { motionwright } = globalThis as unknown as GraphicPage;
-          const { problems, length, variables, transition } = motionwright;
-          return {
-            problems,
-            length: length(),
-            variables: variables(),
-            transition: await transition(),
-          };
-        });
-        const late = "The graphic stopped answering. One of its scripts may never end.";
-        const said = await inTime(answers, 15_000, () => late);
-        const failed = await inTime(faults.all(), 15_000, () => late);
-        return { ...said, problems: [...failed.map(({ problem }) => problem), ...said.problems] };
-      });
+      const found = await withGraphic(
+        ctx,
+        job,
+        root,
+        target,
+        async ({ page, faults, patience }) => {
+          const answers = page.evaluate(async () => {
+            const { motionwright } = globalThis as unknown as GraphicPage;
+            const { problems, length, variables, transition } = motionwright;
+            return {
+              problems,
+              length: length(),
+              variables: variables(),
+              transition: await transition(),
+            };
+          });
+          const waiting = { during: "telling about itself", late: () => NO_ANSWER };
+          const said = await patience.wait(answers, waiting);
+          const failed = await patience.wait(faults.all(), waiting);
+          return { ...said, problems: [...failed.map(({ problem }) => problem), ...said.problems] };
+        },
+      );
       const { settings, problems } = readSettings(found.variables);
       problems.push(...(await toGraphicProblems(found.problems, folder)));
       if (found.transition) problems.push(noTransitions(found.transition));
