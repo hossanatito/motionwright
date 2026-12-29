@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "What the test's window may call",
   "windows": ["main"],
-  "permissions": ["allow-machine-info", "allow-capture", "allow-save-report", "allow-file-answers", "allow-finish"]
+  "permissions": ["allow-machine-info", "allow-capture", "allow-save-report", "allow-file-answers", "allow-watch-window-thread", "allow-window-thread-wait", "allow-finish"]
 }

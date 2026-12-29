@@ -133,42 +133,42 @@ describe("LeadIn", () => {
       const at = 5000 + refresh * (1000 / 60);
       const clock = 6 + Math.floor(refresh / 2);
       const shown = { footage: clock, hyperframes: at - 5000 < answersAfterMs ? 0 : clock - 1, remotion: clock };
-      if (leadIn.isOver({ at, clock, shown }, true)) return { clock, late: leadIn.late };
+      if (leadIn.isOver({ at, clock, shown }, [])) return { clock, late: leadIn.late, waitedFor: leadIn.waitedFor, ms: Math.round(leadIn.ms) };
     }
     throw new Error("The lead-in never ended.");
   }
 
   it("ends at once when every layer is moving with the clock", () => {
-    expect(play(0)).toEqual({ clock: 6, late: [] });
+    expect(play(0)).toEqual({ clock: 6, late: [], waitedFor: [], ms: 0 });
   });
 
   it("waits for a live page that answers its first moving frame late", () => {
-    expect(play(10)).toEqual({ clock: 6, late: [] });
-    expect(play(300)).toEqual({ clock: 15, late: [] });
+    expect(play(10)).toEqual({ clock: 6, late: [], waitedFor: ["hyperframes"], ms: 17 });
+    expect(play(300)).toEqual({ clock: 15, late: [], waitedFor: ["hyperframes"], ms: 300 });
   });
 
-  it("waits two seconds at most, and names the layer that did not get there", () => {
-    expect(play(1900)).toEqual({ clock: 63, late: [] });
-    expect(play(5000)).toEqual({ clock: 66, late: ["hyperframes"] });
+  it("waits four seconds at most, and names the layer that did not get there", () => {
+    expect(play(3900)).toMatchObject({ clock: 123, late: [], ms: 3900 });
+    expect(play(9000)).toMatchObject({ clock: 126, late: ["hyperframes"], ms: 4000 });
   });
 
   it("waits for layers that are each close to the clock but not to each other, as measuring would count them as off", () => {
     const leadIn = new LeadIn();
-    expect(leadIn.isOver({ at: 0, clock: 6, shown: { footage: 7, hyperframes: 5, remotion: 6 } }, true)).toBe(false);
-    expect(leadIn.isOver({ at: 16, clock: 6, shown: { footage: 7, hyperframes: 6, remotion: 6 } }, true)).toBe(true);
+    expect(leadIn.isOver({ at: 0, clock: 6, shown: { footage: 7, hyperframes: 5, remotion: 6 } }, [])).toBe(false);
+    expect(leadIn.isOver({ at: 16, clock: 6, shown: { footage: 7, hyperframes: 6, remotion: 6 } }, [])).toBe(true);
     expect(leadIn.late).toEqual([]);
   });
 
-  it("waits until no video is being corrected, and begins anyway after two seconds without blaming a layer", () => {
+  it("waits until no video is being corrected, and begins anyway after four seconds without blaming a layer", () => {
     const begin = (settledAfterMs: number) => {
       const leadIn = new LeadIn();
       let at = 0;
-      while (!leadIn.isOver({ at, clock: 6, shown: together(6) }, at >= settledAfterMs)) at += 20;
-      return { at, late: leadIn.late, stillCorrecting: leadIn.stillCorrecting };
+      while (!leadIn.isOver({ at, clock: 6, shown: together(6) }, at >= settledAfterMs ? [] : ["footage"])) at += 20;
+      return { at, late: leadIn.late, waitedFor: leadIn.waitedFor, stillCorrecting: leadIn.stillCorrecting };
     };
-    expect(begin(0)).toEqual({ at: 0, late: [], stillCorrecting: false });
-    expect(begin(600)).toEqual({ at: 600, late: [], stillCorrecting: false });
-    expect(begin(Infinity)).toEqual({ at: 2000, late: [], stillCorrecting: true });
+    expect(begin(0)).toEqual({ at: 0, late: [], waitedFor: [], stillCorrecting: false });
+    expect(begin(600)).toEqual({ at: 600, late: [], waitedFor: ["footage"], stillCorrecting: false });
+    expect(begin(Infinity)).toEqual({ at: 4000, late: [], waitedFor: ["footage"], stillCorrecting: true });
   });
 });
 

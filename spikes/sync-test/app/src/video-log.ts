@@ -2,9 +2,19 @@
 
 const FIRST_KEPT = 40;
 const LAST_KEPT = 20;
+/** A video that shows no new frame is noted after this long, and again after each further second. */
+const STILL_FROM_MS = 500;
+const STILL_AGAIN_MS = 1000;
+
+/** What `getVideoPlaybackQuality` counts, from when the video was made or from when playing began. */
+export interface FrameCounts {
+  /** `totalVideoFrames`. While a video stands still, this says whether frames are still being decoded. */
+  decoded: number;
+  dropped: number;
+}
 
 /** How a video is at a moment. */
-export interface VideoState {
+export interface VideoState extends FrameCounts {
   /** In seconds. */
   currentTime: number;
   /** The frame on the screen. */
@@ -15,6 +25,7 @@ export interface VideoState {
   buffered: [from: number, to: number] | null;
 }
 
+/** Its counts are since playing began. */
 export interface VideoEvent extends VideoState {
   /** Since playing began. */
   ms: number;
@@ -22,12 +33,6 @@ export interface VideoEvent extends VideoState {
   clock: number | null;
   /** The browser's name for it, or what the app asked for. */
   what: string;
-}
-
-/** What `getVideoPlaybackQuality` counts from when the video was made. */
-interface FrameCounts {
-  shown: number;
-  dropped: number;
 }
 
 export interface VideoAccount {
@@ -43,9 +48,11 @@ const rounded = (value: number, digits: number) => Number(value.toFixed(digits))
 
 export class VideoLog {
   #startedAt: number | null = null;
-  #before: FrameCounts = { shown: 0, dropped: 0 };
+  #before: FrameCounts = { decoded: 0, dropped: 0 };
   #events: VideoEvent[] = [];
   #leftOut = 0;
+  #shown: number | null = null;
+  #noteAt = 0;
 
   /** Notes what happens from now on. */
   begin(now: number, counts: FrameCounts): void {
@@ -53,9 +60,23 @@ export class VideoLog {
     this.#before = counts;
     this.#events = [];
     this.#leftOut = 0;
+    this.#shown = null;
   }
 
-  add(now: number, clock: number | null, what: string, { currentTime, shown, ready, buffered }: VideoState): void {
+  /** Whether to add an entry because the video stands still. Call it on every refresh with the frame on the screen. */
+  standsStill(now: number, shown: number): boolean {
+    if (this.#startedAt === null) return false;
+    if (shown !== this.#shown) {
+      this.#shown = shown;
+      this.#noteAt = now + STILL_FROM_MS;
+      return false;
+    }
+    if (now < this.#noteAt) return false;
+    this.#noteAt += STILL_AGAIN_MS;
+    return true;
+  }
+
+  add(now: number, clock: number | null, what: string, { currentTime, shown, ready, buffered, decoded, dropped }: VideoState): void {
     if (this.#startedAt === null) return;
     this.#events.push({
       ms: Math.round(now - this.#startedAt),
@@ -65,6 +86,8 @@ export class VideoLog {
       shown,
       ready,
       buffered: buffered && [rounded(buffered[0], 2), rounded(buffered[1], 2)],
+      decoded: decoded - this.#before.decoded,
+      dropped: dropped - this.#before.dropped,
     });
     if (this.#events.length > FIRST_KEPT + LAST_KEPT) {
       this.#events.splice(FIRST_KEPT, 1);
@@ -72,11 +95,11 @@ export class VideoLog {
     }
   }
 
-  result({ shown, dropped }: FrameCounts): VideoAccount {
+  result({ decoded, dropped }: FrameCounts): VideoAccount {
     return {
       events: [...this.#events],
       leftOut: this.#leftOut,
-      framesDecoded: shown - this.#before.shown,
+      framesDecoded: decoded - this.#before.decoded,
       framesDropped: dropped - this.#before.dropped,
     };
   }

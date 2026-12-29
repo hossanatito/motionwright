@@ -11,8 +11,8 @@ export const FRAMES_ALLOWED = 1;
 const STRETCHES_LISTED = 40;
 /** At 60 refreshes a second this means that at least one was skipped. */
 const LATE_REFRESH_MS = 25;
-/** A layer that is not moving with the clock by now fails its run. A video three frames off needs all of it to catch up. */
-const LEAD_IN_LIMIT_MS = 2000;
+/** A layer that is not moving with the clock by now fails its run. A video that stood still for a second needs most of it to catch up. */
+const LEAD_IN_LIMIT_MS = 4000;
 /** Of the screen, and of the window during each run. */
 const SLOWEST_REFRESH_HZ = 50;
 const SAMPLES_WANTED = 0.95;
@@ -184,15 +184,27 @@ export class LeadIn {
   late: LayerName[] = [];
   /** A video was still being corrected when the time was up. No fault of a layer, so it is only noted. */
   stillCorrecting = false;
+  /** How long it has taken so far, and which layers it had to wait for last. Not those that never got there. */
+  ms = 0;
+  waitedFor: LayerName[] = [];
   #startedAt: number | null = null;
 
-  /** Whether measuring begins with this refresh. `settled` says that no video is being corrected. */
-  isOver(sample: Sample, settled: boolean): boolean {
+  /** Whether measuring begins with this refresh. `correcting` names the videos that are being corrected. */
+  isOver(sample: Sample, correcting: LayerName[]): boolean {
     const { at, clock, shown } = sample;
     this.#startedAt ??= at;
-    if (!(settled && staysTogether(sample)) && at - this.#startedAt < LEAD_IN_LIMIT_MS) return false;
-    this.late = LAYERS.filter((layer) => Math.abs(clock - shown[layer]) > FRAMES_ALLOWED);
-    this.stillCorrecting = !settled;
+    this.ms = at - this.#startedAt;
+    const off = LAYERS.filter((layer) => Math.abs(clock - shown[layer]) > FRAMES_ALLOWED);
+    if ((correcting.length > 0 || !staysTogether(sample)) && this.ms < LEAD_IN_LIMIT_MS) {
+      const frames = LAYERS.map((layer) => shown[layer]);
+      const holding = LAYERS.filter((layer) => off.includes(layer) || correcting.includes(layer));
+      const apart = LAYERS.filter((layer) => shown[layer] === Math.min(...frames) || shown[layer] === Math.max(...frames));
+      this.waitedFor = holding.length > 0 ? holding : apart;
+      return false;
+    }
+    this.late = off;
+    this.waitedFor = this.waitedFor.filter((layer) => !off.includes(layer));
+    this.stillCorrecting = correcting.length > 0;
     return true;
   }
 }

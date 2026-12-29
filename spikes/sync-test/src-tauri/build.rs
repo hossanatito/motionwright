@@ -13,6 +13,8 @@ fn main() {
         "capture",
         "save_report",
         "file_answers",
+        "watch_window_thread",
+        "window_thread_wait",
         "finish",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(commands))

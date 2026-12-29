@@ -91,27 +91,29 @@ function play({ ms = 10_000, ...start }: Start & { ms?: number }) {
   return { decisions: video.decisions, video: video.aheadAt(at), steering: video.steering };
 }
 
+const NAMES = ["footage", "hyperframes", "remotion"] as const;
+
 /**
- * Three videos on one screen. Counts the refreshes at which the test would call them off, from
+ * Three videos on one screen, each given by how far ahead it starts or by all that is special about it. Counts the refreshes at which the test would call them off, from
  * `countFrom` ms on, or from when the test itself would begin to measure.
  */
-function playTogether(ahead: number[], start: Start, ms = 25_000, countFrom: number | "lead-in" = 5000) {
+function playTogether(starts: (number | Start)[], start: Start, ms = 25_000, countFrom: number | "lead-in" = 5000) {
   random = 1;
-  const videos = ahead.map((ahead, index) => new SimulatedVideo({ ...start, ahead, beat: index % (start.rhythm ?? 1) }));
+  const videos = starts.map((own, index) => new SimulatedVideo({ ...start, ...(typeof own === "number" ? { ahead: own } : own), beat: index % (start.rhythm ?? 1) }));
   Steering.together(videos.map(({ steering }) => steering));
   const leadIn = new LeadIn();
   let measuring = false;
   let off = 0;
   for (let at = start.phase ?? 0; at < ms; at += 1000 / (start.hz ?? 60)) {
     // As in the test itself: first what is on the screen now, and then what to do about it.
-    const settled = videos.every(({ steering }) => steering.settled);
+    const correcting = NAMES.filter((_, index) => videos[index] && !videos[index].steering.settled);
     for (const video of videos) video.refresh(at);
     const [footage, hyperframes, remotion] = videos.map((video) => video.shown) as [number, number, number];
     const sample = { at, clock: Math.floor(at / FRAME_MS + 1e-6), shown: { footage, hyperframes, remotion } };
-    measuring ||= countFrom === "lead-in" ? leadIn.isOver(sample, settled) : at > countFrom;
+    measuring ||= countFrom === "lead-in" ? leadIn.isOver(sample, correcting) : at > countFrom;
     if (measuring && !staysTogether(sample)) off++;
   }
-  return { off, decisions: videos.map((video) => video.decisions), late: leadIn.late, stillCorrecting: leadIn.stillCorrecting };
+  return { off, decisions: videos.map((video) => video.decisions), late: leadIn.late, waitedFor: leadIn.waitedFor, ms: leadIn.ms, stillCorrecting: leadIn.stillCorrecting };
 }
 
 describe("Steering", () => {
@@ -188,6 +190,30 @@ describe("Steering", () => {
       const results = cases.map(({ ahead, ...start }) => playTogether(ahead, { hz, ...start }, 5000, "lead-in"));
       expect(results.filter(({ off }) => off > 0)).toEqual([]);
       expect(results.filter(({ late, stillCorrecting }) => late.length > 0 || stillCorrecting)).toEqual([]);
+    });
+
+    it.each([60, 165])("after the footage stood still at the start on a %d Hz screen, with no moment off once measuring begins", (hz) => {
+      for (const stallMs of [700, 900]) {
+        for (const phase of [0, 1, 2, 3, 4, 5]) {
+          // Before three of its frames have been seen: once measuring has begun, a stop counts.
+          const stopped = { stallAt: 40, stallMs };
+          // Beside live graphics, which are never off, and beside other videos that had to be corrected too.
+          for (const others of [0, 0.6]) {
+            const { off, late, waitedFor, ms } = playTogether([stopped, others, -others], { hz, phase }, 20_000, "lead-in");
+            const which = `${stallMs} ms, phase ${phase}, others ${others}`;
+            // After 900 ms the last correction can end just after the limit, which is noted and leaves nothing off.
+            expect({ off, late }, which).toEqual({ off: 0, late: [] });
+            expect(waitedFor, which).toContain("footage");
+            expect(ms, which).toBeGreaterThan(1000);
+          }
+        }
+      }
+    });
+
+    it("and still names a video that never moves", () => {
+      const { off, late } = playTogether([{ stallAt: 0 }, 0, 0], { seekMs: 5000 }, 20_000, "lead-in");
+      expect(late).toEqual(["footage"]);
+      expect(off).toBeGreaterThan(0);
     });
 
     it("by moving only the one that is further from the clock, towards the clock", () => {
