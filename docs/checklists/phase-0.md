@@ -1,6 +1,6 @@
 # Phase 0: checks on your PC
 
-Two small apps to try. About 20 minutes, most of it waiting.
+Two small apps to try. About 25 minutes, most of it waiting.
 
 - **MotionWright** is the empty app. It proves that an installer made by GitHub works on your PC.
 - **MotionWright Sync Test** is a throwaway. It finds out whether graphics, video and sound stay together in this kind of window. Your PC's answer decides how the editor's preview is built.
@@ -35,7 +35,7 @@ If it says **MotionWright couldn't start its video engine**, press **Try again**
 
 1. Install it the same way and open it.
 2. Close other programs, plug in a laptop, and turn the sound on.
-3. Press **Start the test**. It takes about three minutes. You see the same one-minute video twice and hear a click every second.
+3. Press **Start the test**. It takes a little over three minutes. You see the same one-minute video twice and hear a click every second. At the end the video jumps about for some seconds without sound; that is meant to happen.
 4. Leave the window alone until the result appears: do not move it, make it smaller or put another window over it.
 
 While it plays, please notice:
@@ -46,7 +46,7 @@ While it plays, please notice:
 ## 5. Send the result
 
 1. Press **Copy result** and paste it in the chat. Do this before the next step, because a new run replaces it.
-2. Press **Run it again** and send that result too. Two or three results show whether a problem is steady or was only one hiccup.
+2. Press **Run it again** and send that result too, until you have three. That shows whether a problem is steady or was only one hiccup.
 
 At the top you will see one of these:
 
@@ -57,7 +57,7 @@ At the top you will see one of these:
 | **Did not pass** | Something fell behind. Send it anyway; one hiccup in a minute is enough to cause this |
 | **This run does not count** | Something disturbed the test. The screen says what, and what to do before you run it again |
 
-The result holds the measurements, the date and time, and a description of your PC: processor, graphics chip, memory, screen, Windows version, whether it is plugged in and whether the sound is muted. It holds no files or names. Add whether you heard the clicks in time, and anything else you noticed.
+The result holds the measurements, the date and time, and a description of your PC: processor, graphics chip, memory, screen, Windows version, whether it is plugged in and whether the sound is muted. It holds no name and no file of yours. Add whether you heard the clicks in time, and anything else you noticed.
 
 ## 6. Remove them
 
