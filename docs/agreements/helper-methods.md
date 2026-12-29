@@ -6,6 +6,8 @@ The helper is a Node program that loads the engine plugins. Rust starts it and a
 
 They are JSON-RPC 2.0: one JSON object on each line, requests on the helper's standard input and answers on its standard output. Logs go to standard error.
 
+Only a line on standard error that starts with `[helper] ` is kept in the app's log file, so such a line must hold nothing of the user's project but the names of files. Whatever else is printed, by HyperFrames or by a page, can hold the user's text. The helper puts something else before each line of it, and the file is told only how long the line was.
+
 ```json
 { "jsonrpc": "2.0", "id": 7, "method": "engine/still", "params": {} }
 { "jsonrpc": "2.0", "method": "job/progress", "params": { "requestId": 7, "done": 12, "total": 90 } }
@@ -51,6 +53,8 @@ pub async fn some_command(programs: State<'_, Arc<Programs>>) -> Result<(), Stri
 Both fail with a sentence for the user. Ask for the helper again for each piece of work and do not keep it: one that has stopped is replaced, and the old one refuses all work. Work in the background can wait for `programs.tools_when_ready()`.
 
 While the helper has work, Rust sends it `helper/ping` every 10 seconds. After 30 seconds without an answer the helper is ended, with Chrome and FFmpeg, and its jobs fail with `HelperError::Stuck`. A new one is started. So nothing in the helper may keep Node busy for that long.
+
+When the app closes, the helper's input closes and it has 7 seconds to leave. Programs that Rust runs with `run_tool` are ended at once, and answer `ToolError::Cancelled`. None can be started any more.
 
 `Helper::request` waits for a short answer; dropping it cancels the work. For a render, use `Helper::job`:
 
