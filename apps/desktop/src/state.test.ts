@@ -594,10 +594,8 @@ function holdBack(name: "applyEdit" | "undo" | "closeProject" | "copyGraphic" | 
     },
   };
 }
-const quitBlocked = (reason: string, stillSaving: boolean) => {
-  const blocked = { reason, stillSaving };
-  app.send("quitBlocked", blocked);
-};
+const quitBlocked = (reason: string, stillSaving: boolean) =>
+  app.send("quitBlocked", { reason, stillSaving });
 /** Only the first call of a command takes this long. */
 function delayFirst(name: "applyEdit" | "copyGraphic", time: number) {
   const real = app[name] as (...args: unknown[]) => Promise<never>;

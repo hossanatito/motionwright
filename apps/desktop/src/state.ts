@@ -40,6 +40,7 @@ import type {
   MediaView,
   NewTrack,
   ProjectState,
+  QuitBlocked,
   RecentProject,
   SaveStatus,
   SettingValue,
@@ -48,9 +49,6 @@ import type {
   Track,
 } from "./real-app.ts";
 import { watchCalls } from "./watch-calls.ts";
-
-// Until the app's own type has it.
-type QuitBlocked = { reason: string; stillSaving?: boolean };
 
 /** How long a file that was just imported is marked as new. */
 const NEW_FOR = 6000;

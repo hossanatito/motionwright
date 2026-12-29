@@ -54,7 +54,9 @@ test("the window has no fault that axe-core can find", async ({ page, open }) =>
   });
   await expect(page.getByText("A file is missing.")).toBeVisible();
   await check("messages");
-  await page.evaluate(() => window.app.send("quitBlocked", { reason: "The disk is full." }));
+  await page.evaluate(() =>
+    window.app.send("quitBlocked", { reason: "The disk is full.", stillSaving: false }),
+  );
   await expect(page.getByRole("dialog")).toBeVisible();
   await check("the question on leaving");
 });

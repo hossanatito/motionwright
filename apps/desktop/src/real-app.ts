@@ -38,6 +38,7 @@ export type {
   Problem,
   Project_Serialize as Project,
   ProjectState_Serialize as ProjectState,
+  QuitBlocked,
   RecentProject,
   SaveStatus,
   Setting_Serialize as Setting,

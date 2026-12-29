@@ -217,12 +217,12 @@ test("asks what to do when the app cannot close, and says so to the app each tim
   show({ quitBlockedShown, quitWithoutSaving });
   await openLaunch();
   send("saveChanged", { state: "failed", reason: "The disk is full." });
-  send("quitBlocked", { reason: "The disk is full." });
+  send("quitBlocked", { reason: "The disk is full.", stillSaving: false });
   const question = within(screen.getByRole("dialog"));
   expect(question.getByText(/the latest changes may be lost/)).toBeDefined();
   expect(quitBlockedShown).toHaveBeenCalledTimes(1);
   // The user presses the window's close button once more while the question is there.
-  send("quitBlocked", { reason: "The disk is still full." });
+  send("quitBlocked", { reason: "The disk is still full.", stillSaving: false });
   expect(quitBlockedShown).toHaveBeenCalledTimes(2);
   expect(question.getByText("The disk is still full.")).toBeDefined();
 
@@ -233,7 +233,7 @@ test("asks what to do when the app cannot close, and says so to the app each tim
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(quitWithoutSaving).not.toHaveBeenCalled();
 
-  send("quitBlocked", { reason: "The disk is full." });
+  send("quitBlocked", { reason: "The disk is full.", stillSaving: false });
   expect(quitBlockedShown).toHaveBeenCalledTimes(3);
   await click("Close without saving");
   expect(quitWithoutSaving).toHaveBeenCalledOnce();
@@ -244,7 +244,7 @@ test("closes the app once trying again has worked", async () => {
   show({ quitWithoutSaving });
   await openLaunch();
   send("saveChanged", { state: "failed", reason: "The disk is full." });
-  send("quitBlocked", { reason: "The disk is full." });
+  send("quitBlocked", { reason: "The disk is full.", stillSaving: false });
   send("saveChanged", { state: "saved" });
   await click("Try again");
   await vi.waitFor(() => expect(quitWithoutSaving).toHaveBeenCalledOnce());
@@ -440,12 +440,10 @@ test("offers to go on working only when the app says that it cannot close", asyn
   expect(choices()).toEqual(["Close without saving"]);
   // The app has not asked, so it need not hear of it.
   expect(quitBlockedShown).not.toHaveBeenCalled();
-  const blocked = { reason: "The project is still being saved.", stillSaving: true };
-  send("quitBlocked", blocked);
+  send("quitBlocked", { reason: "The project is still being saved.", stillSaving: true });
   expect(quitBlockedShown).toHaveBeenCalledTimes(1);
   expect(choices()).toEqual(["Close without saving"]);
-  const refused = { reason: "The disk is full.", stillSaving: false };
-  send("quitBlocked", refused);
+  send("quitBlocked", { reason: "The disk is full.", stillSaving: false });
   expect(quitBlockedShown).toHaveBeenCalledTimes(2);
   expect(choices()).toEqual(ALL_CHOICES);
 });
