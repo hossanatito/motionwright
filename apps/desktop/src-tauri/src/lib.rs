@@ -5,7 +5,6 @@ mod helper_host;
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use mw_runtime::HelperConfig;
 use tauri::{App, Manager, RunEvent, Wry};
@@ -14,9 +13,6 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 use commands::app::{HelperStatus, HelperStatusChanged};
 use helper_host::HelperHost;
-
-/// How long the helper has to answer when it starts.
-const HELPER_START_LIMIT: Duration = Duration::from_secs(15);
 
 pub fn run() {
     let api = api();
@@ -105,12 +101,8 @@ fn start_helper(
 }
 
 fn helper_config(runtime: &Path) -> HelperConfig {
-    HelperConfig {
-        node: runtime.join(if cfg!(windows) { "node.exe" } else { "node" }),
-        script: runtime.join("helper.mjs"),
-        env: Vec::new(),
-        start_timeout: HELPER_START_LIMIT,
-    }
+    let node = if cfg!(windows) { "node.exe" } else { "node" };
+    HelperConfig::new(runtime.join(node), runtime.join("helper.mjs"))
 }
 
 #[cfg(test)]
