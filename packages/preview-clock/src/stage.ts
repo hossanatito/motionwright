@@ -3,7 +3,12 @@ import type { App, ClipId, ProjectState } from "../../../apps/desktop/src/real-a
 /** The part of the app that the preview uses. */
 export type PreviewSource = Pick<
   App,
-  "prepareGraphic" | "mediaView" | "soundUrl" | "onGraphicRendered" | "onGraphicFailed"
+  | "prepareGraphic"
+  | "mediaView"
+  | "soundUrl"
+  | "onGraphicRendered"
+  | "onGraphicFailed"
+  | "onMediaViewChanged"
 >;
 
 /** What each event tells its listeners. */
