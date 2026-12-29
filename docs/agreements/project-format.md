@@ -173,7 +173,7 @@ A graphic's folder is kept while the project or undo can reach it. Unused folder
 | `tracks` | list | The first track is at the back |
 | `media` | list | The imported files |
 
-A size has `id` (such as `"16x9"`), `width` and `height` in pixels. A new project offers `16x9` (1920×1080), `9x16` (1080×1920) and `1x1` (1080×1080).
+A size has `id` (such as `"16x9"`), `width` and `height` in pixels. A new project has one, the shape the user picks: `16x9` (1920×1080), `9x16` (1080×1920) or `1x1` (1080×1080). The format allows more, but the app of Phase 1 makes only projects with one.
 
 ### A track
 
