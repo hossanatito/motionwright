@@ -10,10 +10,14 @@ export type Command =
 
 type Press = Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">;
 
-/** The letter on the key, also where the keyboard writes another alphabet. */
-function letterOf({ key, code }: Press): string {
+/**
+ * The letter or digit that a key stands for. Where it writes neither that nor a sign, as on a
+ * Russian keyboard, or for the digits on a French one, its place counts.
+ */
+function letterOf({ key, code }: Pick<Press, "key" | "code">): string {
   if (/^[a-z]$/i.test(key)) return key.toLowerCase();
-  return /^Key[A-Z]$/.test(code) && !/^[ -~]$/.test(key) ? code.charAt(3).toLowerCase() : key;
+  const [, place] = /^(?:Key|Digit)([A-Z\d])$/.exec(code) ?? [];
+  return place && key.length === 1 && !/^[ -~]$/.test(key) ? place.toLowerCase() : key;
 }
 
 const ARROWS = {
@@ -43,7 +47,7 @@ export function commandFor(press: Press): Command | undefined {
     if (letter === "a") return { do: "selectAll" };
     if (key === "+" || key === "=") return { do: "zoomIn" };
     if (key === "-" || key === "_") return { do: "zoomOut" };
-    if (key === "0") return { do: "zoomToFit" };
+    if (letter === "0") return { do: "zoomToFit" };
     return undefined;
   }
   switch (key) {
@@ -140,8 +144,9 @@ export function isTaken(target: EventTarget | null, key: string): boolean {
 }
 
 /** Keys with which a browser would leave the page, print it or change its size. */
-export function isForBrowser({ key, ctrlKey, altKey }: KeyboardEvent): boolean {
+export function isForBrowser(press: KeyboardEvent): boolean {
+  const { key, ctrlKey, altKey } = press;
   if (/^F(3|5|7)$/.test(key) || /^Browser/.test(key)) return true;
   if (altKey && !ctrlKey) return key === "ArrowLeft" || key === "ArrowRight";
-  return ctrlKey && !altKey && /^[-+=_0rpfgjuos]$/i.test(key);
+  return ctrlKey && !altKey && /^[-+=_0rpfgjuos]$/.test(letterOf(press));
 }

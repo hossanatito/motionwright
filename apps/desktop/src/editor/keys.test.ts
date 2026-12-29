@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { commandFor, isTaken } from "./keys.ts";
+import { commandFor, isForBrowser, isTaken } from "./keys.ts";
 
 const press = (keys: string) => {
   const parts = keys.split(" ");
@@ -58,4 +58,20 @@ test("a field keeps every key, a slider its arrows, and a list all of them", () 
   expect(isTaken(slider, "s")).toBe(false);
   expect(isTaken(make("<div tabindex=0></div>"), " ")).toBe(false);
   expect(isTaken(document.body, " ")).toBe(false);
+});
+
+test("the browser's own keys are known by their place where the letters are others", () => {
+  const ctrl = { ctrlKey: true, altKey: false, shiftKey: false, metaKey: false };
+  const isKeptOut = (key: string, code: string) =>
+    isForBrowser({ ...ctrl, key, code } as KeyboardEvent);
+  // Ctrl+R and Ctrl+P on a Russian keyboard, and Ctrl+0 on a French one.
+  expect(isKeptOut("к", "KeyR")).toBe(true);
+  expect(isKeptOut("з", "KeyP")).toBe(true);
+  expect(isKeptOut("à", "Digit0")).toBe(true);
+  expect(commandFor({ ...ctrl, key: "à", code: "Digit0" })).toEqual({ do: "zoomToFit" });
+  expect(commandFor({ ...ctrl, key: "я", code: "KeyZ" })).toEqual({ do: "undo" });
+  // What is written counts first: here the key where P is elsewhere writes L.
+  expect(isKeptOut("l", "KeyP")).toBe(false);
+  expect(isKeptOut("c", "KeyC")).toBe(false);
+  expect(isKeptOut("с", "KeyC")).toBe(false);
 });

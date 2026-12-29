@@ -1,9 +1,10 @@
 import { clock, lengthOf, loadPeaks, trackKindFor } from "@motionwright/timeline-ui";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { missingMedia } from "../editor/notes.ts";
 import type { TimelineRef } from "../editor/TimelinePanel.tsx";
 import type { FrameRate, MediaItem, MediaView } from "../real-app.ts";
 import { type Import, nameOf, useEditor, useEditorState } from "../state.ts";
+import { useKeptFocus } from "../ui/focus.ts";
 import { Icon } from "../ui/icons.tsx";
 import { useDragToTimeline } from "./drag.tsx";
 
@@ -14,12 +15,14 @@ export function MediaList({ timeline }: { timeline: TimelineRef }) {
   const views = useEditorState(({ views }) => views);
   const imports = useEditorState(({ imports }) => imports);
   const added = useEditorState(({ added }) => added);
+  const element = useRef<HTMLDivElement>(null);
+  useKeptFocus(element);
   const missing = useMemo(() => (open ? missingMedia(open) : new Map()), [open]);
   if (!open) return null;
   const { media, frameRate } = open.project;
   const isPreparing = imports.some(({ state }) => state === "preparing");
   return (
-    <>
+    <div ref={element}>
       <button type="button" className="import" onClick={() => void editor.chooseFiles()}>
         <Icon name="plus" />
         Import files
@@ -57,7 +60,7 @@ export function MediaList({ timeline }: { timeline: TimelineRef }) {
           ))}
         </ul>
       )}
-    </>
+    </div>
   );
 }
 

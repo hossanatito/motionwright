@@ -500,3 +500,33 @@ test("draws nothing anew when something else changes", async () => {
   expect(now.name).toBe("Second ferry");
   expect(setTransform).toHaveBeenCalledTimes(1);
 });
+
+test("the focus goes to the gap that a clip leaves, and to the timeline when none is left", async () => {
+  show();
+  act(() => timeline.current?.focus("two"));
+  // Only what it was last counts: by now it is the second half of what it was.
+  const change = (how: (clips: Clip[]) => Clip[]) =>
+    act(() =>
+      replace({
+        ...now,
+        tracks: now.tracks.map((one) =>
+          one.id === "footage" ? { ...one, clips: how(one.clips) } : one,
+        ),
+      }),
+    );
+  change((clips) =>
+    clips.map((one) => (one.id === "two" ? { ...one, start: 280, length: 20 } : one)),
+  );
+  expect(document.activeElement?.getAttribute("data-clip")).toBe("two");
+  change((clips) => clips.filter(({ id }) => id !== "two"));
+  expect(document.activeElement?.getAttribute("aria-label")).toMatch(/^Close gap, 0:05\.00/);
+  change(() => []);
+  expect(document.activeElement).toBe(scroller());
+});
+
+test("the focus goes to the next track when one is removed with its button", () => {
+  show({ trackActions: ({ name }) => <button type="button">{name}, more</button> });
+  screen.getByRole("button", { name: "Footage, more" }).focus();
+  act(() => replace({ ...now, tracks: now.tracks.filter(({ id }) => id !== "footage") }));
+  expect(document.activeElement?.textContent).toBe("Music, more");
+});

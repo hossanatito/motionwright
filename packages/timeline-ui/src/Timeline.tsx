@@ -86,8 +86,6 @@ export interface TimelineHandle {
   /** Sends a nudge that waits for more. */
   settle(): void;
   focus(clip: ClipId): void;
-  /** Puts the focus on what is nearest to a place: a gap that was just made, or a clip. */
-  focusNear(track: TrackId, frame: number): void;
   /**
    * Shows where something that is dragged over the timeline would land. The answer is that place,
    * or nothing when it is not over the timeline.
@@ -377,6 +375,52 @@ export function Timeline(props: TimelineProps) {
     target.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   });
 
+  /** The clip, the gap or the track's button that had the focus last. */
+  const focused = useRef<{ element: Element; name: string | undefined; row: number }>(undefined);
+  const rowsBefore = useRef(rows);
+  // When it goes away, for example because it is deleted or undone, the focus goes to what is
+  // there now: a gap, or the nearest clip.
+  useEffect(() => {
+    const before = rowsBefore.current;
+    rowsBefore.current = rows;
+    const had = focused.current;
+    if (!had || had.element.isConnected || document.activeElement !== document.body) return;
+    // While a clip is dragged, it can come and go on every track.
+    if (gesture.current) return;
+    focused.current = undefined;
+    if (wantsFocus.current) return;
+    const find = (tracks: Track[]) =>
+      tracks.flatMap(stopsOf).find((one) => nameOfStop(one) === had.name);
+    if (find(rows)) {
+      // It is only on another track now.
+      wantsFocus.current = true;
+      setStop(had.name);
+      return;
+    }
+    const was = find(before);
+    const track = rows.find(({ id }) => id === was?.trackId);
+    if (was && track) {
+      const middle = Math.floor((was.start + was.end) / 2);
+      const stops = stopsOf(track);
+      const next =
+        stops.find((one) => one.start <= middle && middle < one.end) ??
+        stops.toSorted((a, b) => away(a, middle) - away(b, middle))[0];
+      if (next) {
+        goTo(next);
+        return;
+      }
+    }
+    if (had.name !== undefined) {
+      // An empty timeline still takes the keys, such as the one that plays.
+      scroller.current?.focus({ preventScroll: true });
+      return;
+    }
+    const buttons = scroller.current?.querySelectorAll<HTMLElement>("[data-row] .tl-head button");
+    const last = Math.min(had.row, rows.length - 1);
+    const button = [...(buttons ?? [])].findLast((one) => rowOf(one) <= last);
+    (button ?? scroller.current)?.focus({ preventScroll: true });
+  });
+
   const send = useCallback(
     async (change: Held) => {
       const { state, onEdit, onSay } = latest.current;
@@ -482,15 +526,6 @@ export function Timeline(props: TimelineProps) {
         const found = findClip(now(), clip);
         if (found)
           goTo({ trackId: found.track.id, start: found.clip.start, end: endOf(found.clip), clip });
-      },
-      focusNear(trackId, frame) {
-        const track = now().tracks.find(({ id }) => id === trackId);
-        const stops = track ? stopsOf(track) : [];
-        const next =
-          stops.find((one) => one.start <= frame && frame < one.end) ??
-          stops.toSorted((a, b) => away(a, frame) - away(b, frame))[0];
-        if (next) goTo(next);
-        else scroller.current?.focus({ preventScroll: true });
       },
       hover(thing, x, y) {
         const element = scroller.current;
@@ -708,6 +743,12 @@ export function Timeline(props: TimelineProps) {
       onPointerUp={onPointerUp}
       onPointerCancel={giveUp}
       onFocus={({ target }) => {
+        const { dataset } = target as HTMLElement;
+        focused.current = {
+          element: target,
+          name: dataset.clip ?? dataset.gap,
+          row: rowOf(target),
+        };
         // The keys work on the selected clips, so a clip that is reached with Tab becomes one.
         const { clip } = (target as HTMLElement).dataset;
         if (clip && selection.length === 0 && target.matches(":focus-visible")) {
@@ -735,12 +776,13 @@ export function Timeline(props: TimelineProps) {
         </div>
         {/* biome-ignore lint/a11y/useSemanticElements: a table cannot be laid out along a time line */}
         <div role="grid" aria-label="Timeline" aria-multiselectable="true">
-          {rows.map((track) => (
+          {rows.map((track, row) => (
             // biome-ignore lint/a11y/useSemanticElements: as above
             // biome-ignore lint/a11y/useFocusableInteractive: the clips in it take the focus
             <div
               key={track.id}
               role="row"
+              data-row={row}
               className={`tl-row tl-row-${track.kind}${track.hidden || (track.kind === "sound" && track.muted) ? " is-off" : ""}`}
               style={{ height: ROW[track.kind] }}
             >
@@ -853,6 +895,9 @@ export function Timeline(props: TimelineProps) {
     </div>
   );
 }
+
+const rowOf = (element: Element) =>
+  Number(element.closest<HTMLElement>("[data-row]")?.dataset.row ?? 0);
 
 /** How far a stop is from a frame. */
 const away = ({ start, end }: Stop, frame: number) =>

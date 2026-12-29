@@ -1,12 +1,16 @@
+import { useRef } from "react";
 import { useEditor, useEditorState } from "../state.ts";
+import { useKeptFocus } from "./focus.ts";
 import { Icon } from "./icons.tsx";
 
 /** What went wrong, until the user closes it. */
 export function Notices() {
   const editor = useEditor();
   const notices = useEditorState(({ notices }) => notices);
+  const element = useRef<HTMLDivElement>(null);
+  useKeptFocus(element);
   return (
-    <div className="notices">
+    <div ref={element} className="notices">
       <LateNote />
       {notices.map(({ id, text }) => (
         <div key={id} className="notice" role="alert">

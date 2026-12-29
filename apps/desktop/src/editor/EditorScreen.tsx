@@ -1,7 +1,6 @@
 import {
   canSplit,
   deleteClips,
-  endOf,
   endOfProject,
   findClip,
   moveClips,
@@ -102,7 +101,7 @@ export function EditorScreen() {
       <TimelinePanel
         timeline={timeline}
         onSplit={() => split(editor)}
-        onDelete={() => void remove(editor, timeline)}
+        onDelete={() => void remove(editor)}
         onOpen={openSettings}
       />
       <div className="editor-notices">
@@ -199,7 +198,7 @@ function run(
     case "split":
       return split(editor);
     case "delete":
-      return void remove(editor, timeline);
+      return void remove(editor);
     case "undo":
       return void editor.undo();
     case "redo":
@@ -270,19 +269,11 @@ function split(editor: Editor) {
   void editor.edit(({ project }) => splitAt(project, ids, frame));
 }
 
-/** Deletes the chosen clips. Those who use the keyboard go on from the gap that is left. */
-async function remove(editor: Editor, timeline: TimelineRef) {
+/** Deletes the chosen clips. The timeline puts the focus on the gap that is left. */
+async function remove(editor: Editor) {
   editor.letGo();
-  const { open, selection } = editor.state;
-  const first = selection
-    .flatMap((id) => (open ? (findClip(open.project, id) ?? []) : []))
-    .toSorted((a, b) => a.clip.start - b.clip.start)[0];
-  if (!first) return;
-  const isInTimeline = document.activeElement?.closest(".tl") !== null;
+  const { selection } = editor.state;
   const isDone = await editor.edit(({ project }) => deleteClips(project, selection));
-  if (!isDone) return;
-  editor.say(selection.length === 1 ? "Clip deleted" : `${selection.length} clips deleted`);
-  const { track, clip } = first;
-  const middle = Math.floor((clip.start + endOf(clip)) / 2);
-  if (isInTimeline) requestAnimationFrame(() => timeline.current?.focusNear(track.id, middle));
+  if (isDone)
+    editor.say(selection.length === 1 ? "Clip deleted" : `${selection.length} clips deleted`);
 }

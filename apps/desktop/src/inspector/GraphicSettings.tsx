@@ -84,7 +84,9 @@ function OneSetting(props: SettingProps & { project: Project }) {
               // What is being put together with an input method is cut only when it is whole.
               const isWhole = !(nativeEvent as InputEvent).isComposing;
               const text = target.value;
-              set(isWhole ? [...text].slice(0, most).join("") : text);
+              if (isWhole) set([...text].slice(0, most).join(""));
+              // Nor is it sent before that.
+              else set(text, true);
             }}
             onCompositionEnd={({ currentTarget }) =>
               set([...currentTarget.value].slice(0, most).join(""))
