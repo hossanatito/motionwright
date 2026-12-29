@@ -5,24 +5,27 @@ import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
-const send = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+const send = (message) =>
+  process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
 const jobs = new Map();
 
-createInterface({ input: process.stdin }).on("line", (text) => {
-  const { id, method, params } = JSON.parse(text);
-  if (method === "helper/hello") {
-    send({ id, result: { protocol: 1, helperVersion: "1.0.0", nodeVersion: process.version } });
-  } else if (method === "engine/list") {
-    const engineVersion = process.env.ENGINE_VERSION ?? "1";
-    send({ id, result: [{ id: "fake", version: "1.0.0", engineVersion }] });
-  } else if (method === "engine/render") {
-    render(id, params);
-  } else if (method === "job/cancel") {
-    jobs.get(params.requestId)?.();
-  } else {
-    send({ id, result: null });
-  }
-}).on("close", () => process.exit());
+createInterface({ input: process.stdin })
+  .on("line", (text) => {
+    const { id, method, params } = JSON.parse(text);
+    if (method === "helper/hello") {
+      send({ id, result: { protocol: 1, helperVersion: "1.0.0", nodeVersion: process.version } });
+    } else if (method === "engine/list") {
+      const engineVersion = process.env.ENGINE_VERSION ?? "1";
+      send({ id, result: [{ id: "fake", version: "1.0.0", engineVersion }] });
+    } else if (method === "engine/render") {
+      render(id, params);
+    } else if (method === "job/cancel") {
+      jobs.get(params.requestId)?.();
+    } else {
+      send({ id, result: null });
+    }
+  })
+  .on("close", () => process.exit());
 
 /** The frames as 8-bit 4:4:4 with straight alpha. What they show is in `src/look.json`. */
 function draw(look, { size, scale, from, to }) {
@@ -54,7 +57,8 @@ function draw(look, { size, scale, from, to }) {
       planes[1].fill(look.colour[1]);
       planes[2].fill(look.colour[2]);
       for (let y = 0; y < height; y++)
-        for (let x = 0; x < width; x++) planes[3][y * width + x] = Math.round((255 * x) / (width - 1));
+        for (let x = 0; x < width; x++)
+          planes[3][y * width + x] = Math.round((255 * x) / (width - 1));
     }
     frames.push(...planes);
   }
@@ -71,7 +75,9 @@ function render(id, { engine, ctx, request }) {
   if (look.kind === "waits" || look.kind === "stuck") {
     // It has begun to write, and goes on until it is told to stop.
     writeFileSync(request.output, "half a film");
-    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+      stdio: "ignore",
+    });
     if (process.env.CHILD) writeFileSync(process.env.CHILD, String(child.pid));
     let done = 0;
     const work = setInterval(() => {
