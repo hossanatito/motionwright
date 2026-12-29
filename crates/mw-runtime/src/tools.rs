@@ -15,9 +15,9 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 use crate::helper::{KILL_GRACE, keep_line, plain_path};
+use crate::process_group::ProcessGroup;
 
-/// How long to go on reading what a program wrote after it has ended. Only a program that it
-/// started itself could keep its output open longer.
+/// How long to go on reading what a program wrote after it has ended.
 const DRAIN_GRACE: Duration = Duration::from_secs(5);
 /// How much of a line is kept, in bytes.
 const LINE_LIMIT: usize = 8 * 1024;
@@ -60,6 +60,7 @@ pub enum ToolError {
 /// A cancel ends the program at once, without asking it to clean up. The answer is then
 /// `Cancelled` once the program has ended, or `NotStopped` if it does not end. Files it was writing
 /// are the caller's to delete. Dropping the future ends the program too, without waiting for it.
+/// Whatever the program started ends with it, however it ends.
 pub async fn run_tool(
     program: &Path,
     args: &[OsString],
@@ -73,12 +74,12 @@ pub async fn run_tool(
     let started = tokio::select! {
         biased;
         () = cancel.cancelled() => None,
-        child = &mut starting => Some(child?),
+        started = &mut starting => Some(started?),
     };
-    let Some(mut child) = started else {
+    let Some((mut child, group)) = started else {
         return Err(after_cancel(async {
             match starting.await {
-                Ok(mut child) => end(&mut child).await,
+                Ok((mut child, group)) => end(&mut child, &group).await,
                 Err(_) => Ok(()),
             }
         })
@@ -100,6 +101,8 @@ pub async fn run_tool(
         let finish = async {
             tokio::select! {
                 status = child.wait() => {
+                    // A program that it started could keep its output open.
+                    group.end();
                     let _ = timeout(DRAIN_GRACE, &mut read).await;
                     status
                 }
@@ -114,7 +117,7 @@ pub async fn run_tool(
     };
 
     match ended {
-        None => Err(after_cancel(end(&mut child)).await),
+        None => Err(after_cancel(end(&mut child, &group)).await),
         Some(Ok(status)) if status.success() => Ok(()),
         Some(status) => Err(ToolError::Failed {
             code: status.ok().and_then(|status| status.code()),
@@ -123,10 +126,9 @@ pub async fn run_tool(
     }
 }
 
-/// Ends a program, and waits until it has ended.
-async fn end(child: &mut Child) -> io::Result<()> {
-    // This fails if it has ended by itself. If it fails for another reason, the wait goes on.
-    let _ = child.start_kill();
+/// Ends a program with all that it started, and waits until it has ended.
+async fn end(child: &mut Child, group: &ProcessGroup) -> io::Result<()> {
+    group.end();
     child.wait().await.map(|_| ())
 }
 
@@ -169,24 +171,21 @@ async fn for_each_short_line(pipe: impl AsyncRead + Unpin, mut each: impl FnMut(
 }
 
 /// Starting a program can block for a long time, for example while antivirus software examines
-/// it. If that finishes after `run_tool` has stopped waiting, the unclaimed `Child` is dropped,
-/// which ends the program.
-async fn start(program: &Path, args: &[OsString]) -> Result<Child, ToolError> {
+/// it. If that finishes after `run_tool` has stopped waiting, the unclaimed group is
+/// dropped, which ends the program.
+async fn start(program: &Path, args: &[OsString]) -> Result<(Child, ProcessGroup), ToolError> {
     let program = plain_path(program);
     let mut command = Command::new(&program);
     command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    #[cfg(windows)]
-    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        .stderr(Stdio::piped());
 
     let failed =
         move |why: String| ToolError::CannotStart(format!("{} ({why})", program.display()));
-    match spawn_blocking(move || command.spawn()).await {
-        Ok(Ok(child)) => Ok(child),
+    match spawn_blocking(move || ProcessGroup::spawn(&mut command)).await {
+        Ok(Ok(started)) => Ok(started),
         Ok(Err(error)) => Err(failed(error.to_string())),
         Err(error) => Err(failed(error.to_string())),
     }

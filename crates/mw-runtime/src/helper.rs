@@ -16,6 +16,7 @@ use tokio::time::{sleep, timeout};
 
 use crate::Job;
 use crate::job::Waiting;
+use crate::process_group::ProcessGroup;
 use crate::protocol::{
     CANCELLED, HelperInfo, Incoming, JobProgress, NOT_STOPPED, PROTOCOL_VERSION,
 };
@@ -27,8 +28,7 @@ const STOP_GRACE: Duration = Duration::from_secs(7);
 pub(crate) const KILL_GRACE: Duration = Duration::from_secs(2);
 /// How long a helper whose input or output has stopped working has to exit by itself.
 const EXIT_GRACE: Duration = Duration::from_secs(1);
-/// How long to keep reading what a helper wrote after it has exited. Only a program it
-/// started itself could keep its output open longer.
+/// How long to keep reading what a helper wrote after it has exited.
 const DRAIN_GRACE: Duration = Duration::from_millis(500);
 /// How many lines of a program's log are kept to explain why it stopped.
 const LOG_LINES: usize = 20;
@@ -92,7 +92,7 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A running helper. Dropping it kills the process.
+/// A running helper. Dropping it kills the process, and every program that it started.
 pub struct Helper {
     info: HelperInfo,
     next_id: AtomicU64,
@@ -220,12 +220,9 @@ impl Helper {
             .env("DO_NOT_TRACK", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        #[cfg(windows)]
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            .stderr(Stdio::piped());
 
-        let mut child = command.spawn().map_err(|error| {
+        let (mut child, group) = ProcessGroup::spawn(&mut command).map_err(|error| {
             HelperError::CannotStart(format!(
                 "A program it needs could not be run: {} ({error})",
                 node.display()
@@ -250,7 +247,7 @@ impl Helper {
         let answers = tokio::spawn(read_answers(stdout, state.clone(), broken.clone()));
         let logs = tokio::spawn(read_log(stderr, log.clone()));
         tokio::spawn(watch_process(
-            child,
+            (child, group),
             killed,
             broken,
             [answers, logs],
@@ -349,7 +346,7 @@ pub(crate) fn keep_line(log: &mut VecDeque<String>, line: &[u8]) {
 /// Waits for the process to end, ending it if asked to or if it can no longer be talked to,
 /// then fails every request still waiting.
 async fn watch_process(
-    mut child: Child,
+    (mut child, group): (Child, ProcessGroup),
     killed: oneshot::Receiver<()>,
     broken: Arc<Notify>,
     readers: [JoinHandle<()>; 2],
@@ -370,10 +367,12 @@ async fn watch_process(
     let status = match exited {
         Some(status) => status,
         None => {
-            let _ = child.start_kill();
+            group.end();
             child.wait().await
         }
     };
+    // What it started, such as Chrome, would otherwise stay, and keep its output open.
+    group.end();
 
     // Deliver what the helper wrote before it ended.
     for mut reader in readers {

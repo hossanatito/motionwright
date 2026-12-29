@@ -3,6 +3,7 @@
 mod download;
 mod helper;
 mod job;
+mod process_group;
 mod protocol;
 mod tool_folder;
 mod tools;
