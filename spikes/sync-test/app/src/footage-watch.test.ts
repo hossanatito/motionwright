@@ -74,6 +74,40 @@ describe("FootageWatch", () => {
     expect(result.during!.longestDecodeMs).toBe(700);
   });
 
+  it("does not add up short stops over the whole run to a freeze", () => {
+    // 23 stops of 120 ms: about three seconds in all, and never more than half a second in ten.
+    const result = play({ standing: (second) => second > 2 && second % 2.5 < 0.13 });
+    expect(result.stopCount).toBe(23);
+    expect(result).toMatchObject({ frozen: false, longStops: 0, frozeAtSecond: null });
+    expect(result.watchedSeconds).toBeCloseTo(60, 0);
+  });
+
+  it("dates a freeze made of stops by the first of those ten seconds", () => {
+    const result = play({ standing: (second) => (second >= 5 && second < 5.3) || (second >= 30 && (second - 30) % 3.5 < 1.2) });
+    expect(result.frozen).toBe(true);
+    expect(result.frozeAtSecond).toBeCloseTo(30, 0);
+  });
+
+  it("counts stops of half a second or more, and knows the longest of all", () => {
+    // Twelve short ones first, more than are listed.
+    const result = play({ standing: (second) => (second > 1 && second < 25 && second % 2 < 0.2) || (second >= 30 && second < 30.6) || (second >= 45 && second < 47.8) });
+    expect(result).toMatchObject({ frozen: false, longStops: 2, longestGapMs: 17 });
+    expect(result.longestStopMs).toBeGreaterThan(2750);
+    expect(result.longestStopMs).toBeLessThan(2900);
+    expect(result.decodedPerSecond).toBeCloseTo(30, 0);
+  });
+
+  it("notices a gap of more than a second between two refreshes", () => {
+    expect(play({ late: (second) => (second > 8 && second < 8.02 ? 4000 : 0) }).longestGapMs).toBeGreaterThan(4000);
+    const watch = new FootageWatch(1800);
+    watch.begin(0);
+    watch.refresh({ now: 10, clock: 0, shown: 0, decoded: 0 });
+    watch.refresh({ now: 1000, clock: 30, shown: 30, decoded: 30 });
+    expect(watch.interrupted).toBe(false);
+    watch.refresh({ now: 2010, clock: 60, shown: 60, decoded: 60 });
+    expect(watch.interrupted).toBe(true);
+  });
+
   it("does not date a freeze by a hiccup long before it", () => {
     const result = play({ standing: (second) => (second >= 5 && second < 5.3) || second >= 20 });
     expect(result.frozeAtSecond).toBeCloseTo(20, 0);

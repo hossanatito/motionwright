@@ -2,7 +2,7 @@
 
 import "./styles.css";
 
-import { CAUSE_HEADINGS, type CauseReport, causeLines, causeRows, causeText, conclude } from "./cause.ts";
+import { CAUSE_HEADINGS, CAUSE_TABLE_NOTE, type CauseReport, causeLines, causeRows, causeText, conclude } from "./cause.ts";
 import { findCause, serveTasks } from "./find-cause.ts";
 import { type CauseSize, host } from "./host.ts";
 import { type Report, describeComputer, describeResult, resultText } from "./report.ts";
@@ -88,7 +88,7 @@ function showCause({ report, savedTo }: { report: CauseReport; savedTo: string |
   };
   find("#table").replaceChildren(row(CAUSE_HEADINGS, "th"), ...causeRows(report).map((cells) => row(cells, "td")));
   find("#table").hidden = false;
-  find("#lead").replaceChildren(...conclude(report).map((line) => Object.assign(document.createElement("p"), { textContent: line })));
+  find("#lead").replaceChildren(...[CAUSE_TABLE_NOTE, ...conclude(report)].map((line) => Object.assign(document.createElement("p"), { textContent: line })));
   find("#why").hidden = true;
   fillList("#measurements", causeLines(report).map((line) => [line]));
   find("#computer").textContent = "";

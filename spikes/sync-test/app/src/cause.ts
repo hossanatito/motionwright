@@ -1,6 +1,6 @@
 // "Find the cause": what is played in which order, what the freezes point to, and how to say it.
 
-import type { FootageAccount } from "./footage-watch.ts";
+import { type FootageAccount, LONGEST_GAP_MS } from "./footage-watch.ts";
 import type { Decoder } from "./players.ts";
 import { type Machine, withoutPaths } from "./report.ts";
 import type { VideoEvent } from "./video-log.ts";
@@ -35,14 +35,14 @@ export interface CauseRun {
   kind: Kind;
   round: number;
   startedAt: string;
-  /** "stopped" is a stop that was over before it became a freeze. */
+  /** "stopped" had a long stop, of half a second or more, that was over before it became a freeze. A clean one can have had short ones. */
   outcome: "clean" | "stopped" | "frozen" | "unusable";
   /** Why it is not usable. */
   problem: string | null;
   footage: FootageAccount | null;
   /** What decoded the footage. */
   decoder: Decoder | null;
-  /** What the footage went through. Empty when it played without a stop. */
+  /** What the footage went through. Empty when it played without any stop. */
   events: VideoEvent[];
 }
 
@@ -73,69 +73,131 @@ export interface CauseReport {
   stopped: string | null;
 }
 
-export const inSoftware = (decoder: Decoder | null) => decoder !== null && decoder.hardware === false && decoder.earlier.length === 0;
+type InUse = "chip" | "software" | "not known";
+
+/** What a video began with. A browser may give the computer's own decoder up on the way, and then for good. */
+function beganWith(decoder: Decoder | null): InUse {
+  if (decoder === null) return "not known";
+  if (decoder.hardware === true || decoder.earlier.length > 0) return "chip";
+  return decoder.hardware === false ? "software" : "not known";
+}
 
 /** The argument alone does not show that it was heeded, nor the decoder alone that it was the argument. */
-export const softwareShown = ({ argument, decoder }: DecoderCheck) => argument === true && inSoftware(decoder);
+export const softwareShown = ({ argument, decoder }: DecoderCheck) => argument === true && beganWith(decoder) === "software";
 
-/** Whether a run began with the computer's own decoder. A browser may give that up, and then for good. */
-const beganInHardware = ({ decoder }: CauseRun) => decoder && (decoder.hardware === true || decoder.earlier.length > 0);
+/** A run begins up to this far into the clip, so it is watched for a little less than its length. */
+const BEGINS_WITHIN_SECONDS = 2;
 
-/** So few runs of a kind can hide a freeze that comes now and then. */
-const CLEAN_RUNS_WANTED = 5;
-const FREEZES_WANTED = 2;
-
-function count(runs: CauseRun[], kind: Kind) {
-  const all = runs.filter((run) => run.kind === kind);
-  const usable = all.filter(({ outcome }) => outcome !== "unusable");
-  const frozen = usable.filter(({ outcome }) => outcome === "frozen");
-  return { usable: usable.length, unusable: all.length - usable.length, frozen, clean: usable.length >= CLEAN_RUNS_WANTED && frozen.length === 0, bad: frozen.length >= FREEZES_WANTED };
+/** What is known of a run once it is over. */
+export interface RunFacts {
+  kind: Kind;
+  /** How long it should have been. */
+  seconds: number;
+  footage: FootageAccount;
+  decoder: Decoder | null;
+  /** The window was covered, made small or no longer drawn. */
+  windowTrouble: boolean;
+  /** What a page of the graphics reported. */
+  graphicsProblem: string | null;
+  /** Why the run broke off. */
+  error: string | null;
+  /** It broke off because the footage was ready and then did not begin to play. */
+  footageNeverStarted: boolean;
 }
+
+/** What a run counts as. Nothing is frozen or clean only because the run went wrong. */
+export function judgeRun({ kind, seconds, footage: seen, decoder, windowTrouble, graphicsProblem, error, footageNeverStarted }: RunFacts): Pick<CauseRun, "outcome" | "problem" | "footage"> {
+  const footage = footageNeverStarted ? { ...seen, frozen: true, frozeAtSecond: 0 } : seen;
+  let problem: string | null = null;
+  if (windowTrouble) problem = "The window was covered, made small or no longer drawn.";
+  else if (seen.longestGapMs > LONGEST_GAP_MS) problem = `The window was not drawn for ${Math.round(seen.longestGapMs / 100) / 10} seconds. The computer may have slept, or something covered the window.`;
+  else if (graphicsProblem !== null) problem = graphicsProblem;
+  else if (kind === "live-software" && beganWith(decoder) === "chip") problem = "The footage was not decoded in software.";
+  else if (!footage.frozen && error !== null) problem = error;
+  else if (!footage.frozen && seen.watchedSeconds < seconds - BEGINS_WITHIN_SECONDS) problem = `The run ended after ${seen.watchedSeconds} of ${seconds} seconds.`;
+  return { outcome: problem !== null ? "unusable" : footage.frozen ? "frozen" : footage.longStops > 0 ? "stopped" : "clean", problem, footage };
+}
+
+const usable = (runs: CauseRun[]) => runs.filter(({ outcome }) => outcome !== "unusable");
+const hadTrouble = ({ outcome }: CauseRun) => outcome === "frozen" || outcome === "stopped";
+
+/** With fewer runs of a kind, two kinds are not compared. */
+const RUNS_WANTED = 4;
+/** With trouble in this many of its four or five runs, and in none of the other kind, a kind is pointed to. */
+const TROUBLE_WANTED = 4;
+
+/** Compares two kinds that differ in one thing. `names` and `causes` say what each has. */
+function compare(runs: [CauseRun[], CauseRun[]], names: string, causes: [string, string]): string[] {
+  const [a, b] = runs.map((all) => all.filter(hadTrouble).length) as [number, number];
+  const counts = `${names}, the footage froze or had a long stop in ${a} of ${runs[0].length} beside ${b} of ${runs[1].length} runs.`;
+  if (runs.some((all) => all.length < RUNS_WANTED)) return [counts, "Those are too few runs to compare; please run it once more."];
+  if (a > 0 && b > 0) return [counts, "It happened with both, so this alone does not explain it.", ...(Math.abs(a - b) > 1 ? ["Whether it is worse with one of them is not certain; please run it once more."] : [])];
+  if (a + b === 0) return [counts];
+  const cause = causes[a > 0 ? 0 : 1];
+  if (a + b < TROUBLE_WANTED) return [counts, `It may be ${cause}, but this session is not enough to say; please run it once more.`];
+  return [counts, `This points to ${cause}. That is a strong hint and not a proof.`];
+}
+
+const ON_THE_CHIP = "decoding on the graphics chip";
 
 /** What the runs point to, in sentences no stronger than the numbers. */
 export function conclude({ runs, checks, stopped }: CauseReport): string[] {
   const sentences = stopped ? [`This ended early. ${stopped}`] : [];
-  const [live, software, rendered] = KINDS.map((kind) => count(runs, kind)) as [ReturnType<typeof count>, ReturnType<typeof count>, ReturnType<typeof count>];
-  const frozen = live.frozen.length + software.frozen.length + rendered.frozen.length;
-  if (live.usable + software.usable + rendered.usable === 0) return [...sentences, "No run could be used, so this says nothing about the cause."];
+  const used = usable(runs);
+  if (used.length === 0) return [...sentences, "No run could be used, so this says nothing about the cause."];
 
-  const asNow = new Set(runs.filter(({ kind, outcome }) => kind !== "live-software" && outcome !== "unusable").map(beganInHardware));
-  const alike = asNow.size <= 1;
-  const different = alike && !asNow.has(false) && !asNow.has(null) && checks !== null && checks.now.decoder?.hardware === true && softwareShown(checks.software);
-  if (frozen === 0) {
-    sentences.push("The footage never froze, so this session could not tell what stops it.");
-  } else {
-    const found = [];
-    if (different) {
-      if (live.bad && software.clean) found.push("This points to the graphics chip's video decoder: beside live graphics the footage froze with it, and never with software decoding.");
-      if (software.bad && live.clean) found.push("This points to software decoding: beside live graphics the footage froze with it, and never with the graphics chip's decoder.");
-      if (live.bad && software.bad) found.push("Beside live graphics the footage froze with either decoder, so the choice of decoder does not explain it.");
-    }
-    if (alike && live.bad && rendered.clean) found.push("This points to the live graphics playing a part: with rendered ones the footage never froze.");
-    if (alike && rendered.bad && live.clean) found.push("This points to the rendered graphics playing a part: with live ones the footage never froze.");
-    if (live.bad && rendered.bad) found.push("The footage froze with live graphics and with rendered ones, so the live graphics are not needed for it.");
-    if (found.some((sentence) => sentence.startsWith("This points"))) found.push("That is a strong hint and not a proof.");
-    sentences.push(...(found.length > 0 ? found : ["The footage froze, but there were too few freezes or too few clean runs of another kind to say which part stops it."]));
+  const frozen = used.filter(({ outcome }) => outcome === "frozen").length;
+  const long = used.filter(({ outcome }) => outcome === "stopped").length;
+  if (frozen + long === 0) {
+    return [
+      ...sentences,
+      `The footage never froze nor stood still for half a second or longer in ${used.length} ${used.length === 1 ? "run" : "runs"}, so this session could not tell what stops it. It may do so another time; please run it once more.`,
+    ];
   }
-  if (!alike) sentences.push('The browser did not use the same decoder in all runs "as now", so they cannot be compared with the others.');
-  else if (!different) sentences.push("On this computer the test cannot tell the two decoders apart, so it says nothing about them.");
+  sentences.push(`The footage froze in ${frozen} of ${used.length} runs, and stood still for half a second or longer in ${long} more.`);
+
+  // A run whose decoder is not known could be of either kind.
+  const known = used.filter(({ decoder }) => beganWith(decoder) !== "not known");
+  const leftOut = used.length - known.length;
+  if (leftOut > 0) sentences.push(`${leftOut} ${leftOut === 1 ? "run is" : "runs are"} left out below, because the decoder is not known.`);
+  const [live, software, rendered] = KINDS.map((kind) => known.filter((run) => run.kind === kind)) as [CauseRun[], CauseRun[], CauseRun[]];
+  const asNow = new Set([...live, ...rendered].map(({ decoder }) => beganWith(decoder)));
+  if (asNow.size > 1) return [...sentences, 'The browser did not use the same decoder in all runs "as now", so they cannot be compared with the others.'];
+
+  if (asNow.has("software")) {
+    sentences.push("On this computer the footage is decoded in software anyway, so the test cannot tell the two decoders apart and says nothing about them.");
+  } else if (checks !== null && softwareShown(checks.software)) {
+    const found = compare([live, software], "With decoding on the graphics chip and with that turned off", [ON_THE_CHIP, "decoding in software"]);
+    sentences.push(...found);
+    if (found.some((sentence) => sentence.includes(`points to ${ON_THE_CHIP}`))) sentences.push("Decoding there is what was turned off, which does not mean that the chip is at fault.");
+  }
+  sentences.push(...compare([live, rendered], "With live graphics and with rendered ones", ["the live graphics playing a part", "the rendered graphics playing a part"]));
   return sentences;
 }
 
-/** The table: kind, runs, how many froze, and when. */
+/** The table. */
 export function causeRows({ runs }: CauseReport): string[][] {
   return KINDS.map((kind) => {
-    const { usable, unusable, frozen } = count(runs, kind);
+    const all = runs.filter((run) => run.kind === kind);
+    const used = usable(all);
+    const frozen = used.filter(({ outcome }) => outcome === "frozen");
+    const seen = used.flatMap(({ footage }) => footage ?? []);
+    const longest = Math.max(0, ...seen.map(({ longestStopMs }) => longestStopMs));
+    const watched = seen.reduce((sum, { watchedSeconds }) => sum + watchedSeconds, 0);
+    const decoded = seen.reduce((sum, { decodedPerSecond, watchedSeconds }) => sum + decodedPerSecond * watchedSeconds, 0);
     return [
       sentence(KIND_WORDS[kind]),
-      unusable > 0 ? `${usable} (and ${unusable} not usable)` : String(usable),
-      String(frozen.length),
-      frozen.map(({ footage }) => `${footage?.frozeAtSecond ?? 0} s`).join(", "),
+      all.length > used.length ? `${used.length} (and ${all.length - used.length} not usable)` : String(used.length),
+      frozen.length > 0 ? `${frozen.length} (at ${frozen.map(({ footage }) => `${footage?.frozeAtSecond ?? 0} s`).join(", ")})` : "0",
+      String(used.filter(({ outcome }) => outcome === "stopped").length),
+      longest > 0 ? `${longest} ms` : "none",
+      watched > 0 ? String(Math.round((decoded / watched) * 10) / 10) : "not known",
     ];
   });
 }
 
-export const CAUSE_HEADINGS = ["Kind", "Runs", "Froze", "When"];
+export const CAUSE_HEADINGS = ["Kind", "Runs", "Froze", "Long stops", "Longest stop", "Decoded a second"];
+export const CAUSE_TABLE_NOTE = "A long stop lasts half a second or longer and ends by itself. The column counts the runs that had one without freezing.";
 
 const sentence = (words: string) => words[0]!.toUpperCase() + words.slice(1);
 
@@ -149,14 +211,13 @@ export function causeLines({ runs }: CauseReport): string[] {
   return runs.map(({ kind, outcome, problem, footage, decoder }, index) => {
     const name = `Run ${index + 1}, ${KIND_WORDS[kind]} (${sayDecoder(decoder)})`;
     if (outcome === "unusable" || footage === null) return `${name}: not usable: ${withoutPaths(problem ?? "nothing was measured.")}`;
-    const { before, during, stopCount, stops } = footage;
-    const longest = Math.max(...stops.map(({ ms }) => ms));
+    const { before, during, stopCount, stops, longestStopMs } = footage;
     const what =
       outcome === "frozen"
         ? `froze at ${footage.frozeAtSecond} s`
         : stopCount === 0
           ? "no stop"
-          : `${stopCount} short ${stopCount === 1 ? "stop" : "stops"}, the longest ${longest} ms, at ${stops.map(({ second }) => `${second} s`).join(", ")}`;
+          : `${stopCount} ${stopCount === 1 ? "stop" : "stops"}, the longest ${longestStopMs} ms, ${stopCount > stops.length ? "first at" : "at"} ${stops.map(({ second }) => `${second} s`).join(", ")}`;
     const time = (ms: number | null) => (ms === null ? "not known" : `${ms} ms`);
     const errors = decoder && decoder.errors.length > 0 ? ` The browser reported: ${decoder.errors.join(", ")}.` : "";
     if (!during) return `${name}: ${what}. Decoded pictures a second: ${before.decodedPerSecond}. Longest decode: ${time(before.longestDecodeMs)}.${errors}`;
@@ -182,6 +243,7 @@ export function causeText(report: CauseReport): string {
   const widths = CAUSE_HEADINGS.map((_, column) => Math.max(...table.map((row) => row[column]!.length)));
   const words = [
     ...table.map((row) => row.map((cell, column) => cell.padEnd(widths[column]!)).join("  ").trimEnd()),
+    CAUSE_TABLE_NOTE,
     "",
     ...conclude(report).map(withoutPaths),
     `${runs.length} of ${rounds * KINDS.length} runs were made.`,

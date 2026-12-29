@@ -4,9 +4,14 @@
 import { FRAME_RATE } from "./clock.ts";
 
 const FROZEN_AFTER_MS = 3000;
-/** Standing or crawling, this far behind is three seconds in all. */
+/** Standing or crawling, footage that loses this much, three seconds, within ten is frozen. Short stops here and there are not. */
 const FROZEN_BEHIND_FRAMES = 3 * FRAME_RATE;
+const FROZEN_WITHIN_MS = 10_000;
 const STOPPED_AFTER_MS = 100;
+/** A stop this long is seen by anyone, even when the footage goes on by itself. */
+export const LONG_STOP_MS = 500;
+/** Without a refresh for longer than this, the computer slept or the window was not drawn, and nothing is known of the footage. */
+export const LONGEST_GAP_MS = 1000;
 /** A refresh that comes late says nothing about the footage, so no more than this of its delay counts. */
 const LONGEST_STEP_MS = 50;
 /** Stops with less even playing than this between them belong together. */
@@ -30,12 +35,18 @@ export interface FootageAccount {
   frozen: boolean;
   /** Where the clock was when the stops that ended the run began. */
   frozeAtSecond: number | null;
-  /** The first of them, and how many there were. */
+  /** The first of all stops, and how many there were. */
   stops: Stop[];
   stopCount: number;
+  /** Those of half a second or longer. */
+  longStops: number;
+  longestStopMs: number;
   watchedSeconds: number;
   /** How often the window was drawn meanwhile. */
   refreshesPerSecond: number;
+  longestGapMs: number;
+  /** Over the whole run. */
+  decodedPerSecond: number;
   before: DecodingNumbers;
   /** From the freeze to the end or, without one, during the longest stop. */
   during: DecodingNumbers | null;
@@ -62,6 +73,9 @@ export class FootageWatch {
   #since: Look | null = null;
   #stillMs = 0;
   #refreshes = 0;
+  #longestGapMs = 0;
+  /** How far behind the clock it was, in frames, at every refresh of the last ten seconds. */
+  #behind: { now: number; frames: number }[] = [];
   #pauses: Pause[] = [];
   #decodes: { now: number; ms: number }[] = [];
   frozen = false;
@@ -75,7 +89,14 @@ export class FootageWatch {
   begin(now: number): void {
     this.#first = this.#last = this.#since = null;
     this.#refreshes = 0;
+    this.#longestGapMs = 0;
+    this.#behind = [];
     this.#decodes = this.#decodes.filter((decode) => decode.now >= now);
+  }
+
+  /** The window was not drawn for so long that the run says nothing. */
+  get interrupted(): boolean {
+    return this.#longestGapMs > LONGEST_GAP_MS;
   }
 
   /** A picture was decoded for the screen, and how long that took. */
@@ -89,6 +110,10 @@ export class FootageWatch {
     else this.#refreshes++;
     const last = this.#last ?? look;
     this.#last = look;
+    this.#longestGapMs = Math.max(this.#longestGapMs, look.now - last.now);
+    const behind = look.clock - look.shown;
+    this.#behind.push({ now: look.now, frames: behind });
+    while (look.now - this.#behind[0]!.now > FROZEN_WITHIN_MS) this.#behind.shift();
     if (this.#since === null || look.shown !== last.shown) {
       if (this.#stillMs > STOPPED_AFTER_MS) this.#pauses.at(-1)!.to = look;
       this.#since = look;
@@ -103,7 +128,7 @@ export class FootageWatch {
       this.#pauses.at(-1)!.to = look;
       if (look.now - this.#since.now >= FROZEN_AFTER_MS) this.frozen = true;
     }
-    if (this.stalled && look.clock - look.shown >= FROZEN_BEHIND_FRAMES) this.frozen = true;
+    if (this.stalled && behind - Math.min(...this.#behind.map(({ frames }) => frames)) >= FROZEN_BEHIND_FRAMES) this.frozen = true;
   }
 
   result(): FootageAccount {
@@ -112,7 +137,9 @@ export class FootageWatch {
     let trouble: Pause | null = null;
     if (this.frozen) {
       let index = this.#pauses.length - 1;
-      while (index > 0 && this.#pauses[index]!.from.now - this.#pauses[index - 1]!.to.now < APART_MS) index--;
+      const belongs = (earlier: Pause, later: Pause) => later.from.now - earlier.to.now < APART_MS || (!stoodStill && last!.now - earlier.from.now <= FROZEN_WITHIN_MS);
+      const stoodStill = lengthOf(this.#pauses[index]!) >= FROZEN_AFTER_MS;
+      while (index > 0 && belongs(this.#pauses[index - 1]!, this.#pauses[index]!)) index--;
       trouble = { from: this.#pauses[index]!.from, to: last! };
     } else if (this.#pauses.length > 0) {
       trouble = this.#pauses.reduce((longest, pause) => (lengthOf(pause) > lengthOf(longest) ? pause : longest));
@@ -122,6 +149,10 @@ export class FootageWatch {
       frozeAtSecond: this.frozen ? second(trouble!.from) : null,
       stops: this.#pauses.slice(0, STOPS_LISTED).map((pause) => ({ second: second(pause.from), ms: Math.round(lengthOf(pause)) })),
       stopCount: this.#pauses.length,
+      longStops: this.#pauses.filter((pause) => lengthOf(pause) >= LONG_STOP_MS).length,
+      longestStopMs: Math.round(Math.max(0, ...this.#pauses.map(lengthOf))),
+      longestGapMs: Math.round(this.#longestGapMs),
+      decodedPerSecond: this.#numbers(first, last).decodedPerSecond,
       watchedSeconds: first && last ? Math.round((last.now - first.now) / 100) / 10 : 0,
       refreshesPerSecond: first && last && last.now > first.now ? Math.round((this.#refreshes * 10_000) / (last.now - first.now)) / 10 : 0,
       before: this.#numbers(first, trouble?.from ?? last),

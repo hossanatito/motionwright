@@ -10,6 +10,7 @@ import { type JumpTest, tryJumps } from "./jumps.ts";
 import { type Layer, LayerError, LivePage, VideoLayer, until } from "./layers.ts";
 import {
   LAYERS,
+  type LayerName,
   LeadIn,
   type Markers,
   Measurement,
@@ -44,7 +45,7 @@ import { Steering } from "./steer.ts";
 
 const PICTURE_EVERY_MS = 500;
 /** Videos start unevenly, and have settled into even playing by this frame. */
-export const SETTLED_AT_FRAME = 6;
+const SETTLED_AT_FRAME = 6;
 /** Twice what the test takes, and less than the program itself waits in an automatic run. */
 const WHOLE_TEST_LIMIT_MS = 8 * 60_000;
 
@@ -381,6 +382,16 @@ async function jumpAbout(result: JumpTest, test: Test, progress: (share: number)
 
 export const isVideo = (layer: Layer): layer is VideoLayer => layer instanceof VideoLayer;
 
+/** Videos that were ready did not begin to play. */
+export class NotStarted extends LayerError {
+  constructor(
+    message: string,
+    readonly videos: LayerName[],
+  ) {
+    super(message);
+  }
+}
+
 /** Where the clock is, for whoever is not on it. Null until measuring begins. */
 interface Reached {
   frame: number | null;
@@ -407,11 +418,14 @@ export async function play(test: Test, layers: Layer[], frames: number, progress
   for (const video of videos) video.beginLog();
   Steering.together(videos.map(({ steering }) => steering));
   await Promise.all(videos.map((video) => video.element.play()));
+  const waiting = () => videos.filter((video) => video.shown < SETTLED_AT_FRAME).map(({ name }) => name);
   await until(
-    () => videos.every((video) => video.shown >= SETTLED_AT_FRAME),
+    () => waiting().length === 0,
     5000,
     () => "a video did not start playing.",
-  );
+  ).catch((error) => {
+    throw new NotStarted(words(error), waiting());
+  });
 
   const clock = new PlayClock(sound?.read ?? null);
   const startedAt = performance.now();
@@ -455,7 +469,7 @@ export async function play(test: Test, layers: Layer[], frames: number, progress
     if (watch) {
       if (refreshed) watch.refresh({ now: at, clock: frame, shown: videos[0]!.shown, decoded: videos[0]!.decoded });
       if (watch.stalled) for (const video of videos) video.hold();
-      if (watch.frozen || trouble.hidden || trouble.minimised || trouble.stoppedDrawing) break;
+      if (watch.frozen || watch.interrupted || trouble.hidden || trouble.minimised || trouble.stoppedDrawing) break;
     }
     // What is asked for now reaches the screen at the next refresh at the earliest.
     const due = frameAt(reached + refreshSeconds, FRAME_RATE, manifest.frames);

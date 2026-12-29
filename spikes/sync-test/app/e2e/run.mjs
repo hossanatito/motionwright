@@ -620,14 +620,14 @@ const checks = {
     assert.ok(after.length > 0 && after.every(({ what }) => !/^(jump|speed|seek)/.test(what)), JSON.stringify(live.events));
     assert.notEqual(software.outcome, "frozen");
     assert.notEqual(rendered.outcome, "frozen");
-    assert.match(savedTexts.at(-1), /too few freezes/);
+    assert.match(savedTexts.at(-1), /too few runs to compare; please run it once more/);
   },
 
   "finding the cause compares nothing when software decoding was not switched on, and says so on the screen": async () => {
     const { copied, savedTexts, complaints } = await runOnce({ cause: { rounds: 1, seconds: 4 }, softwareArguments: [], click: true });
     assert.deepEqual(complaints, []);
     assert.equal(copied, savedTexts.at(-1));
-    assert.match(copied, /^Kind +Runs +Froze +When\n/);
+    assert.match(copied, /^Kind +Runs +Froze +Long stops +Longest stop +Decoded a second\n/);
     assert.match(copied, /This ended early\. Software decoding could not be switched on/);
     assert.deepEqual(JSON.parse(copied.slice(copied.lastIndexOf("\n{") + 1)).runs, []);
   },

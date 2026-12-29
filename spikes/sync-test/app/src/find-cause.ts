@@ -2,20 +2,30 @@
 // changed, and watches only for the footage to stop. The runs with software decoding happen in a
 // second window, because a browser takes such an argument only when it starts.
 
-import { type CauseReport, type CauseRun, type DecoderCheck, KIND_WORDS, type Kind, causeText, inSoftware, makeOrder, minutesLeft, softwareShown } from "./cause.ts";
+import { type CauseReport, type CauseRun, type DecoderCheck, KIND_WORDS, type Kind, causeText, judgeRun, makeOrder, minutesLeft, softwareShown } from "./cause.ts";
 import { FRAME_RATE } from "./clock.ts";
 import { FootageWatch } from "./footage-watch.ts";
 import type { CauseSize, Host } from "./host.ts";
 import { VideoLayer } from "./layers.ts";
 import { NO_TROUBLE, type Trouble, watchWindow } from "./measure.ts";
 import { type Decoder, decoderOf } from "./players.ts";
-import { type Manifest, type Progress, SETTLED_AT_FRAME, fitStage, graphicsChip, isVideo, keepFullRefresh, load, makeLayers, measureRefresh, play, readManifest, wait, windowSettled, words } from "./run.ts";
+import { type Manifest, NotStarted, type Progress, fitStage, graphicsChip, isVideo, keepFullRefresh, load, makeLayers, measureRefresh, play, readManifest, wait, windowSettled, words } from "./run.ts";
 import { Sound } from "./sound.ts";
 import type { VideoEvent } from "./video-log.ts";
 
 const FOOTAGE = "footage.mp4";
 /** Loading and warming up have limits of their own. This is for whatever else gets stuck. */
 const LIMIT_AROUND_A_RUN_MS = 100_000;
+const CHECK_LIMIT_MS = 90_000;
+
+/** The same, unless it takes too long. Whatever is still going on is then left to itself. */
+async function within<T>(limitMs: number, work: Promise<T>, otherwise: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(otherwise)), limitMs);
+  });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
 
 /** What a window needs for all its runs. */
 interface Room {
@@ -50,15 +60,22 @@ async function windowShown(): Promise<void> {
 
 /** Does a task in this window. */
 export async function doTask(host: Host, stage: HTMLElement, task: Task, progress: Progress): Promise<DecoderCheck | CauseRun> {
+  if (task.do === "run") return playOnce(await enterRoom(host, stage), task, progress);
+  try {
+    return await within(CHECK_LIMIT_MS, enterRoom(host, stage).then(checkDecoder), "It took too long to find out how this computer decodes the footage.");
+  } catch (error) {
+    room = null; // Whatever went wrong may be in there.
+    throw error;
+  }
+}
+
+async function enterRoom(host: Host, stage: HTMLElement): Promise<Room> {
   await windowShown();
   room ??= openRoom(host, stage);
-  const opened = await room.catch((error) => {
-    room = null;
-    throw error;
-  });
+  const opened = await room;
   await windowSettled();
   fitStage(stage, opened.manifest);
-  return task.do === "check" ? checkDecoder(opened) : playOnce(opened, task, progress);
+  return opened;
 }
 
 const decoderInUse = async (host: Host): Promise<Decoder | null> => decoderOf(await host.playerEvents().catch(() => []), FOOTAGE);
@@ -83,8 +100,6 @@ async function checkDecoder({ host, stage, manifest, refreshHz }: Room): Promise
   }
 }
 
-const NOT_SOFTWARE = "The footage was not decoded in software, or that could not be shown.";
-
 async function playOnce({ host, stage, manifest, sound, refreshHz }: Room, task: Task & { do: "run" }, progress: Progress): Promise<CauseRun> {
   const { kind, round, seconds, number, of } = task;
   const startedAt = new Date().toISOString();
@@ -106,24 +121,13 @@ async function playOnce({ host, stage, manifest, sound, refreshHz }: Room, task:
   stage.replaceChildren(...layers.map((layer) => layer.element));
 
   let ready = false;
-  let problem: string | null = null;
-  let giveUp = 0;
+  let error: unknown = null;
   const playing = async () => {
     await Promise.all(layers.map((layer) => layer.prepare()));
     ready = true;
     await play({ host, stage, manifest, sound, trouble }, layers, frames, (share) => say(Math.min(share, 1)), undefined, watch);
   };
-  const stuck = new Promise<never>((_, reject) => {
-    giveUp = window.setTimeout(() => reject(new Error("It got stuck.")), seconds * 1000 + LIMIT_AROUND_A_RUN_MS);
-  });
-  try {
-    await Promise.race([playing(), stuck]);
-  } catch (error) {
-    problem = words(error);
-  }
-  clearTimeout(giveUp);
-  // Footage that was ready and then never got going froze at the very start.
-  const neverStarted = ready && problem !== null && footage.shown < SETTLED_AT_FRAME;
+  await within(seconds * 1000 + LIMIT_AROUND_A_RUN_MS, playing(), "It got stuck.").catch((reason) => (error = reason));
   sound?.stop();
   for (const video of videos) video.element.pause();
   stopWatching();
@@ -132,14 +136,18 @@ async function playOnce({ host, stage, manifest, sound, refreshHz }: Room, task:
   stage.replaceChildren();
 
   const decoder = await decoderInUse(host);
-  const seen = watch.result();
-  const account = neverStarted ? { ...seen, frozen: true, frozeAtSecond: 0 } : seen;
-  if (trouble.hidden || trouble.minimised || trouble.stoppedDrawing) problem = "The window was covered, made small or no longer drawn.";
-  else if (neverStarted) problem = null;
-  else problem ??= pageProblem;
-  if (problem === null && kind === "live-software" && !inSoftware(decoder)) problem = NOT_SOFTWARE;
-  const outcome = problem !== null ? "unusable" : account.frozen ? "frozen" : account.stopCount > 0 ? "stopped" : "clean";
-  return { kind, round, startedAt, outcome, problem, footage: account, decoder, events: outcome === "clean" ? [] : log };
+  const judged = judgeRun({
+    kind,
+    seconds: Math.floor(frames / FRAME_RATE),
+    footage: watch.result(),
+    decoder,
+    windowTrouble: trouble.hidden || trouble.minimised || trouble.stoppedDrawing,
+    graphicsProblem: pageProblem,
+    error: error === null ? null : words(error),
+    footageNeverStarted: error instanceof NotStarted && error.videos.includes("footage"),
+  });
+  const quiet = judged.outcome === "clean" && judged.footage?.stopCount === 0;
+  return { kind, round, startedAt, ...judged, decoder, events: quiet ? [] : log };
 }
 
 /** What the second window answers: `doTask`'s result, or why there is none. */
