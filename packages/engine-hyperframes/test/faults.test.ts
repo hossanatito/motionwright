@@ -345,7 +345,18 @@ test("a file that does not come in time stops the graphic from loading and is na
     source.replace('<img id="logo"', '<img src="slow.png" /><img id="logo"'),
   );
   await writeFile(join(folder, "src", "slow.png"), "a picture");
+  project.logged.length = 0;
   const found = await hyperframes.describe(ctx, { folder, frameRate: request.frameRate });
+  // The log says how far it got, without the names of the graphic's files.
+  const log = project.logged.join("\n");
+  expect(log).toMatch(/did not load in time/);
+  expect(log).toMatch(/The page's own start has run, and it is "interactive"/);
+  const count = (what: string) => Number(log.match(new RegExp(`(\\d+) ${what}`))?.[1]);
+  expect(count("asked for")).toBeGreaterThan(3);
+  expect(count("held")).toBe(count("asked for"));
+  expect(count("answered")).toBe(count("held") - 1);
+  expect(count("loaded")).toBe(count("answered"));
+  expect(log).not.toContain("slow.png");
   const message = 'The file "slow.png" took too long to load.';
   expect(found).toEqual({ settings: [], problems: [{ severity: "error", message }] });
 });

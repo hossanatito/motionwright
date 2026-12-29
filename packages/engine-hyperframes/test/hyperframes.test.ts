@@ -418,6 +418,21 @@ describe("describing a graphic with a fault", () => {
     });
   });
 
+  test("names a script that failed before another one never ended", async () => {
+    project.logged.length = 0;
+    const found = await describeChanged("both", (source) =>
+      source.replace("<head>", "<head><script>nothing.here()</script><script>for (;;);</script>"),
+    );
+    const message = "ReferenceError: nothing is not defined";
+    expect(found).toMatchObject({
+      settings: [],
+      problems: [{ severity: "error", message, file: "src/index.html" }],
+    });
+    expect(project.logged.join("\n")).toMatch(
+      /did not load in time.* 1 script had failed.*The page does not answer/,
+    );
+  });
+
   test("says when the page is missing", async () => {
     const folder = join(project.root, "nowhere");
     const found = await hyperframes.describe(project.ctx, { folder, frameRate: FRAME_RATE });

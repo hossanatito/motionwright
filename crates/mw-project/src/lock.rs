@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use crate::disk::patiently;
 
-/// Held while a folder is in use, as a project's is while it is open. The operating system lets go of it when the app ends, however
-/// it ends. The file stays, and means nothing by itself.
+/// Held while a folder is in use, as a project's is while it is open. The operating system lets go
+/// of it when the app ends, however it ends. The file stays, and means nothing by itself.
 pub struct FileLock {
     _file: File,
 }

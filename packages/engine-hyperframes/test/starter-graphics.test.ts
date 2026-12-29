@@ -488,6 +488,20 @@ test.each([
   expect(loose?.picture === whole?.picture, "the pictures are the same").toBe(true);
 });
 
+// Windows draws them as pairs of letters, which are not as high.
+test.each(STARTERS)("lines of country flags do not touch in $id", async ({ id }) => {
+  const words = "🇮🇪🇵🇹🇬🇷🇫🇮🇳🇴 ".repeat(8).trim();
+  const values = Object.fromEntries(textsOf(id).map((text) => [text.id, words]));
+  await stage.withStarter({ id, shape: "tall", values }, async ({ measure }) => {
+    for (const { layout } of await measure(STILL)) {
+      for (const { setting, lines, collisions } of layout.texts) {
+        expect(lines, setting).toBeGreaterThan(1);
+        expect(collisions, setting).toEqual([]);
+      }
+    }
+  });
+});
+
 test.each(FONTS)("lines with marks above and below do not touch in %s", async (font) => {
   const languages = {
     Vietnamese: "Chuyến phà gỗ đầy ắp Ấm Ế Ỗ gửi quý khách, Ắt Ể Ễ ngày gặp Ấ Ề mùa hạ Ẩ gỡ",

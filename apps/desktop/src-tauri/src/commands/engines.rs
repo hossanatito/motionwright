@@ -218,7 +218,7 @@ pub(super) mod tests {
         let engines = engines_in(folder.path());
         let work = folder.path().join("work");
         let context = engines.context(&tools()).await.unwrap();
-        // The fonts may not be shipped yet.
+        // There is no folder of fonts yet.
         assert_eq!(
             context,
             json!({

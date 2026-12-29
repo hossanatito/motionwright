@@ -36,6 +36,11 @@ export class ScriptFaults {
     return faults;
   }
 
+  /** What Chrome has told so far, for when the page is stuck and can answer nothing more. */
+  get known(): Fault[] {
+    return [...this.#thrown, ...this.#rejected.values()];
+  }
+
   /** The first script to have thrown, if one has. */
   async thrown(): Promise<Fault | undefined> {
     await this.#catchUp();
@@ -47,7 +52,7 @@ export class ScriptFaults {
     await this.#catchUp();
     const end = performance.now() + CATCH_LIMIT;
     while (this.#rejected.size > 0 && performance.now() < end) await sleep(10);
-    return [...this.#thrown, ...this.#rejected.values()];
+    return this.known;
   }
 
   /** Chrome answers in turn, so whatever happened before this has been told once it is answered. */
