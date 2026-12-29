@@ -64,7 +64,7 @@ export interface Stage {
 
 /** How often the sound is seen to, and all that must go on while the window is not drawn. */
 const TICK_MS = 250;
-/** While it plays, the clips that come next are loaded this far apart. */
+/** While it plays, the clips that come next are loaded this far apart, unless they are due soon. */
 const LOAD_EVERY_MS = 150;
 const SOON_SECONDS = 1;
 /** Without a refresh for this long the window is hidden, though not every system says so. */
@@ -217,12 +217,13 @@ export function makeStage(
     // Until the sound is heard, the first frame stands.
     const early = framesPerSecond / shared.refresh.hz / 2;
     if (run && position !== undefined && position >= run.from - early) moment.position = position;
+    makeLayers(seen, now);
     // The first track is at the back, and the later of two clips in front.
     seen.sort((a, b) => a.trackIndex - b.trackIndex || a.clip.start - b.clip.start);
     for (const [index, one] of seen.entries()) {
-      const layer = layerOf(one, now);
-      if (!layer) continue;
       const { clip } = one;
+      const layer = layers.get(nameOf(clip));
+      if (!layer) continue;
       const isCovered = covers(clip, frame);
       const { style } = layer.element;
       style.zIndex = String(index);
@@ -241,18 +242,27 @@ export function makeStage(
   };
 
   let lastMade = Number.NEGATIVE_INFINITY;
-  const layerOf = ({ clip }: NearClip, now: number): Layer | undefined => {
-    const name = nameOf(clip);
-    const known = layers.get(name);
-    if (known) return known;
-    // To load several at once would hold up what plays. There is time: they are not seen yet.
-    if (run && !covers(clip, frame) && now - lastMade < LOAD_EVERY_MS) return undefined;
-    lastMade = now;
-    const layer = makeLayer(clip);
-    if (!layer) return undefined;
-    layers.set(name, layer);
-    picture.append(layer.element);
-    return layer;
+  /**
+   * Makes the layers that are not here yet, those that are due next first. While the project plays,
+   * to make several at once would hold it up, and there is time: they are not seen yet.
+   */
+  const makeLayers = (seen: NearClip[], now: number) => {
+    const until = ({ start, length }: Clip) =>
+      start + length <= frame ? Number.POSITIVE_INFINITY : Math.max(0, start - frame);
+    const wanted = seen.map(({ clip }) => clip).filter((clip) => !layers.has(nameOf(clip)));
+    wanted.sort((a, b) => until(a) - until(b));
+    let isOneMade = false;
+    for (const clip of wanted) {
+      if (run && !covers(clip, frame)) {
+        const isSoon = until(clip) < SOON_SECONDS * framesPerSecond;
+        if (isOneMade || !(isSoon || now - lastMade >= LOAD_EVERY_MS)) return;
+      }
+      const layer = makeLayer(clip);
+      if (!layer) continue;
+      [lastMade, isOneMade] = [now, true];
+      layers.set(nameOf(clip), layer);
+      picture.append(layer.element);
+    }
   };
 
   let size = "";
