@@ -10,11 +10,75 @@ export const commands = {
 	appStatus: (options?: InvokeOptions) => __TAURI_INVOKE<AppStatus>("app_status", undefined, options),
 	/** Starts the helper again after it has failed. */
 	retryHelper: (options?: InvokeOptions) => __TAURI_INVOKE<AppStatus>("retry_helper", undefined, options),
+	/** Makes a project in the MotionWright folder in Documents, and opens it. */
+	createProject: (name: string, shape: Shape, options?: InvokeOptions) => __TAURI_INVOKE<ProjectState_Serialize>("create_project", { name, shape }, options),
+	openProject: (folder: string, options?: InvokeOptions) => __TAURI_INVOKE<ProjectState_Serialize>("open_project", { folder }, options),
+	/** Lets the user pick a project's folder, and opens it. The answer is empty if they pick none. */
+	chooseProject: (options?: InvokeOptions) => __TAURI_INVOKE<ProjectState_Serialize | null>("choose_project", undefined, options),
+	/** Saves what is not saved yet, then closes the project. */
+	closeProject: (options?: InvokeOptions) => __TAURI_INVOKE<null>("close_project", undefined, options),
+	/** The projects opened before, the latest first. */
+	recentProjects: (options?: InvokeOptions) => __TAURI_INVOKE<RecentProject[]>("recent_projects", undefined, options),
+	/** Makes all the edits in the request, or none of them. They are one undo step. */
+	applyEdit: (request: EditRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ProjectState_Serialize>("apply_edit", { request }, options),
+	/** Takes back the last step. With nothing to undo, the state stays as it is. */
+	undo: (options?: InvokeOptions) => __TAURI_INVOKE<ProjectState_Serialize>("undo", undefined, options),
+	/** Does the last undone step again. With nothing to redo, the state stays as it is. */
+	redo: (options?: InvokeOptions) => __TAURI_INVOKE<ProjectState_Serialize>("redo", undefined, options),
+	graphicTemplates: (options?: InvokeOptions) => __TAURI_INVOKE<GraphicTemplate[]>("graphic_templates", undefined, options),
+	/** Makes a graphic from a template and puts a clip with it on a track. That is one undo step. */
+	addGraphic: (template: string, trackId: TrackId, start: number, options?: InvokeOptions) => __TAURI_INVOKE<ProjectState_Serialize>("add_graphic", { template, trackId, start }, options),
+	/**
+	 * Makes a copy of a graphic, which no clip uses yet, and answers with the copy's id. It is not
+	 * an undo step. `setClipGraphic` then points a clip at the copy.
+	 */
+	copyGraphic: (graphicId: GraphicId, options?: InvokeOptions) => __TAURI_INVOKE<GraphicId>("copy_graphic", { graphicId }, options),
+	/**
+	 * Lets the user pick files, and imports them. It answers once they are picked; the rest is told
+	 * by `ImportChanged`.
+	 */
+	chooseMedia: (options?: InvokeOptions) => __TAURI_INVOKE<null>("choose_media", undefined, options),
+	/**
+	 * Imports the files at these full paths, such as those dropped on the window. It answers at
+	 * once; the rest is told by `ImportChanged`.
+	 */
+	importMedia: (files: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("import_media", { files }, options),
+	mediaView: (mediaId: MediaId, options?: InvokeOptions) => __TAURI_INVOKE<MediaView_Serialize>("media_view", { mediaId }, options),
+	/**
+	 * The address of an item's whole sound at a speed, with its pitch kept: a WAV file, 48 kHz
+	 * stereo. It is made first if need be, so the answer can take a while.
+	 */
+	soundUrl: (mediaId: MediaId, speedPercent: number, options?: InvokeOptions) => __TAURI_INVOKE<string>("sound_url", { mediaId, speedPercent }, options),
+	/**
+	 * Makes a graphic's live preview, and starts to render it. `GraphicRendered` or `GraphicFailed`
+	 * tells how that ends.
+	 */
+	prepareGraphic: (graphicId: GraphicId, options?: InvokeOptions) => __TAURI_INVOKE<GraphicPreview>("prepare_graphic", { graphicId }, options),
+	/**
+	 * Asks the user where to save, then starts. It answers once that is settled; the rest is told
+	 * by `ExportChanged`. If the user picks no place, that is `Cancelled`.
+	 */
+	startExport: (request: ExportRequest, options?: InvokeOptions) => __TAURI_INVOKE<null>("start_export", { request }, options),
+	/** Asks the export to stop. `Cancelled` tells when it has. */
+	cancelExport: (options?: InvokeOptions) => __TAURI_INVOKE<null>("cancel_export", undefined, options),
+	setupStatus: (options?: InvokeOptions) => __TAURI_INVOKE<SetupState>("setup_status", undefined, options),
+	/**
+	 * Starts to fetch what is missing, unless that is under way already. It answers at once; the
+	 * rest is told by `SetupChanged`.
+	 */
+	startSetup: (options?: InvokeOptions) => __TAURI_INVOKE<null>("start_setup", undefined, options),
 };
 
 /** Events */
 export const events = {
+	exportChanged: makeEvent<ExportChanged, ExportChanged>("export-changed"),
+	graphicFailed: makeEvent<GraphicFailed, GraphicFailed>("graphic-failed"),
+	graphicRendered: makeEvent<GraphicRendered, GraphicRendered>("graphic-rendered"),
 	helperStatusChanged: makeEvent<HelperStatusChanged, HelperStatusChanged>("helper-status-changed"),
+	importChanged: makeEvent<ImportChanged, ImportChanged>("import-changed"),
+	projectChanged: makeEvent<ProjectChanged_Serialize, ProjectChanged_Deserialize>("project-changed"),
+	saveChanged: makeEvent<SaveChanged, SaveChanged>("save-changed"),
+	setupChanged: makeEvent<SetupChanged, SetupChanged>("setup-changed"),
 };
 
 /** Built-in Tauri events */
@@ -59,6 +123,216 @@ export type AppStatus = {
 	helper: HelperStatus,
 };
 
+export type ChoiceOption = {
+	value: string,
+	label: string,
+};
+
+export type Clip = Clip_Serialize | Clip_Deserialize;
+
+export type ClipId = string;
+
+/**  What a clip shows or plays. */
+export type ClipSource = { type: "graphic"; graphicId: GraphicId } | { type: "media"; mediaId: MediaId };
+
+export type Clip_Deserialize = {
+	id: ClipId,
+	source: ClipSource,
+	/**  Where the clip begins on the timeline. */
+	start: number,
+	/**  How long the clip lasts on the timeline. */
+	length: number,
+	/**  How far into the source the clip begins. */
+	trimStart?: number,
+	speedPercent?: number,
+	volumePercent?: number,
+	fadeIn?: number,
+	fadeOut?: number,
+	fit?: Fit,
+	transitionIn?: Transition | null,
+};
+
+export type Clip_Serialize = {
+	id: ClipId,
+	source: ClipSource,
+	/**  Where the clip begins on the timeline. */
+	start: number,
+	/**  How long the clip lasts on the timeline. */
+	length: number,
+	/**  How far into the source the clip begins. */
+	trimStart: number,
+	speedPercent: number,
+	volumePercent: number,
+	fadeIn: number,
+	fadeOut: number,
+	fit: Fit,
+	transitionIn: Transition | null,
+};
+
+export type Edit = Edit_Serialize | Edit_Deserialize;
+
+/**  Edits that are undone and redone together. */
+export type EditRequest = EditRequest_Serialize | EditRequest_Deserialize;
+
+/**  Edits that are undone and redone together. */
+export type EditRequest_Deserialize = {
+	/**  What the undo button says. */
+	label: string,
+	edits: Edit_Deserialize[],
+};
+
+/**  Edits that are undone and redone together. */
+export type EditRequest_Serialize = {
+	/**  What the undo button says. */
+	label: string,
+	edits: Edit_Serialize[],
+};
+
+export type Edit_Deserialize = { type: "renameProject"; name: string } | { type: "setSizes"; sizes: OutputSize[] } | { type: "addTrack"; index: number; track: Track_Deserialize } | { type: "removeTrack"; trackId: TrackId } | { type: "moveTrack"; trackId: TrackId; index: number } | { type: "updateTrack"; trackId: TrackId; name?: string | null; muted?: boolean | null; hidden?: boolean | null } | { type: "addMedia"; item: MediaItem_Deserialize } | 
+/**
+ *  Refused while a clip, or a graphic's value or default, uses the file.
+ *  The file stays on disk.
+ */
+{ type: "removeMedia"; mediaId: MediaId } | { type: "addClip"; trackId: TrackId; clip: Clip_Deserialize } | { type: "removeClip"; clipId: ClipId } | { type: "moveClip"; clipId: ClipId; trackId: TrackId; start: number } | { type: "trimClip"; clipId: ClipId; start: number; length: number; trimStart: number } | { type: "splitClip"; clipId: ClipId; 
+/**  A timeline frame inside the clip. */
+at: number; newClipId: ClipId } | { type: "updateClip"; clipId: ClipId; speedPercent?: number | null; volumePercent?: number | null; fadeIn?: number | null; fadeOut?: number | null; fit?: Fit | null } | { type: "setTransition"; clipId: ClipId; 
+/**  `null` removes the transition. The field may not be left out. */
+transition: Transition | null } | 
+/**
+ *  Points a graphic clip at another graphic, such as a copy made for it
+ *  alone.
+ */
+{ type: "setClipGraphic"; clipId: ClipId; graphicId: GraphicId } | { type: "setGraphicValue"; graphicId: GraphicId; settingId: string; value: SettingValue_Deserialize } | { type: "resetGraphicValue"; graphicId: GraphicId; settingId: string };
+
+export type Edit_Serialize = { type: "renameProject"; name: string } | { type: "setSizes"; sizes: OutputSize[] } | { type: "addTrack"; index: number; track: Track_Serialize } | { type: "removeTrack"; trackId: TrackId } | { type: "moveTrack"; trackId: TrackId; index: number } | { type: "updateTrack"; trackId: TrackId; name?: string; muted?: boolean; hidden?: boolean } | { type: "addMedia"; item: MediaItem_Serialize } | 
+/**
+ *  Refused while a clip, or a graphic's value or default, uses the file.
+ *  The file stays on disk.
+ */
+{ type: "removeMedia"; mediaId: MediaId } | { type: "addClip"; trackId: TrackId; clip: Clip_Serialize } | { type: "removeClip"; clipId: ClipId } | { type: "moveClip"; clipId: ClipId; trackId: TrackId; start: number } | { type: "trimClip"; clipId: ClipId; start: number; length: number; trimStart: number } | { type: "splitClip"; clipId: ClipId; 
+/**  A timeline frame inside the clip. */
+at: number; newClipId: ClipId } | { type: "updateClip"; clipId: ClipId; speedPercent?: number; volumePercent?: number; fadeIn?: number; fadeOut?: number; fit?: Fit } | { type: "setTransition"; clipId: ClipId; 
+/**  `null` removes the transition. The field may not be left out. */
+transition: Transition | null } | 
+/**
+ *  Points a graphic clip at another graphic, such as a copy made for it
+ *  alone.
+ */
+{ type: "setClipGraphic"; clipId: ClipId; graphicId: GraphicId } | { type: "setGraphicValue"; graphicId: GraphicId; settingId: string; value: SettingValue_Serialize } | { type: "resetGraphicValue"; graphicId: GraphicId; settingId: string };
+
+/**  The engine plugin that made a graphic. */
+export type EngineRef = {
+	id: string,
+	version: string,
+};
+
+export type ExportChanged = ExportState;
+
+export type ExportRequest = {
+	/**  1 for the project's own size, or 2 for twice it. Nothing else is accepted. */
+	scale: number,
+};
+
+/**  How the export is going. */
+export type ExportState = 
+/**  The graphics are being rendered. `share` goes from 0 to 1. */
+{ state: "rendering"; share: number } | 
+/**  Everything is being put together in the MP4. `share` starts from 0 again. */
+{ state: "combining"; share: number } | 
+/**  `file` is the full path of the MP4. */
+{ state: "done"; file: string } | 
+/**  `reason` is written for the user. */
+{ state: "failed"; reason: string } | 
+/**  Everything has stopped, and no file is left. */
+{ state: "cancelled" };
+
+/**  How a picture whose shape differs from the output fills it. */
+export type Fit = "cover" | "contain";
+
+/**  Frames per second, as the fraction `num / den`. */
+export type FrameRate = {
+	num: number,
+	den: number,
+};
+
+export type Graphic = Graphic_Serialize | Graphic_Deserialize;
+
+/**  A graphic could not be rendered. */
+export type GraphicFailed = {
+	graphicId: GraphicId,
+	/**  As in `GraphicRendered`. */
+	key: string,
+	/**  Written for the user. */
+	reason: string,
+};
+
+export type GraphicId = string;
+
+export type GraphicPreview = {
+	/**
+	 *  Names what the graphic looks like now. It changes with every change to the graphic, and
+	 *  is the same again when a change is undone.
+	 */
+	key: string,
+	/**
+	 *  The page to show in a sandboxed frame. It speaks the messages of
+	 *  `docs/agreements/engine-interface.md`.
+	 */
+	liveUrl: string,
+};
+
+/**  A graphic has been rendered. */
+export type GraphicRendered = {
+	graphicId: GraphicId,
+	/**
+	 *  The `key` of the `GraphicPreview` that this is a render of. If the graphic has a newer key
+	 *  by now, this render is out of date.
+	 */
+	key: string,
+	/**  A transparent video of the whole graphic, at the project's frame rate. */
+	url: string,
+};
+
+/**  Something to start a graphic from. */
+export type GraphicTemplate = {
+	/**  The id of the engine it belongs to. */
+	engine: string,
+	/**  What `add_graphic` takes. */
+	id: string,
+	/**  The name people see. */
+	name: string,
+	/**  How long a graphic made from it is. */
+	seconds: number,
+};
+
+export type Graphic_Deserialize = {
+	formatVersion: number,
+	id: GraphicId,
+	name: string,
+	engine: EngineRef,
+	length: number,
+	/**  What can be edited, in the order the screen lists it. */
+	settings: Setting_Deserialize[],
+	/**  Values that differ from, or pin, the defaults, by setting id. */
+	values: { [key in string]: SettingValue_Deserialize },
+	/**  Ids of the settings whose values the user chose. */
+	editedByHand: string[],
+};
+
+export type Graphic_Serialize = {
+	formatVersion: number,
+	id: GraphicId,
+	name: string,
+	engine: EngineRef,
+	length: number,
+	/**  What can be edited, in the order the screen lists it. */
+	settings: Setting_Serialize[],
+	/**  Values that differ from, or pin, the defaults, by setting id. */
+	values: { [key in string]: SettingValue_Serialize },
+	/**  Ids of the settings whose values the user chose. */
+	editedByHand: string[],
+};
+
 /**  How the Node helper is doing. */
 export type HelperStatus = { state: "starting" } | { state: "ready"; helperVersion: string; nodeVersion: string } | 
 /**  `reason` is written for the user. */
@@ -66,6 +340,312 @@ export type HelperStatus = { state: "starting" } | { state: "ready"; helperVersi
 
 /**  Sent to the window each time the helper's status changes. */
 export type HelperStatusChanged = HelperStatus;
+
+export type ImportChanged = {
+	/**  The full path of the file being imported. It tells the imports apart. */
+	file: string,
+} & ImportState;
+
+/**  How the import of one file is going. */
+export type ImportState = 
+/**  `share` goes from 0 to 1. */
+{ state: "copying"; share: number } | 
+/**  The file has been copied, and its editing copy and pictures are being made. */
+{ state: "preparing"; share: number } | 
+/**  The item is in the project, and `media_view` has what the window needs. */
+{ state: "done"; mediaId: MediaId } | 
+/**  `reason` is written for the user. */
+{ state: "failed"; reason: string };
+
+export type MediaId = string;
+
+/**  An imported file. */
+export type MediaItem = MediaItem_Serialize | MediaItem_Deserialize;
+
+/**  An imported file. */
+export type MediaItem_Deserialize = {
+	id: MediaId,
+	/**  Relative to the project folder, under `media/`, with `/` separators. */
+	file: string,
+	kind: MediaKind,
+	length?: number | null,
+	width?: number | null,
+	height?: number | null,
+	hasAudio: boolean,
+};
+
+/**  An imported file. */
+export type MediaItem_Serialize = {
+	id: MediaId,
+	/**  Relative to the project folder, under `media/`, with `/` separators. */
+	file: string,
+	kind: MediaKind,
+	length?: number,
+	width?: number,
+	height?: number,
+	hasAudio: boolean,
+};
+
+export type MediaKind = "video" | "audio" | "image";
+
+/**
+ *  Where the window finds what it shows and plays of a media item. What the item does not have,
+ *  or what is not ready yet, is left empty.
+ */
+export type MediaView = MediaView_Serialize | MediaView_Deserialize;
+
+/**
+ *  Where the window finds what it shows and plays of a media item. What the item does not have,
+ *  or what is not ready yet, is left empty.
+ */
+export type MediaView_Deserialize = {
+	/**  A video to play in the preview: the file itself, or its editing copy. */
+	videoUrl?: string | null,
+	/**  The picture of an image. */
+	pictureUrl?: string | null,
+	/**  Small pictures of a video, for its clips on the timeline. */
+	strip?: Strip | null,
+	/**
+	 *  How loud a sound or a video is, for its clips on the timeline. The file holds one byte
+	 *  for each hundredth of a second: the loudest moment in it, from 0 to 255.
+	 */
+	peaksUrl?: string | null,
+};
+
+/**
+ *  Where the window finds what it shows and plays of a media item. What the item does not have,
+ *  or what is not ready yet, is left empty.
+ */
+export type MediaView_Serialize = {
+	/**  A video to play in the preview: the file itself, or its editing copy. */
+	videoUrl: string | null,
+	/**  The picture of an image. */
+	pictureUrl: string | null,
+	/**  Small pictures of a video, for its clips on the timeline. */
+	strip: Strip | null,
+	/**
+	 *  How loud a sound or a video is, for its clips on the timeline. The file holds one byte
+	 *  for each hundredth of a second: the loudest moment in it, from 0 to 255.
+	 */
+	peaksUrl: string | null,
+};
+
+export type OutputSize = {
+	/**  Such as `16x9`. */
+	id: string,
+	width: number,
+	height: number,
+};
+
+/**  One broken rule. */
+export type Problem = {
+	/**  Where, such as `tracks[0].clips[2].length`. */
+	path: string,
+	message: string,
+};
+
+export type Project = Project_Serialize | Project_Deserialize;
+
+/**  Sent after every change to the open project, also one that a command has just answered with. */
+export type ProjectChanged = ProjectChanged_Serialize | ProjectChanged_Deserialize;
+
+/**  Sent after every change to the open project, also one that a command has just answered with. */
+export type ProjectChanged_Deserialize = ProjectState_Deserialize;
+
+/**  Sent after every change to the open project, also one that a command has just answered with. */
+export type ProjectChanged_Serialize = ProjectState_Serialize;
+
+export type ProjectId = string;
+
+/**  The open project, as the window shows it. */
+export type ProjectState = ProjectState_Serialize | ProjectState_Deserialize;
+
+/**  The open project, as the window shows it. */
+export type ProjectState_Deserialize = {
+	/**
+	 *  Goes up with every change and every opening, for as long as the app runs, so of two
+	 *  states the one with the higher revision is the newer.
+	 */
+	revision: number,
+	/**  The full path of the project's folder. */
+	folder: string,
+	project: Project_Deserialize,
+	/**  Every graphic in the project's folder that could be read, used by a clip or not. */
+	graphics: Graphic_Deserialize[],
+	/**  What the project rules find now. */
+	problems: Problem[],
+	/**  The label of the step that undo would take back, if there is one. */
+	undo?: string | null,
+	/**  The label of the step that redo would do again, if there is one. */
+	redo?: string | null,
+};
+
+/**  The open project, as the window shows it. */
+export type ProjectState_Serialize = {
+	/**
+	 *  Goes up with every change and every opening, for as long as the app runs, so of two
+	 *  states the one with the higher revision is the newer.
+	 */
+	revision: number,
+	/**  The full path of the project's folder. */
+	folder: string,
+	project: Project_Serialize,
+	/**  Every graphic in the project's folder that could be read, used by a clip or not. */
+	graphics: Graphic_Serialize[],
+	/**  What the project rules find now. */
+	problems: Problem[],
+	/**  The label of the step that undo would take back, if there is one. */
+	undo: string | null,
+	/**  The label of the step that redo would do again, if there is one. */
+	redo: string | null,
+};
+
+export type Project_Deserialize = {
+	formatVersion: number,
+	id: ProjectId,
+	name: string,
+	frameRate: FrameRate,
+	/**  The sizes the project exports. */
+	sizes: OutputSize[],
+	/**  The first track is at the back. */
+	tracks: Track_Deserialize[],
+	media: MediaItem_Deserialize[],
+};
+
+export type Project_Serialize = {
+	formatVersion: number,
+	id: ProjectId,
+	name: string,
+	frameRate: FrameRate,
+	/**  The sizes the project exports. */
+	sizes: OutputSize[],
+	/**  The first track is at the back. */
+	tracks: Track_Serialize[],
+	media: MediaItem_Serialize[],
+};
+
+export type RecentProject = {
+	name: string,
+	/**  What `open_project` takes. */
+	folder: string,
+	/**  When it was last opened, in milliseconds since 1970, as JavaScript's `Date` counts. */
+	openedAt: number,
+	/**  The folder is no longer there. */
+	missing: boolean,
+};
+
+export type SaveChanged = SaveStatus;
+
+/**  Whether the project on disk is up to date. */
+export type SaveStatus = { state: "saved" } | { state: "saving" } | 
+/**  `reason` is written for the user. The app goes on trying. */
+{ state: "failed"; reason: string };
+
+/**  One editable setting. Its kind's fields sit beside `id` in the JSON. */
+export type Setting = Setting_Serialize | Setting_Deserialize;
+
+export type SettingGroup = "text" | "colour" | "font" | "timing" | "other";
+
+export type SettingKind = SettingKind_Serialize | SettingKind_Deserialize;
+
+export type SettingKind_Deserialize = { type: "text"; default: string; maxLength?: number | null } | { type: "number"; default: number; min?: number | null; max?: number | null; step?: number | null } | { type: "colour"; default: string } | { type: "toggle"; default: boolean } | { type: "choice"; default: string; options: ChoiceOption[] } | { type: "font"; default: string } | { type: "image"; 
+/**  Must be written, as `null` for no picture. */
+default: string | null };
+
+export type SettingKind_Serialize = { type: "text"; default: string; maxLength?: number } | { type: "number"; default: number; min?: number; max?: number; step?: number } | { type: "colour"; default: string } | { type: "toggle"; default: boolean } | { type: "choice"; default: string; options: ChoiceOption[] } | { type: "font"; default: string } | { type: "image"; 
+/**  Must be written, as `null` for no picture. */
+default: string | null };
+
+/**  A setting's value: a JSON string, number or boolean. */
+export type SettingValue = SettingValue_Serialize | SettingValue_Deserialize;
+
+/**  A setting's value: a JSON string, number or boolean. */
+export type SettingValue_Deserialize = string | number | boolean;
+
+/**  A setting's value: a JSON string, number or boolean. */
+export type SettingValue_Serialize = string | number | boolean;
+
+/**  One editable setting. Its kind's fields sit beside `id` in the JSON. */
+export type Setting_Deserialize = {
+	id: string,
+	label: string,
+	group: SettingGroup,
+} & SettingKind_Deserialize;
+
+/**  One editable setting. Its kind's fields sit beside `id` in the JSON. */
+export type Setting_Serialize = {
+	id: string,
+	label: string,
+	group: SettingGroup,
+} & SettingKind_Serialize;
+
+export type SetupChanged = SetupState;
+
+/**  How far the app is with getting the programs it needs. */
+export type SetupState = 
+/**  So many bytes have to be downloaded. */
+{ state: "needed"; bytes: number } | 
+/**
+ *  `what` is the program's name, for the user. `done` and `total` are bytes, of all the
+ *  downloads together.
+ */
+{ state: "downloading"; what: string; done: number; total: number } | 
+/**  The downloads are being checked and unpacked. */
+{ state: "checking" } | { state: "ready" } | 
+/**  `reason` is written for the user. `start_setup` tries again. */
+{ state: "failed"; reason: string };
+
+/**  The shape of a new project's picture. */
+export type Shape = 
+/**  1920×1080, with the size id `16x9`. */
+"wide" | 
+/**  1080×1920, with the size id `9x16`. */
+"tall" | 
+/**  1080×1080, with the size id `1x1`. */
+"square";
+
+/**
+ *  One image that holds many small pictures of a video, from left to right and then from top to
+ *  bottom. As many stand in a row as fit in the image's width.
+ */
+export type Strip = {
+	url: string,
+	/**  Picture `n` shows source frame `n` times this. */
+	everyFrames: number,
+	/**  The size of one picture, in pixels. */
+	width: number,
+	height: number,
+};
+
+export type Track = Track_Serialize | Track_Deserialize;
+
+export type TrackId = string;
+
+export type TrackKind = "graphics" | "footage" | "sound";
+
+export type Track_Deserialize = {
+	id: TrackId,
+	kind: TrackKind,
+	name: string,
+	muted?: boolean,
+	hidden?: boolean,
+	clips: Clip_Deserialize[],
+};
+
+export type Track_Serialize = {
+	id: TrackId,
+	kind: TrackKind,
+	name: string,
+	muted: boolean,
+	hidden: boolean,
+	clips: Clip_Serialize[],
+};
+
+/**  Reveals a clip over the one before it, through a black-and-white graphic. */
+export type Transition = {
+	matte: GraphicId,
+	length: number,
+};
 
 /* Tauri Specta runtime */
 type EventEmit<T> = [T] extends [null] ? () => Promise<void> : (payload: T) => Promise<void>;

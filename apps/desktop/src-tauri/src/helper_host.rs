@@ -9,7 +9,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{Notify, watch};
 use tokio::time::{sleep, timeout};
 
-use crate::commands::HelperStatus;
+use crate::commands::app::HelperStatus;
 
 /// How long closing the app may wait for the helper. A little longer than the 7 seconds
 /// `Helper::stop` gives the helper to leave before killing it, and short enough that everything
@@ -200,7 +200,7 @@ mod tests {
     use tokio::time::timeout;
 
     use super::{HelperHost, reason};
-    use crate::commands::HelperStatus;
+    use crate::commands::app::HelperStatus;
 
     /// Says hello, then stops with an error if there is a file named `crash` beside it.
     /// It removes that file first when it is empty, so it stops only once.

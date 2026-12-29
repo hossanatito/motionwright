@@ -4,19 +4,74 @@ One of the three shared agreements in the [build design](../superpowers/specs/20
 
 ## The groups
 
-| Group | What it does | Added in |
+Each group has a file in `apps/desktop/src-tauri/src/commands/`, where the types and every command are described. Until a group is built, its commands answer "This part is not built yet."
+
+| Group | What it does | Built in |
 | --- | --- | --- |
-| App | How the app and its helper are doing; start the helper again | Phase 0, built |
-| Project | Create, open, close, recent projects | Phase 1 |
-| Edits | One `apply edit` command that takes any `Edit`, plus undo and redo. Rust answers with the new state: the project, its graphics (each `graphic.json`) and the problems the project rules find now | Phase 1 |
-| Graphics | List templates, create, copy. Changing settings stays in Edits | Phase 1 |
-| Media | Import, list, thumbnails, waveforms | Phase 1 |
-| Preview | Prepare a graphic's preview, ask for its exact rendered version | Phase 1 |
-| Export | Start, progress, cancel | Phase 1 |
-| Set-up | Download Chrome and FFmpeg, report progress. Finding AI tools comes with the AI group | Phase 1 |
+| `app` | How the app and its helper are doing; start the helper again | Phase 0 |
+| `project` | Create, open, close, recent projects | Phase 1 |
+| `edits` | One command that takes any `Edit`, plus undo and redo | Phase 1 |
+| `graphics` | List templates, create, copy. Changing settings is an edit | Phase 1 |
+| `media` | Import, and what the window shows and plays of a file: video, picture, strip, waves, sound | Phase 1 |
+| `preview` | Prepare a graphic's preview, and hear when its exact version is rendered | Phase 1 |
+| `export` | Start, progress, cancel | Phase 1 |
+| `setup` | Download Chrome and FFmpeg, report progress. Finding AI tools comes with the AI group | Phase 1 |
 | AI | Find AI tools, start a task, stream its progress, stop it | Phase 2 |
 
 `Edit` is defined in `crates/mw-project` and described in [the project format](project-format.md).
+
+## The commands and events of Phase 1
+
+Every command is `async` and can fail with a sentence for the user.
+
+| Command | Answers with |
+| --- | --- |
+| `create_project(name, shape)` | `ProjectState`. The shape is `Wide`, `Tall` or `Square` |
+| `open_project(folder)` | `ProjectState` |
+| `choose_project()` | `ProjectState`, or nothing if the user picks no folder |
+| `close_project()` | Nothing |
+| `recent_projects()` | A list of `{ name, folder, opened_at, missing }`, the latest first |
+| `apply_edit(request)`, `undo()`, `redo()` | `ProjectState` |
+| `graphic_templates()` | A list of `{ engine, id, name, seconds }` |
+| `add_graphic(template, track_id, start)` | `ProjectState` |
+| `copy_graphic(graphic_id)` | The copy's id |
+| `choose_media()`, `import_media(files)` | Nothing. `ImportChanged` tells the rest |
+| `media_view(media_id)` | `MediaView` |
+| `sound_url(media_id, speed_percent)` | The address of a WAV file |
+| `prepare_graphic(graphic_id)` | `{ key, live_url }` |
+| `start_export(request)`, `cancel_export()` | Nothing. `ExportChanged` tells the rest |
+| `setup_status()` | `SetupState` |
+| `start_setup()` | Nothing. `SetupChanged` tells the rest |
+
+| Event | Says |
+| --- | --- |
+| `ProjectChanged` | The new `ProjectState` |
+| `SaveChanged` | Saved, saving, or failed with a reason |
+| `ImportChanged` | A file, and how its import is going: copying, preparing, done or failed |
+| `GraphicRendered`, `GraphicFailed` | A graphic, the `key` it was rendered for, and the video's address or the reason |
+| `ExportChanged` | Rendering, combining, done, failed or cancelled |
+| `SetupChanged` | Needed, downloading, checking, ready or failed |
+
+What the types alone do not say:
+
+- **`ProjectState` is all the window needs to draw a project.** `ProjectChanged` brings it after every change and every opening, also when a command has just answered with the same state.
+- **The higher `revision` is the newer state.** It never goes down while the app runs, also not when another project is opened. The window ignores a state with a lower one than it shows.
+- **An imported file is an edit.** It is added with `addMedia`, as an undo step of its own, just before `ImportChanged` says it is done. Imports go on side by side or in turn; `file` tells them apart.
+- **`copy_graphic` is not an undo step.** To change one of two clips that show the same graphic, the window asks for a copy, then sends `setClipGraphic` and the change in one request, so that one undo takes back both.
+- **A strip** is one image of many small pictures, in rows from left to right. Each is `width` by `height`, so the number in a row is the image's width divided by `width`. Picture `n` shows source frame `n × every_frames`. Rows keep a long video's strip within the size browsers can show.
+- **Waves** (`peaks_url`) are bytes, one for each hundredth of a second at 100% speed: how loud its loudest moment is, from 0 for silence to 255.
+- **A `key` names what a graphic looks like.** A `GraphicRendered` whose key is not the newest one is out of date and is ignored.
+- **A `share`** goes from 0 to 1.
+
+## The app as the screens see it
+
+The screens call no generated binding directly. They are given an `App`, from `apps/desktop/src/real-app.ts`: an object with one method for each command, such as `createProject(name, shape)`, and one for each event, such as `onProjectChanged(listener)`.
+
+- A command that fails rejects with an `Error` whose `message` is the sentence for the user.
+- An `on…` method answers once it is listening, with a function that stops it.
+- The types come from `real-app.ts` too, under plain names: `Clip`, `Project`, `EditRequest`.
+
+`realApp` is the one over the real commands. `createFakeApp()` in `fake-app.ts` makes one of the same type that keeps everything in memory, over the launch video in `crates/mw-project/tests/fixtures`. With it the screens run in an ordinary browser and in tests. It follows a command added in Rust only when it is written there too; the compiler says so. It also has `send(event, payload)`, to act out what does not happen by itself, such as a save that fails. It never renders a graphic unless told to with `send`.
 
 ## Making a graphic
 
@@ -29,15 +84,15 @@ If a step fails, or `describe` reports an error, Rust deletes the folder. Copyin
 
 ## The pattern to copy
 
-`apps/desktop/src-tauri/src/commands.rs` holds the first commands and the first event. Each new group gets a file of its own beside it, written the same way:
+`apps/desktop/src-tauri/src/commands/app.rs` holds the first commands and the first event. The other groups are written the same way:
 
 - A command is an `async` function marked `#[tauri::command]`. It does no work itself: it calls the part of Rust that does, and answers.
 - What it takes and answers with are plain types that derive `specta::Type`. Field names are camelCase in TypeScript.
-- State it needs is added with `.manage()` on the builder in `lib.rs`, not in `setup`, because the window can call a command as soon as it exists.
+- State it needs is added with `.manage()` in its group's `prepare`, which `lib.rs` calls before the window exists, because the window can call a command as soon as it does. A plugin or an address scheme that only one group needs is added there too, so that groups do not all change `lib.rs`.
 - A long job answers at once and reports through an event. Never make the window wait for a render.
 - A failure is written for the user, in plain words. Technical detail goes to the log.
 
-On the screen's side, `apps/desktop/src/App.tsx` shows the three rules that are easy to miss:
+On the screens' side, `apps/desktop/src/App.tsx` shows the three rules that are easy to miss:
 
 - Listen first, then ask for the present state. Otherwise a change in between is lost.
 - An event that arrives while a command is being answered is newer than the answer, and wins.

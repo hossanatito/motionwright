@@ -1669,6 +1669,7 @@ dependencies = [
 name = "motionwright-desktop"
 version = "0.1.0"
 dependencies = [
+ "mw-project",
  "mw-runtime",
  "serde",
  "serde_json",

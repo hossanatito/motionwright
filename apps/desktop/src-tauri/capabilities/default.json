@@ -6,6 +6,26 @@
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "allow-app-status",
-    "allow-retry-helper"
+    "allow-retry-helper",
+    "allow-create-project",
+    "allow-open-project",
+    "allow-choose-project",
+    "allow-close-project",
+    "allow-recent-projects",
+    "allow-apply-edit",
+    "allow-undo",
+    "allow-redo",
+    "allow-graphic-templates",
+    "allow-add-graphic",
+    "allow-copy-graphic",
+    "allow-choose-media",
+    "allow-import-media",
+    "allow-media-view",
+    "allow-sound-url",
+    "allow-prepare-graphic",
+    "allow-start-export",
+    "allow-cancel-export",
+    "allow-setup-status",
+    "allow-start-setup"
   ]
 }
