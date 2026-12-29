@@ -523,6 +523,11 @@ fn seconds(micros: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #![expect(
+        clippy::single_range_in_vec_init,
+        reason = "a film can have a single clip"
+    )]
+
     use mw_project::{Clip, ClipId, ClipSource, MediaId};
     use uuid::Uuid;
 

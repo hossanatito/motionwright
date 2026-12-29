@@ -433,19 +433,24 @@ impl<P: FnMut(Progress) + Send> Export<'_, P> {
         let all = plan.sounds.len().max(1) as f64;
         for (index, piece) in plan.sounds.iter().enumerate() {
             let key = (piece.media, piece.clip.speed_percent);
-            if !files.contains_key(&key) {
-                let mut items = plan.media.iter();
-                let item = items.find(|item| item.id == piece.media);
-                // The plan names each file that is heard.
-                let item = item.ok_or(ExportError::Failed { code: None })?;
-                let project = &self.places.project;
-                let cancel = self.cancel.clone();
-                let file = sound_at_speed(self.tools, project, item, key.1, cancel).await;
-                files.insert(key, file.map_err(|error| self.media_trouble(item, error))?);
-            }
+            let file = match files.get(&key) {
+                Some(file) => file.clone(),
+                None => {
+                    let mut items = plan.media.iter();
+                    let item = items.find(|item| item.id == piece.media);
+                    // The plan names each file that is heard.
+                    let item = item.ok_or(ExportError::Failed { code: None })?;
+                    let project = &self.places.project;
+                    let cancel = self.cancel.clone();
+                    let file = sound_at_speed(self.tools, project, item, key.1, cancel).await;
+                    let file = file.map_err(|error| self.media_trouble(item, error))?;
+                    files.insert(key, file.clone());
+                    file
+                }
+            };
             voices.push(Voice {
                 piece: piece.clone(),
-                file: files[&key].clone(),
+                file,
             });
             let share = (index + 1) as f64 / all * SOUND_READY / 2.0;
             self.teller.tell(Progress::Combining(share));
@@ -781,7 +786,6 @@ mod tests {
         }
         teller.tell(Progress::Combining(0.0));
         teller.tell(Progress::Combining(1.0));
-        drop(teller);
         assert!(told.len() < 20, "{}", told.len());
         assert!(told.contains(&Progress::Rendering(1.0)));
         assert_eq!(told.last(), Some(&Progress::Combining(1.0)));

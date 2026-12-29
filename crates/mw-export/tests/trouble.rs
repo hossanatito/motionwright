@@ -67,12 +67,11 @@ fn is_running(process: u32) -> bool {
     found.contains(&process.to_string()) && !found.trim_start().starts_with('Z')
 }
 
+/// Whether an export has come to where it is to be cancelled.
+type Stage = fn(Progress) -> bool;
+
 /// Cancels when `at` says so, and gives back how long the answer took.
-async fn cancelled(
-    film: &mut Film,
-    helper: &mw_runtime::Helper,
-    at: fn(Progress) -> bool,
-) -> Duration {
+async fn cancelled(film: &mut Film, helper: &mw_runtime::Helper, at: Stage) -> Duration {
     let cancel = CancellationToken::new();
     let mut asked = None;
     let answer = film
@@ -95,7 +94,7 @@ async fn a_cancel_at_any_stage_leaves_nothing() {
     // Somebody's earlier film has the name. It has to stay as it is.
     let target = film.target();
     fs::write(&target, "an earlier film").unwrap();
-    let stages: [(&str, fn(Progress) -> bool); 6] = [
+    let stages: [(&str, Stage); 6] = [
         ("the beginning", |now| now == Progress::Rendering(0.0)),
         ("a rendered graphic", |now| now == Progress::Rendering(1.0)),
         ("the sound", |now| now == Progress::Combining(0.0)),

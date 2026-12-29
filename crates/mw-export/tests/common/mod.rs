@@ -418,9 +418,9 @@ pub fn heard(file: &Path) -> Vec<i16> {
     let raw = tempfile::NamedTempFile::new().unwrap();
     ffmpeg(&[file], "-map 0:a -f s16le -ar 48000 -ac 2", raw.path());
     let bytes = fs::read(raw.path()).unwrap();
-    let samples = bytes.chunks_exact(4);
+    let samples = bytes.as_chunks::<4>().0.iter();
     samples
-        .map(|sample| i16::from_le_bytes([sample[0], sample[1]]))
+        .map(|[a, b, _, _]| i16::from_le_bytes([*a, *b]))
         .collect()
 }
 
