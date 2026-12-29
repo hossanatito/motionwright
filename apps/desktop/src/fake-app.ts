@@ -318,7 +318,7 @@ export function createFakeApp({
       closing = undefined;
       const reason = problem ?? failure;
       if (reason === undefined) close();
-      else send("quitBlocked", { reason });
+      else send("quitBlocked", { reason, stillSaving: false });
     },
     async recentProjects() {
       return [...disk].map(([folder, { project, openedAt }]) => ({
