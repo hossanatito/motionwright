@@ -230,16 +230,21 @@ fn a_picture_that_a_default_or_a_matte_names_is_in_use() {
         id: "picture".into(),
         label: "Picture".into(),
         group: SettingGroup::Other,
-        kind: SettingKind::Image {
-            default: Some("media/other.png".into()),
-        },
+        kind: SettingKind::Image { default: None },
     });
-    // The transition of `LOGO` uses the wipe.
-    let refused = apply(&document, &request(remove)).unwrap_err();
-    assert_eq!(
-        refused.to_string(),
-        "This file is still used in the project."
-    );
+    // The transition of `LOGO` uses the wipe. On Windows and macOS all of these are one file.
+    for name in ["media/other.png", "media/Other.PNG"] {
+        let wipe = GraphicId(Uuid::parse_str(WIPE).unwrap());
+        let wipe = document.graphics.get_mut(&wipe).unwrap();
+        wipe.settings.last_mut().unwrap().kind = SettingKind::Image {
+            default: Some(name.into()),
+        };
+        let refused = apply(&document, &request(remove.clone())).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "This file is still used in the project."
+        );
+    }
 }
 
 #[test]

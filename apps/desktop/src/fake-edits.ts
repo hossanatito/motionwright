@@ -166,8 +166,11 @@ function isUsed(item: MediaItem, project: Project, graphics: Graphic[]): boolean
       transitionIn?.matte,
     ]),
   );
+  // On Windows and macOS `media/Logo.png` and `media/logo.png` are one file.
+  const isIt = (value: unknown) =>
+    typeof value === "string" && value.toLowerCase() === item.file.toLowerCase();
   const names = ({ values, settings }: Graphic) =>
-    [...Object.values(values), ...settings.map((setting) => setting.default)].includes(item.file);
+    [...Object.values(values), ...settings.map((setting) => setting.default)].some(isIt);
   return shown.has(item.id) || graphics.some((graphic) => shown.has(graphic.id) && names(graphic));
 }
 

@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     Clip, ClipId, ClipSource, Edit, EditRequest, Frames, Graphic, GraphicId, MediaItem, Problem,
-    Project, SettingKind, SettingValue, Track, TrackId, validate_graphic, validate_project,
+    Project, SettingKind, SettingValue, Track, TrackId, is_same_file, validate_graphic,
+    validate_project,
 };
 
 /// Everything that edits change: the timeline, and the settings of the graphics.
@@ -276,9 +277,12 @@ fn is_used(item: &MediaItem, project: &Project, graphics: &BTreeMap<GraphicId, G
                 let SettingKind::Image { default } = &setting.kind else {
                     return false;
                 };
-                let value = graphic.values.get(&setting.id);
-                default.as_ref() == Some(&item.file)
-                    || matches!(value, Some(SettingValue::Text(file)) if *file == item.file)
+                let value = match graphic.values.get(&setting.id) {
+                    Some(SettingValue::Text(file)) => Some(file),
+                    _ => None,
+                };
+                let mut files = default.iter().chain(value);
+                files.any(|file| is_same_file(file, &item.file))
             })
         })
     };

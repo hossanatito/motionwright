@@ -1,4 +1,4 @@
-//! Names for files and folders that Windows accepts.
+//! Names for files and folders, as Windows sees them.
 
 use crate::validate::is_device_name;
 
@@ -26,4 +26,10 @@ pub fn safe_name(name: &str) -> Option<String> {
     } else {
         Some(name.to_owned())
     }
+}
+
+/// Whether two paths inside a project mean one file. Windows and macOS do not tell large letters
+/// from small ones, and a project has to mean the same on every computer.
+pub fn is_same_file(a: &str, b: &str) -> bool {
+    a == b || a.to_lowercase() == b.to_lowercase()
 }
