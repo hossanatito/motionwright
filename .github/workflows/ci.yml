@@ -12,8 +12,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025]
+        os: [ubuntu-24.04, windows-2025, macos-15]
     runs-on: ${{ matrix.os }}
+    # The Mac is not a supported platform yet. Its result is shown, but does not fail the run.
+    continue-on-error: ${{ matrix.os == 'macos-15' }}
     # A machine that gets stuck, for example on a slow package server, is stopped.
     timeout-minutes: 30
     steps:
@@ -35,6 +37,11 @@ jobs:
           $real = Get-ChildItem "$env:ChocolateyInstall\lib" -Recurse -Filter ffmpeg.exe | Select-Object -First 1
           if (-not $real) { throw "ffmpeg.exe not found" }
           "MW_FFMPEG_PATH=$($real.FullName)" >> $env:GITHUB_ENV
+
+      # Chrome is there already.
+      - name: Install FFmpeg on macOS
+        if: runner.os == 'macOS'
+        run: brew install ffmpeg
 
       # With no toolchain named, rustup installs what rust-toolchain.toml asks for.
       - name: Install Rust
