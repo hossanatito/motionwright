@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use crate::disk::{Disk, RealDisk, is_there, patiently, replace_file, sentence};
 use crate::journal::{ChangedFile, Entry, Journal, fingerprint};
-use crate::lock::ProjectLock;
+use crate::lock::FileLock;
 use crate::problems::{Unusable, find_problems};
 use crate::recovery::{
     HISTORY_FOLDER, PROJECT_FILE, Recovered, Texts, graphic_file, graphic_folder, keep_copy,
@@ -192,7 +192,7 @@ struct State {
 struct Held {
     journal: Journal,
     /// A save that is under way when the project closes keeps it until it has ended.
-    lock: Arc<ProjectLock>,
+    lock: Arc<FileLock>,
 }
 
 /// What is written of a document. A file that was lost is not in it.
@@ -272,7 +272,7 @@ impl OpenProject {
             // A link, which could lead out of the project.
             return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
         }
-        let lock = ProjectLock::take(&folder.join(LOCK))?;
+        let lock = FileLock::take(&folder.join(LOCK))?;
         let lock = Arc::new(lock.ok_or(OpenError::AlreadyOpen)?);
 
         let Recovered {

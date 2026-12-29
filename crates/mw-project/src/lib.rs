@@ -28,6 +28,7 @@ pub use graphic::{
 };
 pub use history::History;
 pub use load::{LoadError, parse_graphic, parse_project};
+pub use lock::FileLock;
 pub use names::{is_same_file, safe_name};
 pub use project::{
     Clip, ClipId, ClipSource, FORMAT_VERSION, Fit, FrameRate, Frames, GraphicId, MediaId,

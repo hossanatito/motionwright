@@ -4,8 +4,9 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
+use mw_project::FileLock;
 use mw_runtime::{Tools, files, plain_path};
 use serde_json::{Value, json};
 use tauri::{Manager, Wry};
@@ -22,6 +23,8 @@ pub struct Engines {
     work: PathBuf,
     /// Whether what an earlier run left in the work folder is out of the way.
     is_clear: watch::Sender<bool>,
+    /// Held as long as the app runs. Only the copy of the app that has it clears the work folder.
+    lock: OnceLock<FileLock>,
 }
 
 impl Engines {
@@ -32,6 +35,7 @@ impl Engines {
             fonts,
             work,
             is_clear: watch::Sender::new(false),
+            lock: OnceLock::new(),
         }
     }
 
@@ -60,14 +64,33 @@ impl Engines {
         made(self.work.clone()).await
     }
 
+    /// Whether this copy of the app has the work folder's lock now.
+    fn take_lock(&self) -> io::Result<bool> {
+        if let Some(folder) = self.work.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        let Some(lock) = FileLock::take(&self.work.with_added_extension("lock"))? else {
+            return Ok(false);
+        };
+        Ok(self.lock.set(lock).is_ok())
+    }
+
     /// Deletes what an earlier run of the app left in the work folder, which can be gigabytes if
     /// it was ended by force. The old folder is moved aside first, and work waits for that alone.
-    /// Call it once, while no other copy of the app runs.
+    /// Call it once. It does nothing while another copy of the app has the lock: one that runs as
+    /// administrator does not take the place of this one, nor this one of it.
     fn clear_away(&self) {
-        if let Err(error) = set_aside(&self.work) {
+        let is_ours = self.take_lock().unwrap_or_else(|error| {
+            log::warn!("The work folder could not be locked: {:?}", error.kind());
+            false
+        });
+        if is_ours && let Err(error) = set_aside(&self.work) {
             log::warn!("The old work folder could not be moved: {:?}", error.kind());
         }
         self.is_clear.send_replace(true);
+        if !is_ours {
+            return;
+        }
         for folder in old_ones(&self.work) {
             if let Err(error) = files::remove_folder(&folder) {
                 // The next start tries again.
@@ -146,6 +169,9 @@ pub fn prepare(builder: tauri::Builder<Wry>) -> tauri::Builder<Wry> {
         let paths = app.path();
         let fonts = paths.resource_dir()?.join("runtime").join("fonts");
         let work = paths.app_local_data_dir()?.join("work");
+        if !fonts.is_dir() {
+            log::warn!("The fonts for graphics are not there");
+        }
         let engines = Arc::new(Engines::new(fonts, work));
         app.manage(engines.clone());
         tauri::async_runtime::spawn_blocking(move || engines.clear_away());
@@ -228,10 +254,34 @@ pub(super) mod tests {
             fs::write(folder.path().join(left).join("job-1/frame.png"), "old").unwrap();
         }
         let engines = engines_in(folder.path());
-        assert_eq!(names_in(&folder), ["logs", "work.old", "workshop"]);
+        assert_eq!(
+            names_in(&folder),
+            ["logs", "work.lock", "work.old", "workshop"]
+        );
 
         let work = engines.work_folder().await.unwrap();
         assert_eq!(fs::read_dir(work).unwrap().count(), 0);
+    }
+
+    /// As when the first runs as administrator, which hides it from the second.
+    #[tokio::test]
+    async fn a_second_copy_of_the_app_leaves_the_work_of_the_first_alone() {
+        let folder = tempfile::tempdir().unwrap();
+        let first = engines_in(folder.path());
+        let file = first.work_folder().await.unwrap().join("frame.png");
+        fs::write(&file, "in use").unwrap();
+
+        let second = engines_in(folder.path());
+        assert!(file.is_file());
+        // It can work all the same.
+        second.work_folder().await.unwrap();
+        drop(second);
+        drop(engines_in(folder.path()));
+        assert!(file.is_file());
+
+        drop(first);
+        engines_in(folder.path());
+        assert!(!file.exists());
     }
 
     #[tokio::test]
@@ -254,7 +304,7 @@ pub(super) mod tests {
             .await
             .unwrap();
         asked.await.unwrap();
-        assert_eq!(names_in(&folder), ["work"]);
+        assert_eq!(names_in(&folder), ["work", "work.lock"]);
         assert!(folder.path().join("work/new").is_file());
         assert!(!folder.path().join("work/old").exists());
     }
