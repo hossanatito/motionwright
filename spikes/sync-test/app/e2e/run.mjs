@@ -74,21 +74,41 @@ const windowPolicy = (graphicPort, filesPort) =>
     .replaceAll("http://graphic.localhost", `http://graphic.localhost:${graphicPort}`)
     .replaceAll("http://material.localhost", `http://material.localhost:${filesPort}`);
 
+const SOFTWARE_DECODING = "--disable-accelerated-video-decode";
+
+/** What the program does for a page when it finds the cause: tells what its browser says of its players, and with which arguments that was started. */
+async function tellOfPlayers(page) {
+  const session = await page.context().newCDPSession(page);
+  let events = [];
+  for (const event of ["playerEventsAdded", "playerPropertiesChanged", "playerErrorsRaised"]) {
+    session.on(`Media.${event}`, (data) => events.push({ event, data: JSON.stringify(data) }));
+  }
+  await page.exposeFunction("syncTestWatchPlayers", async () => {
+    await session.send("Media.disable");
+    events = [];
+    await session.send("Media.enable");
+  });
+  await page.exposeFunction("syncTestPlayerEvents", () => events);
+  const { arguments: started } = await session.send("Browser.getBrowserCommandLine");
+  await page.exposeFunction("syncTestSoftwareArgument", () => started.includes(SOFTWARE_DECODING));
+}
+
 /**
  * Runs the test once and gives back its report.
+ * With `cause`, a number of rounds and seconds, it finds the cause instead.
  * `click` starts it with the button; otherwise it starts itself, as with `--auto`.
  */
-async function runOnce({ material = MATERIAL, soundOutput = true, click = false, pages = {}, files = {}, app: appFiles = {}, fileAnswers = null, inPage, during } = {}) {
+async function runOnce({ material = MATERIAL, soundOutput = true, click = false, pages = {}, files = {}, app: appFiles = {}, fileAnswers = null, inPage, during, cause = null, softwareArguments = [SOFTWARE_DECODING] } = {}) {
   const open = { "access-control-allow-origin": "*" };
   const graphic = await serve(path.join(material, "preview"), { ...open, "content-security-policy": PREVIEW_POLICY }, pages);
   const answers = new Map();
   const filesServer = await serve(material, open, files, answers);
   const app = await serve(path.join(APP, "dist"), { "content-security-policy": windowPolicy(graphic.port, filesServer.port) }, appFiles);
-  const browser = await chromium.launch({
-    executablePath: chromePath(),
-    // A real 125% scale, as many laptops have. Playwright's own pretended scale cuts off the graphics' frames.
-    args: ["--autoplay-policy=no-user-gesture-required", "--force-device-scale-factor=1.25", `--window-size=${options.window}`],
-  });
+  // A real 125% scale, as many laptops have. Playwright's own pretended scale cuts off the graphics' frames.
+  const browserArguments = ["--autoplay-policy=no-user-gesture-required", "--force-device-scale-factor=1.25", `--window-size=${options.window}`];
+  if (cause) browserArguments.push("--enable-automation"); // Only then does Chrome tell its arguments.
+  const browser = await chromium.launch({ executablePath: chromePath(), args: browserArguments });
+  let software;
   try {
     const page = await browser.newPage({ viewport: null });
     await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
@@ -117,27 +137,67 @@ async function runOnce({ material = MATERIAL, soundOutput = true, click = false,
       saved = JSON.parse(json);
       return "a file";
     });
-    await page.addInitScript(
-      ({ auto, graphicPort, filesPort, soundOutput }) => {
-        if (window !== window.top) return;
-        window.syncTestHost = {
-          auto,
-          graphicAddress: `http://graphic.localhost:${graphicPort}/`,
-          materialAddress: `http://material.localhost:${filesPort}/`,
-          machineInfo: async () => ({ cpu: "test", memoryGb: 1, os: "test", webview: navigator.userAgent, soundOutput, soundMuted: true, onBattery: null }),
-          capture: async () => Uint8Array.from(atob(await window.syncTestCapture()), (letter) => letter.charCodeAt(0)).buffer,
-          fileAnswers: () => window.syncTestFileAnswers(),
-          watchWindowThread: async () => void (window.syncTestWatchedFrom = Date.now()),
-          windowThreadWait: async () => {
-            await window.syncTestFileAnswers();
-            return { longestMs: 1, at: window.syncTestWatchedFrom + 500, count: 1 };
-          },
-          saveReport: (json) => window.syncTestSave(json),
-          finish: (code) => window.syncTestFinish(code),
-        };
-      },
-      { auto: !click, graphicPort: graphic.port, filesPort: filesServer.port, soundOutput },
-    );
+    const setUp = async (page, role) => {
+      if (cause) await tellOfPlayers(page);
+      await page.addInitScript(
+        ({ auto, graphicPort, filesPort, soundOutput, role, cause }) => {
+          if (window !== window.top) return;
+          window.syncTestHost = {
+            auto,
+            graphicAddress: `http://graphic.localhost:${graphicPort}/`,
+            materialAddress: `http://material.localhost:${filesPort}/`,
+            machineInfo: async () => ({ cpu: "test", memoryGb: 1, os: "test", webview: navigator.userAgent, soundOutput, soundMuted: true, onBattery: null }),
+            capture: async () => Uint8Array.from(atob(await window.syncTestCapture()), (letter) => letter.charCodeAt(0)).buffer,
+            fileAnswers: async () => window.syncTestFileAnswers?.() ?? [],
+            watchWindowThread: async () => void (window.syncTestWatchedFrom = Date.now()),
+            windowThreadWait: async () => {
+              await window.syncTestFileAnswers?.();
+              return { longestMs: 1, at: window.syncTestWatchedFrom + 500, count: 1 };
+            },
+            saveReport: (json) => window.syncTestSave(json),
+            finish: (code) => window.syncTestFinish(code),
+            role,
+            autoCause: cause,
+            watchPlayers: () => window.syncTestWatchPlayers(),
+            playerEvents: () => window.syncTestPlayerEvents(),
+            softwareArgument: () => window.syncTestSoftwareArgument(),
+            inSoftwareWindow: (task) => window.syncTestInSoftwareWindow(task),
+            nextTask: () => window.syncTestNextTask(),
+            taskDone: (answer) => window.syncTestTaskDone(answer),
+            keepAwake: async (on) => void (window.syncTestAwake = [...(window.syncTestAwake ?? []), on]),
+            saveCause: (text) => window.syncTestSaveCause(text),
+          };
+        },
+        { auto: !click, graphicPort: graphic.port, filesPort: filesServer.port, soundOutput, role, cause },
+      );
+    };
+    await setUp(page, "main");
+
+    // The second window has a browser of its own here too, started when it is first needed.
+    let givenTask;
+    let answered;
+    const second = async () => {
+      software = await chromium.launch({ executablePath: chromePath(), args: [...browserArguments, ...softwareArguments] });
+      const page = await software.newPage({ viewport: null });
+      await setUp(page, "software");
+      await page.exposeFunction("syncTestNextTask", () => new Promise((resolve) => (givenTask = resolve)));
+      await page.exposeFunction("syncTestTaskDone", (answer) => answered(answer));
+      await page.goto(`http://app.localhost:${app.port}/`);
+      await page.waitForFunction(() => !document.querySelector("[data-screen=test]").hidden);
+    };
+    await page.exposeFunction("syncTestInSoftwareWindow", async (task) => {
+      if (!software) await second();
+      while (!givenTask) await new Promise((resolve) => setTimeout(resolve, 20));
+      const answer = new Promise((resolve) => (answered = resolve));
+      givenTask(task);
+      givenTask = undefined;
+      return answer;
+    });
+    const savedTexts = [];
+    await page.exposeFunction("syncTestSaveCause", (text) => {
+      savedTexts.push(text);
+      return "a file";
+    });
     if (inPage) await page.addInitScript(inPage);
     await page.goto(`http://app.localhost:${app.port}/`);
     if (click) {
@@ -152,9 +212,10 @@ async function runOnce({ material = MATERIAL, soundOutput = true, click = false,
       await during?.(page);
       assert.equal(await finished, 0);
     }
-    return { report: saved, copied, complaints };
+    return { report: saved, copied, complaints, savedTexts, awake: await page.evaluate(() => window.syncTestAwake) };
   } finally {
     await browser.close();
+    await software?.close();
     for (const { server } of [graphic, filesServer, app]) server.close();
   }
 }
@@ -510,6 +571,63 @@ const checks = {
     assert.equal(report.valid, true);
     assert.ok(report.jumpTest.jumps.length > 0 && report.jumpTest.jumps.length < 8, JSON.stringify(report.jumpTest));
     assert.match(report.jumpTest.problem, /far too long/);
+  },
+
+  "finding the cause plays every way once, each with the decoder it should have": async () => {
+    const { report, complaints, savedTexts, awake } = await runOnce({ cause: { rounds: 1, seconds: 4 } });
+    console.log(savedTexts.at(-1));
+    assert.deepEqual(complaints, []);
+    assert.equal(report.stopped, null);
+    assert.deepEqual([report.checks.now.argument, report.checks.software.argument], [false, true]);
+    assert.equal(report.checks.software.decoder.hardware, false);
+    assert.deepEqual(report.runs.map(({ kind }) => kind), ["live", "live-software", "rendered"]);
+    for (const { footage, decoder, problem, drawnHz } of report.runs) {
+      assert.equal(problem, null);
+      assert.equal(decoder.name, "FFmpegVideoDecoder");
+      assert.equal(footage.frozen, false);
+      assert.ok(footage.watchedSeconds > 3 && footage.before.decodedPerSecond > 20, JSON.stringify(footage));
+      assert.ok(footage.before.longestDecodeMs > 0);
+      assert.ok(drawnHz > 30);
+    }
+    // Once after each run, so that a closed window loses only the run in hand.
+    assert.equal(savedTexts.length, 3);
+    assert.deepEqual(savedTexts.map((text) => JSON.parse(text.slice(text.lastIndexOf("\n{") + 1)).runs.length), [1, 2, 3]);
+    assert.deepEqual(awake, [true, false]);
+  },
+
+  "finding the cause sees footage freeze, leaves it alone and ends that run": async () => {
+    const { report, savedTexts } = await runOnce({
+      cause: { rounds: 1, seconds: 8 },
+      inPage: () => {
+        // In the main window's live runs the footage stops for good after two seconds, whatever is asked of it.
+        const { play, pause } = HTMLMediaElement.prototype;
+        HTMLMediaElement.prototype.play = function () {
+          const stop = (_now, { mediaTime }) => {
+            if (mediaTime >= 2) pause.call(this);
+            else this.requestVideoFrameCallback(stop);
+          };
+          if (this.src.endsWith("footage.mp4") && document.querySelector("#stage iframe")) this.requestVideoFrameCallback(stop);
+          return play.call(this);
+        };
+      },
+    });
+    console.log(savedTexts.at(-1));
+    const [live, software, rendered] = report.runs;
+    assert.equal(live.outcome, "frozen");
+    assert.ok(Math.abs(live.footage.frozeAtSecond - 2) < 0.3, JSON.stringify(live.footage));
+    assert.ok(live.footage.watchedSeconds < 5.6, `it was watched for ${live.footage.watchedSeconds} seconds`);
+    const after = live.events.slice(live.events.findIndex(({ what }) => what === "left alone from here on"));
+    assert.ok(after.length > 0 && after.every(({ what }) => !/^(jump|speed|seek)/.test(what)), JSON.stringify(live.events));
+    assert.notEqual(software.outcome, "frozen");
+    assert.notEqual(rendered.outcome, "frozen");
+    assert.match(savedTexts.at(-1), /too few freezes/);
+  },
+
+  "finding the cause compares nothing when software decoding was not switched on": async () => {
+    const { report, savedTexts } = await runOnce({ cause: { rounds: 1, seconds: 4 }, softwareArguments: [] });
+    assert.match(report.stopped, /could not be switched on/);
+    assert.deepEqual(report.runs, []);
+    assert.match(savedTexts.at(-1), /ended early/);
   },
 
   "a window that is no longer drawn ends the test and counts for nothing": async () => {

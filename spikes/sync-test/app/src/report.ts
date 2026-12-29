@@ -249,7 +249,7 @@ export function judge(reasons: unknown[], live: RunResult, swapped: RunResult): 
 }
 
 /** Error messages of the system can name files. The report is pasted into a chat, so it must not name the user's. */
-const withoutPaths = (text: string) => text.replace(/(file:\/\/|\\\\|\b[a-z]:[\\/]|\/(home|users)\/).*/gi, "(a file)");
+export const withoutPaths = (text: string) => text.replace(/(file:\/\/|\\\\|\b[a-z]:[\\/]|\/(home|users)\/).*/gi, "(a file)");
 
 export function makeReport(machine: Machine, setting: Setting, trouble: Trouble, live: RunResult, swapped: RunResult, jumpTest: JumpTest | null = null): Report {
   const reasons = invalidReasons(trouble).map(({ reason, advice }) => ({ reason: withoutPaths(reason), advice }));

@@ -4,6 +4,7 @@
 import { type SoundClicks, checkClicks } from "./clicks.ts";
 import { FRAME_RATE, PlayClock, audibleTime, frameAt, reportsTime } from "./clock.ts";
 import { type Picture, type Rect, decodePng, differentShare, placeInPicture, readMarkers, tooSmallToRead } from "./compare.ts";
+import type { FootageWatch } from "./footage-watch.ts";
 import type { FileAnswer, Host } from "./host.ts";
 import { type JumpTest, tryJumps } from "./jumps.ts";
 import { type Layer, LayerError, LivePage, VideoLayer, until } from "./layers.ts";
@@ -43,11 +44,11 @@ import { Steering } from "./steer.ts";
 
 const PICTURE_EVERY_MS = 500;
 /** Videos start unevenly, and have settled into even playing by this frame. */
-const SETTLED_AT_FRAME = 6;
+export const SETTLED_AT_FRAME = 6;
 /** Twice what the test takes, and less than the program itself waits in an automatic run. */
 const WHOLE_TEST_LIMIT_MS = 8 * 60_000;
 
-interface Manifest {
+export interface Manifest {
   seconds: number;
   fps: number;
   frames: number;
@@ -59,7 +60,7 @@ interface Manifest {
 
 export type Progress = (share: number, doing: string) => void;
 
-interface Test {
+export interface Test {
   host: Host;
   stage: HTMLElement;
   manifest: Manifest;
@@ -67,7 +68,7 @@ interface Test {
   trouble: Trouble;
 }
 
-const words = (error: unknown) => (error instanceof Error ? error.message : String(error));
+export const words = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** The next refresh's time, or null after a second without one: a window that is not drawn gets none. */
@@ -174,7 +175,7 @@ async function fillReport(host: Host, stage: HTMLElement, progress: Progress, st
   void (awake as WakeLockSentinel | null)?.release().catch(() => {});
 }
 
-async function load(host: Host, name: string): Promise<ArrayBuffer> {
+export async function load(host: Host, name: string): Promise<ArrayBuffer> {
   const answer = await fetch(host.materialAddress + name).catch(() => null);
   if (!answer?.ok) throw new Error(`The file ${name} that belongs to the test is missing.`);
   return answer.arrayBuffer();
@@ -201,7 +202,7 @@ async function clickCheckProblem(clip: ArrayBuffer): Promise<string | null> {
 }
 
 /** Reads the manifest, and makes sure that a file missing from the app is not mistaken for a failed test. */
-async function readManifest(host: Host): Promise<Manifest> {
+export async function readManifest(host: Host): Promise<Manifest> {
   const manifest: Manifest = JSON.parse(new TextDecoder().decode(await load(host, "manifest.json")));
   if (manifest.fps !== FRAME_RATE) throw new Error(`The test's files run at ${manifest.fps} frames a second, not ${FRAME_RATE}.`);
   const files = ["footage.mp4", "hyperframes.webm", "remotion.webm"].map((name) => host.materialAddress + name);
@@ -215,7 +216,7 @@ async function readManifest(host: Host): Promise<Manifest> {
 }
 
 /** Waits until the window has kept its size for a second: it may still be opening. */
-async function windowSettled(): Promise<void> {
+export async function windowSettled(): Promise<void> {
   let size = "";
   let since = 0;
   await until(
@@ -230,7 +231,7 @@ async function windowSettled(): Promise<void> {
 }
 
 /** Makes the whole picture fit above the bar, on whole screen pixels, and never larger than 1080p. */
-function fitStage(stage: HTMLElement, { width, height }: Manifest): void {
+export function fitStage(stage: HTMLElement, { width, height }: Manifest): void {
   const room = stage.parentElement!.getBoundingClientRect();
   const pixel = 1 / window.devicePixelRatio;
   const scale = Math.min(room.width / width, room.height / height, pixel);
@@ -244,7 +245,7 @@ function fitStage(stage: HTMLElement, { width, height }: Manifest): void {
 const stagePlace = (stage: HTMLElement, picture: Picture): Rect => placeInPicture(picture, windowSize(), stage.getBoundingClientRect());
 
 /** On a quiet page, so that a computer too busy to keep up is not taken for a slow screen. */
-async function measureRefresh(): Promise<number> {
+export async function measureRefresh(): Promise<number> {
   await wait(300);
   const times: number[] = [];
   const stopAt = performance.now() + 2000;
@@ -262,7 +263,7 @@ async function measureRefresh(): Promise<number> {
  * browser's account of when a frame is seen, which is out by up to one refresh, would be out by a
  * whole frame. Returns how to stop.
  */
-function keepFullRefresh(): () => void {
+export function keepFullRefresh(): () => void {
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = 16;
   const context = canvas.getContext("2d")!;
@@ -293,7 +294,7 @@ async function photograph({ host, trouble }: Test): Promise<Picture | null> {
   }
 }
 
-function makeLayers(kind: RunKind, { host, trouble }: Test, onProblem: (problem: string) => void): Layer[] {
+export function makeLayers(kind: RunKind, { host, trouble }: Pick<Test, "host" | "trouble">, onProblem: (problem: string) => void): Layer[] {
   const refreshHz = trouble.refreshHz || 60;
   const graphic = (name: "hyperframes" | "remotion", title: string) =>
     kind === "live"
@@ -378,7 +379,7 @@ async function jumpAbout(result: JumpTest, test: Test, progress: (share: number)
   if (trouble.hidden || trouble.minimised || trouble.stoppedDrawing) result.problem = "The window was covered or made small, so these times say nothing.";
 }
 
-const isVideo = (layer: Layer): layer is VideoLayer => layer instanceof VideoLayer;
+export const isVideo = (layer: Layer): layer is VideoLayer => layer instanceof VideoLayer;
 
 /** Where the clock is, for whoever is not on it. Null until measuring begins. */
 interface Reached {
@@ -394,8 +395,10 @@ const reportsOf = (layers: Layer[]) => layers.map((layer) => layer.shown) as Rep
  * and measures on every refresh. Pressing play takes a video a moment, so the
  * sound joins the footage where it then is. Measuring starts once the sound has,
  * every layer moves with it and no video is being corrected: usually less than half a second in.
+ * With a `watch`, used only for finding the cause of a freeze, no video is corrected after the
+ * footage first stops, and a freeze ends it.
  */
-async function play(test: Test, layers: Layer[], frames: number, progress: (share: number) => void, now: Reached = { frame: null, reports: [] }) {
+export async function play(test: Test, layers: Layer[], frames: number, progress: (share: number) => void, now: Reached = { frame: null, reports: [] }, watch: FootageWatch | null = null) {
   const { sound, manifest, trouble } = test;
   await Promise.all(layers.map((layer) => layer.show(0)));
   const videos = layers.filter(isVideo);
@@ -425,6 +428,7 @@ async function play(test: Test, layers: Layer[], frames: number, progress: (shar
   }
 
   for (const { steering } of videos) steering.begin(startedAt);
+  watch?.begin(startedAt);
 
   const firstFrame = Math.ceil(from * FRAME_RATE);
   const leadIn = new LeadIn();
@@ -447,6 +451,11 @@ async function play(test: Test, layers: Layer[], frames: number, progress: (shar
       }
       measurement?.add(sample);
       if (measurement) now.frame = frame;
+    }
+    if (watch) {
+      if (refreshed) watch.refresh({ now: at, clock: frame, shown: videos[0]!.shown, decoded: videos[0]!.decoded });
+      if (watch.stalled) for (const video of videos) video.hold();
+      if (watch.frozen || trouble.hidden || trouble.minimised || trouble.stoppedDrawing) break;
     }
     // What is asked for now reaches the screen at the next refresh at the earliest.
     const due = frameAt(reached + refreshSeconds, FRAME_RATE, manifest.frames);
@@ -543,7 +552,7 @@ async function photographPaused(test: Test, layers: Layer[], addProblem: (proble
   return checks;
 }
 
-function graphicsChip(): string {
+export function graphicsChip(): string {
   const context = document.createElement("canvas").getContext("webgl");
   const names = context?.getExtension("WEBGL_debug_renderer_info");
   const chip = context && names ? String(context.getParameter(names.UNMASKED_RENDERER_WEBGL)) : "unknown";
