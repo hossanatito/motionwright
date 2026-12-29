@@ -107,6 +107,9 @@ test("the built plugin holds no program, and no path that Windows would find too
   const files = (await readdir(folder, { recursive: true, withFileTypes: true }))
     .filter((entry) => !entry.isDirectory())
     .map((entry) => join(entry.parentPath, entry.name).slice(folder.length + 1));
-  expect(files.filter((name) => !/\.(js|json|html)$/.test(name))).toEqual([]);
+  // Fonts and their licences are the only other files, and only where the fonts are.
+  const font = /^fonts[\\/](fonts\.css|[a-z-]+[\\/]([a-z0-9-]+\.woff2|LICENSE\.txt))$/;
+  const allowed = (name: string) => /\.(js|json|html)$/.test(name) || font.test(name);
+  expect(files.filter((name) => !allowed(name))).toEqual([]);
   expect(Math.max(...files.map((name) => name.length))).toBeLessThan(100);
 });

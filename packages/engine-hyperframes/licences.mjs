@@ -76,6 +76,37 @@ export async function findLicences({ here, inputs, runtime }) {
   return found.sort((a, b) => a.name.localeCompare(b.name, "en"));
 }
 
+/**
+ * The font families in a folder like `fonts/`: `{ name, version, license, text }`, by name. Its
+ * `fonts.css` names each one with the package it is from, above the files, which are in a folder
+ * together with their licence.
+ */
+export async function findFontLicences(folder) {
+  const css = await readFile(join(folder, "fonts.css"), "utf8");
+  const found = new Map();
+  for (const [, name, version] of css.matchAll(/^\/\* (.+), from @\S+ ([\d.]+) \*\/$/gm)) {
+    found.set(name, { name, version });
+  }
+  for (const [face] of css.matchAll(/@font-face \{[\s\S]*?\}/g)) {
+    const name = face.match(/font-family: "([^"]+)"/)[1];
+    const entry = found.get(name);
+    if (!entry) throw new Error(`fonts.css does not say which package ${name} is from`);
+    // The first is the family's own. Others may be borrowed from another family.
+    if (entry.text) continue;
+    const [own] = face.match(/url\("([^"]+)"\)/)[1].split("/");
+    entry.text = (await readFile(join(folder, own, "LICENSE.txt"), "utf8")).trim();
+    entry.license = fontLicence(entry.text);
+    if (!entry.license) throw new Error(`${name} has a licence that the app does not allow`);
+  }
+  return [...found.values()].sort((a, b) => a.name.localeCompare(b.name, "en"));
+}
+
+function fontLicence(text) {
+  if (/SIL OPEN FONT LICENSE Version 1\.1/.test(text)) return "OFL-1.1";
+  if (/Apache License\s+Version 2\.0/.test(text)) return "Apache-2.0";
+  return undefined;
+}
+
 /** The folder of the package that a file belongs to. */
 async function packageFolder(file) {
   for (let folder = dirname(file); ; folder = dirname(folder)) {
