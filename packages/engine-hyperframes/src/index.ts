@@ -14,7 +14,7 @@ export const hyperframes: Engine = {
     license: "Apache-2.0",
     templates: TEMPLATES,
   },
-  create: (_ctx, request) => create(request),
+  create,
   describe,
   preparePreview,
   render,

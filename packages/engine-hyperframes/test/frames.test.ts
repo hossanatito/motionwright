@@ -1,4 +1,4 @@
-import { copyFile, mkdir, readdir, writeFile } from "node:fs/promises";
+import { link, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { launchChrome, openPreview } from "@motionwright/engine-api/conformance";
 import type { Browser } from "puppeteer-core";
@@ -29,8 +29,12 @@ beforeAll(async () => {
   }
 });
 afterAll(async () => {
-  await browser?.close();
-  await project.remove();
+  // The pictures are large, so they go even if Chrome cannot be closed.
+  try {
+    await browser?.close();
+  } finally {
+    await project?.remove();
+  }
 });
 
 interface Parts {
@@ -39,12 +43,14 @@ interface Parts {
   script?: string;
 }
 
-/** A graphic a second long with this in it, and the two pictures beside it. */
+/** A graphic a second long with this in it, and beside it whichever of the pictures it names. */
 async function newGraphic(name: string, { body = "", css = "", script = "" }: Parts) {
   const folder = join(project.root, "graphics", name);
   await mkdir(join(folder, "src"), { recursive: true });
   for (const picture of Object.keys(PICTURES)) {
-    await copyFile(join(project.root, picture), join(folder, "src", picture));
+    if (![body, css, script].some((part) => part.includes(picture))) continue;
+    // Not a copy, as these take up most of the room that the tests need.
+    await link(join(project.root, picture), join(folder, "src", picture));
   }
   await writeFile(
     join(folder, "src", "index.html"),
@@ -116,7 +122,8 @@ async function drawAll(folder: string, frames: number[]) {
   await hyperframes.render(ctx, { ...request, ...range }, neverCancelled());
   const files = (await readdir(sequence)).sort();
 
-  const page = await openPreview(browser, await hyperframes.preparePreview(ctx, request), SIZE);
+  const prepared = await hyperframes.preparePreview(ctx, request);
+  const page = await openPreview(browser, prepared, SIZE);
   const drawn: { frame: number; render: Buffer; still: Buffer; preview: Buffer }[] = [];
   try {
     await page.waitForReady();
@@ -137,6 +144,7 @@ async function drawAll(folder: string, frames: number[]) {
     }
   } finally {
     await page.close();
+    await rm(prepared.root, { recursive: true, force: true });
   }
   return drawn;
 }
@@ -246,6 +254,17 @@ test.each([
     },
   ],
   [
+    // It waits for Chrome to paint the layer, and then for two animation frames if that is not told.
+    "an effect that HyperFrames makes from a layer's own pixels",
+    {
+      body: `<div id="a" data-vfx-chain='{ "version": 1, "nodes": [{ "id": "wave", "type": "wave-warp", "params": { "height": 0 } }] }'>
+        <canvas layoutsubtree class="hf-vfx-src"><div class="hf-vfx-in"><p></p></div></canvas></div>`,
+      css: `.hf-vfx-src, .hf-vfx-in { position: absolute; width: 320px; height: 180px }
+        p { position: absolute; margin: 0; width: 32px; height: 100%; background: #0f0; animation: move 1s linear both }
+        @keyframes move { from { left: 0 } to { left: 288px } }`,
+    },
+  ],
+  [
     "a drawing that HyperFrames is asked to wait for",
     {
       body: '<div id="a">',
@@ -340,6 +359,131 @@ describe("a graphic that fails while it is drawn", () => {
       atFrame(5, "detail.waitUntil(new Promise(() => {}))"),
     );
     await expect(rendering).rejects.toThrow(/^Frame 5 could not be drawn\. .*never comes/);
+  });
+});
+
+// `describe` runs a graphic's scripts with the default values only, so it cannot know of these.
+describe("a script that fails only when the headline is empty", () => {
+  const FAILS = `if (!window.__hyperframes.getVariables().headline) nothing.here();`;
+  const WAYS: [string, string][] = [
+    ["while loading", FAILS],
+    ["in a promise", `Promise.resolve().then(() => { ${FAILS} });`],
+    [
+      "on the first drawing of frame 0",
+      `addEventListener("hf-seek", ({ detail }) => { if (detail.time === 0) { ${FAILS} } });`,
+    ],
+  ];
+  const MESSAGE = /^One of the graphic's scripts failed as it started\. .*nothing/;
+  const newOne = async (name: string, script: string) => {
+    const folder = await project.changedGraphic(`empty headline ${name}`, (source) => {
+      const changed = source.replace("const { side,", `${script}\n const { side,`);
+      expect(changed).not.toBe(source);
+      return changed;
+    });
+    return { ...project.target, folder, size: SIZE, values: { headline: "" } };
+  };
+
+  test.each(WAYS)("stops a render and a still, in plain words: %s", async (name, script) => {
+    const { ctx, root } = project;
+    const request = await newOne(name, script);
+    const output = join(root, `${name}.mov`);
+    const range = { from: 0, to: 3, format: "prores4444", output } as const;
+    await expect(
+      hyperframes.render(ctx, { ...request, ...range }, neverCancelled()),
+    ).rejects.toThrow(MESSAGE);
+    for (const frame of [0, 5]) {
+      const output = join(root, `${name}.png`);
+      await expect(
+        hyperframes.still(ctx, { ...request, frame, output }, neverCancelled()),
+        `frame ${frame}`,
+      ).rejects.toThrow(MESSAGE);
+    }
+    expect((await readdir(root)).filter((file) => file.startsWith(name))).toEqual([]);
+
+    const values = { headline: "Hello" };
+    const still = { ...request, values, frame: 5, output: join(root, `${name} works.png`) };
+    await hyperframes.still(ctx, still, neverCancelled());
+    const found = await hyperframes.describe(ctx, {
+      folder: request.folder,
+      frameRate: FRAME_RATE,
+    });
+    expect(found.problems).toEqual([]);
+  });
+
+  test.each(WAYS)("is reported by the preview, which carries on: %s", async (name, script) => {
+    const request = await newOne(`preview ${name}`, script);
+    const prepared = await hyperframes.preparePreview(project.ctx, request);
+    const preview = await openPreview(browser, prepared, SIZE);
+    try {
+      await preview.waitForReady();
+      await preview.waitForProblem();
+      await preview.show(5);
+      await preview.waitForShown(5);
+      expect(await preview.events()).toEqual([
+        { type: "ready", length: 90 },
+        { type: "problem", message: expect.stringMatching(MESSAGE) },
+        { type: "shown", frame: 5 },
+      ]);
+    } finally {
+      await preview.close();
+    }
+  });
+});
+
+test("an address that makes no sense is a gap in the picture, and is in the description", async () => {
+  const folder = await newGraphic("nonsense", {
+    body: `<svg id="a"><image href="http://[x" width="9" height="9"/><image href="none.png" width="9" height="9"/></svg>
+      <div style="background: url('http://[x'); width: 9px; height: 9px"></div>`,
+  });
+  const output = join(project.root, "nonsense.mov");
+  const range = { from: 0, to: 2, format: "prores4444", output } as const;
+  const request = { ...project.target, folder, size: SIZE, ...range };
+  await expect(hyperframes.render(project.ctx, request, neverCancelled())).resolves.toEqual({
+    frames: 2,
+  });
+  const { problems } = await hyperframes.describe(project.ctx, { folder, frameRate: FRAME_RATE });
+  expect(problems).toContainEqual({
+    severity: "warning",
+    message: "This file could not be loaded.",
+    file: "src/none.png",
+  });
+  expect(problems.filter(({ severity }) => severity === "error")).toEqual([]);
+});
+
+test("a module written in the page that asks for a missing file is not given a made-up name", async () => {
+  const folder = await newGraphic("module", {
+    body: '<script type="module">import "./none.js";</script>',
+  });
+  const { problems } = await hyperframes.describe(project.ctx, { folder, frameRate: FRAME_RATE });
+  expect(problems).toEqual([{ severity: "warning", message: "This file could not be loaded." }]);
+});
+
+describe("describing a graphic that calls setInterval", () => {
+  test("warns of it, says where it is and what to use", async () => {
+    const folder = await newGraphic("interval", {
+      body: '<div id="a">',
+      script: "\nsetInterval(() => { a.hidden = !a.hidden }, 100); setInterval(() => {}, 9);",
+    });
+    const source = await readFile(join(folder, "src", "index.html"), "utf8");
+    const line = source.split("\n").findIndex((text) => text.startsWith("setInterval")) + 1;
+    const { problems } = await hyperframes.describe(project.ctx, { folder, frameRate: FRAME_RATE });
+    expect(problems).toEqual([
+      {
+        severity: "warning",
+        message: expect.stringMatching(/setInterval.*real time.*CSS animation.*performance\.now/),
+        file: "src/index.html",
+        line,
+      },
+    ]);
+  });
+
+  // HyperFrames calls it too, which is no concern of whoever wrote the graphic.
+  test("does not warn of what HyperFrames does itself", async () => {
+    const found = await hyperframes.describe(project.ctx, {
+      folder: project.target.folder,
+      frameRate: FRAME_RATE,
+    });
+    expect(found.problems).toEqual([]);
   });
 });
 

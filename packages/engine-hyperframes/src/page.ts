@@ -18,7 +18,7 @@ import { GraphicFault } from "./problems.ts";
 export const ENTRY = "index.html";
 
 /** Where a page keeps what the plugin adds to the graphic's own files. */
-const ADDED = "motionwright";
+export const ADDED = "motionwright";
 
 /** What a page is made from. `describe` has no project, and uses the defaults. */
 export type PageTarget = Pick<GraphicTarget, "folder" | "values" | "size" | "frameRate"> & {
@@ -71,7 +71,31 @@ export async function buildPage(
   // Chrome would ask for an icon if none were named.
   const start = `<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,">${tags.join("")}`;
   const page = await readFile(join(root, ENTRY), "utf8");
-  await writeFile(join(root, ENTRY), start + page.replace(/^\uFEFF/, ""));
+  await writeFile(join(root, ENTRY), withOpenScripts(start + page.replace(/^\uFEFF/, "")));
+}
+
+/**
+ * Marks the script tags of a page so that it may know what goes wrong in the files they name. A
+ * page without an address of its own is otherwise told no more than "Script error.". What is in
+ * comments, and in the scripts themselves, stays as it is.
+ */
+function withOpenScripts(page: string): string {
+  const starts = /<!--|<script(?=[\s/>])/gi;
+  let marked = "";
+  let done = 0;
+  for (let start = starts.exec(page); start; start = starts.exec(page)) {
+    const isScript = start[0] !== "<!--";
+    if (isScript) {
+      marked += `${page.slice(done, starts.lastIndex)} crossorigin`;
+      done = starts.lastIndex;
+    }
+    const end = isScript ? /<\/script/gi : /-->/g;
+    end.lastIndex = starts.lastIndex;
+    // One that never ends goes on to the end of the page.
+    if (!end.test(page)) break;
+    starts.lastIndex = end.lastIndex;
+  }
+  return marked + page.slice(done);
 }
 
 /**

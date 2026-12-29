@@ -52,14 +52,18 @@ A command gets the helper, and the paths for `ctx`, from the app's state:
 
 ```rust
 #[tauri::command]
-pub async fn some_command(programs: State<'_, Arc<Programs>>) -> Result<(), String> {
+pub async fn some_command(
+    programs: State<'_, Arc<Programs>>,
+    engines: State<'_, Arc<Engines>>,
+) -> Result<(), String> {
     let tools = programs.tools()?; // Chrome, FFmpeg and FFprobe. Fails at once if they are not ready.
+    let ctx = engines.context(&tools).await?; // As in the table above.
     let helper = programs.helper().await?; // Waits for a helper that is starting.
     …
 }
 ```
 
-Both fail with a sentence for the user. Ask for the helper again for each piece of work and do not keep it: one that has stopped is replaced, and the old one refuses all work. Work in the background can wait for `programs.tools_when_ready()`.
+All three fail with a sentence for the user. `Engines` is in `commands/engines.rs`; its `work_folder()` is for temporary files of the app's own. The app empties that folder when it starts. Ask for the helper again for each piece of work and do not keep it: one that has stopped is replaced, and the old one refuses all work. Work in the background can wait for `programs.tools_when_ready()`.
 
 While the helper has work, Rust sends it `helper/ping` every 10 seconds. After 30 seconds without an answer the helper is ended, with Chrome and FFmpeg, and its jobs fail with `HelperError::Stuck`. A new one is started. So nothing in the helper may keep Node busy for that long.
 

@@ -1,7 +1,5 @@
-import { mkdtemp } from "node:fs/promises";
-import { join } from "node:path";
 import type { EngineContext, GraphicTarget, PreparedPreview } from "@motionwright/engine-api";
-import { discard, retryLeftovers } from "./job.ts";
+import { discard, newFolder, retryLeftovers } from "./job.ts";
 import { buildPage, ENTRY } from "./page.ts";
 import { inPlainWords } from "./problems.ts";
 
@@ -10,7 +8,7 @@ export async function preparePreview(
   target: GraphicTarget,
 ): Promise<PreparedPreview> {
   retryLeftovers();
-  const root = await mkdtemp(join(ctx.workDir, "page-"));
+  const root = await newFolder(ctx, "page-");
   try {
     await buildPage(ctx, root, target, { follow: true });
   } catch (error) {

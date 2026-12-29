@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import type { EngineContext, GraphicTarget } from "@motionwright/engine-api";
 import puppeteer, { type HTTPRequest, type Page } from "puppeteer-core";
+import { type Fault, ScriptFaults } from "./faults.ts";
 import { type Job, throwIfCancelled } from "./job.ts";
 import { ENTRY, fileInside } from "./page.ts";
 import { ADDRESS, GraphicFault, type PageProblem, PlainError, pathOf } from "./problems.ts";
@@ -15,7 +16,6 @@ export interface GraphicPage {
     ready(limit: number): Promise<PageProblem | undefined>;
     length(): number;
     show(frame: number): Promise<PageProblem | undefined>;
-    newFault(): PageProblem | undefined;
     variables(): string | null;
     transition(): Promise<string | undefined>;
   };
@@ -86,7 +86,7 @@ export async function withGraphic<T>(
   job: Job,
   root: string,
   { size, scale = 1 }: Pick<GraphicTarget, "size" | "scale">,
-  use: (page: Page) => Promise<T>,
+  use: (page: Page, faults: ScriptFaults) => Promise<T>,
 ): Promise<T> {
   throwIfCancelled(job.signal);
   // Chrome is ended by the signal and never asked to close, since on Windows it can agree to and
@@ -116,6 +116,7 @@ export async function withGraphic<T>(
       if (!["error", "warn"].includes(message.type())) return;
       ctx.logGraphic(`${message.text()} (${message.location().url ?? "no address"})`);
     });
+    const faults = await ScriptFaults.watch(page);
     await page.setRequestInterception(true);
     page.on("pageerror", (error) => {
       ctx.logGraphic(`${error instanceof Error ? (error.stack ?? error) : error}`);
@@ -143,8 +144,10 @@ export async function withGraphic<T>(
       LOAD_LIMIT + 1000,
       late,
     );
-    if (problem) throw new GraphicFault(problem);
-    return use(page);
+    // Of a script that failed, Chrome knows more than the page does.
+    const [fault] = problem?.kind === "script" ? await inTime(faults.all(), LOAD_LIMIT, late) : [];
+    if (problem) throw new GraphicFault(fault?.problem ?? problem);
+    return use(page, faults);
   };
   const gone = async () => {
     await ended;
@@ -159,29 +162,43 @@ export async function withGraphic<T>(
   return Promise.race([work(), gone()]);
 }
 
-/** Fails if a script went wrong too late for the last `drawFrame` to notice. */
-export async function checkLastFrame(page: Page, frame: number): Promise<void> {
-  const fault = await inTime(
-    page.evaluate(() => (globalThis as unknown as GraphicPage).motionwright.newFault()),
-    FRAME_LIMIT,
-    () => tooLong(frame),
-  );
+/** Fails if a script has failed already, even if the graphic can be drawn without it. */
+export async function checkStart(faults: ScriptFaults): Promise<void> {
+  const late = () => "The graphic stopped answering. One of its scripts may never end.";
+  stopFor(await inTime(faults.thrown(), FRAME_LIMIT, late));
+}
+
+/** Fails if a script has failed that no `drawFrame` stopped for. `frame` was the last one drawn. */
+export async function checkEnd(faults: ScriptFaults, frame: number): Promise<void> {
+  const [fault] = await inTime(faults.all(), FRAME_LIMIT, () => tooLong(frame));
+  stopFor(fault);
+}
+
+function stopFor(fault: Fault | undefined): void {
   if (!fault) return;
-  const message = `Frame ${frame} could not be drawn. ${fault.message}`;
-  throw new GraphicFault({ ...fault, message });
+  const { problem, during } = fault;
+  throw new GraphicFault({ ...problem, message: `${during} ${problem.message}` });
 }
 
 const tooLong = (frame: number) =>
   `Frame ${frame} took too long to draw. One of the graphic's scripts may never end.`;
 
-/** Draws one frame and takes a picture of it, as a PNG with straight alpha. `fast` ones are larger. */
+/**
+ * Draws one frame and takes a picture of it, as a PNG with straight alpha. `fast` ones are larger.
+ *
+ * Nothing else may connect to a job's Chrome while it draws. Chrome drops a page's transparent
+ * background when another client disconnects from it, or when a second session is detached from the
+ * page. So the session of `ScriptFaults` stays attached until Chrome ends.
+ */
 export async function drawFrame(
   ctx: EngineContext,
   page: Page,
+  faults: ScriptFaults,
   frame: number,
   { fast }: { fast: boolean },
 ): Promise<Uint8Array> {
   const draw = async () => {
+    faults.during = `Frame ${frame} could not be drawn.`;
     const problem = await page.evaluate(
       (n) => (globalThis as unknown as GraphicPage).motionwright.show(n),
       frame,
@@ -190,6 +207,7 @@ export async function drawFrame(
       ctx.logGraphic(problem.message);
       throw new GraphicFault(problem);
     }
+    stopFor(await faults.thrown());
     return page.screenshot({ omitBackground: true, optimizeForSpeed: fast });
   };
   return inTime(draw(), FRAME_LIMIT, () => tooLong(frame));

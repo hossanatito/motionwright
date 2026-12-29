@@ -1,8 +1,9 @@
 // Fills src-tauri/resources/runtime with what the app runs beside itself: the Node helper, its
-// engine plugins and Node. Tauri runs this before it builds or starts the app.
+// engine plugins, their fonts and Node. Tauri runs this before it builds or starts the app.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, copyFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { chmod, copyFile, cp, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
@@ -43,6 +44,10 @@ execFileSync(
     stdio: "inherit",
   },
 );
+// The fonts that graphics can use. Until there are any, the app gives the engines an empty folder.
+const fonts = `${hyperframesPackage}fonts`;
+await rm(`${runtime}fonts`, { recursive: true, force: true });
+if (existsSync(fonts)) await cp(fonts, `${runtime}fonts`, { recursive: true });
 if (forWindows) await Promise.all(WINDOWS_DOWNLOADS.map(download));
 else await copyRunningNode(`${runtime}node`);
 

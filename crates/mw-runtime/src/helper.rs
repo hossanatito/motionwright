@@ -521,9 +521,9 @@ async fn watch_process(
     let _ = end.send(true);
 }
 
-/// Node cannot run a script given in Windows' long form (`\\?\C:\...`), which is how
+/// The same path in its usual form. Node cannot run a script given in Windows' long form (`\\?\C:\...`), which is how
 /// Windows and Tauri sometimes report where the app is installed.
-pub(crate) fn plain_path(path: &Path) -> PathBuf {
+pub fn plain_path(path: &Path) -> PathBuf {
     if let Some(long) = path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
         if let Some(share) = long.strip_prefix(r"UNC\") {
             return PathBuf::from(format!(r"\\{share}"));

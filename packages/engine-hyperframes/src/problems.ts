@@ -21,7 +21,7 @@ export function pathOf(url: string): string {
 
 /** What page/start.js reports. */
 export interface PageProblem {
-  kind: "script" | "file" | "picture" | "graphic";
+  kind: "script" | "file" | "timer" | "picture" | "graphic";
   message: string;
   url?: string;
   line?: number;
@@ -30,15 +30,23 @@ export interface PageProblem {
 /** A failure whose message is a sentence for the user. Its details are already in the log. */
 export class PlainError extends Error {}
 
-/** Any other failure is what a tool or the disk said, which is for the log and not for the user. */
-export function inPlainWords(ctx: EngineContext, error: unknown): Error {
+/**
+ * Any other failure is what a tool or the disk said, which is for the log and not for the user.
+ * `failed` is the sentence for one that the user can do nothing about.
+ */
+export function inPlainWords(
+  ctx: EngineContext,
+  error: unknown,
+  failed = "The graphic could not be drawn. The log says more.",
+): Error {
   if (error instanceof PlainError) return error;
   const { code, stack } = Object(error) as NodeJS.ErrnoException;
   // Not even the error's name, as one that comes from a page has the name the page gave it.
   const isPlainCode = typeof code === "string" && /^[A-Z][A-Z0-9_]*$/.test(code);
   ctx.log(`The work failed: ${isPlainCode ? code : "an error without a code"}`);
   ctx.logGraphic(stack ?? String(error));
-  return new PlainError("The graphic could not be drawn. The log says more.");
+  const isFull = code === "ENOSPC" || code === "EDQUOT";
+  return new PlainError(isFull ? "The disk is full. Make some room on it." : failed);
 }
 
 /** The graphic itself is what stopped the work, rather than Chrome or the machine. */
@@ -47,15 +55,19 @@ export class GraphicFault extends PlainError {
 
   /** `file` is where in the graphic's folder it is, if the page did not say. */
   constructor(problem: PageProblem, file?: string) {
-    super(problem.message);
-    this.problem = { ...toGraphicProblem(problem), ...(file ? { file } : {}) };
+    const found = toGraphicProblem(problem);
+    const line = found.line ? `, line ${found.line}` : "";
+    // The message goes to the user by itself.
+    super(found.file ? `${found.message} (${found.file}${line})` : found.message);
+    this.problem = file ? { ...found, file } : found;
   }
 }
 
 /** Says where a problem is in the graphic's own source, if it is there. */
 export function toGraphicProblem({ kind, message, url, line }: PageProblem): GraphicProblem {
-  // A picture or font that does not load leaves a gap; the rest of the graphic still works.
-  const severity = kind === "file" ? "warning" : "error";
+  // A picture or font that does not load leaves a gap; the rest of the graphic still works. What a
+  // timer does may be of no concern to the picture.
+  const severity = kind === "file" || kind === "timer" ? "warning" : "error";
   if (!url?.startsWith(ADDRESS)) {
     return { severity, message: url ? `${message} (${url})` : message };
   }

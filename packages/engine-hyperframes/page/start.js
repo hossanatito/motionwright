@@ -56,34 +56,94 @@
     }
   };
 
-  /** What went wrong in the page: `{ kind, message, url, line }`, by kind of trouble. */
+  // The export asks Chrome itself which scripts fail: see faults.ts. What the page can tell is for
+  // the preview, where nobody else does, and says why a graphic never gets ready.
+
+  /** What is wrong besides scripts: `{ kind, message, url, line }`, by kind of trouble. */
   const problems = [];
+  /**
+   * The scripts that have thrown: the problem in the same form, what the page was doing `during`
+   * it, and the event that told of it.
+   */
+  const faults = [];
+  /** The same for each promise that was rejected and that nothing has caught yet. */
+  const rejected = new Map();
+  /** A graphic says with `preventDefault()` that it has dealt with an error itself. */
+  const isOpen = ({ event }) => !event.defaultPrevented;
+  const UNKNOWN = "It is in a file, but the browser does not say which.";
+  let during = "One of the graphic's scripts failed as it started.";
   window.addEventListener(
     "error",
     (event) => {
       if (event instanceof ErrorEvent) {
-        const { message, filename: url, lineno: line } = event;
+        const { message, filename: url, lineno: line, error } = event;
         // Not a failure: it only means that there is more to lay out on the next frame.
         if (message.startsWith("ResizeObserver loop")) return;
-        problems.push({ kind: "script", message, url, line });
+        const place = isOwn(url) ? { url, line } : placeIn(error?.stack);
+        const said = message === "Script error." ? UNKNOWN : message.replace(/^Uncaught /, "");
+        faults.push({ problem: { kind: "script", message: said, ...place }, during, event });
         return;
       }
-      const url = event.target.currentSrc || event.target.src || event.target.href;
+      const { currentSrc, src, href } = event.target;
+      const url = currentSrc || src || addressOf(href?.baseVal ?? href);
       problems.push({ kind: "file", message: "This file could not be loaded.", url });
     },
     true,
   );
-  window.addEventListener("unhandledrejection", ({ reason }) => {
-    problems.push({ kind: "script", message: String(reason?.message ?? reason) });
+  window.addEventListener("unhandledrejection", (event) => {
+    const { promise, reason } = event;
+    const message = String(reason);
+    // The same as `isStop` in faults.ts.
+    const isStop =
+      /^AbortError: (The play\(\) request was interrupted|The user aborted a request|Transition was skipped)/;
+    if (isStop.test(message)) return;
+    const problem = { kind: "script", message, ...placeIn(reason?.stack) };
+    rejected.set(promise, { problem, during, event });
+  });
+  window.addEventListener("rejectionhandled", ({ promise }) => rejected.delete(promise));
+
+  const folder = new URL(".", location.href).href;
+  const added = new URL(".", document.currentScript.src).href;
+  /** Whether a file is the graphic's own, rather than one that the plugin adds to its page. */
+  const isOwn = (url) => url.startsWith(folder) && !url.startsWith(added);
+  /** The first line of the graphic's own in an error's stack, if there is one. */
+  const placeIn = (stack) => {
+    for (const [, url, line] of String(stack).matchAll(/([a-z][\w+.-]*:\/\/.*?):(\d+):\d+/gi)) {
+      if (isOwn(url)) return { url, line: Number(line) };
+    }
+    return {};
+  };
+
+  // Scripts that a script adds are marked as `withOpenScripts` in page.ts marks the page's own.
+  const { prototype } = HTMLScriptElement;
+  const source = Object.getOwnPropertyDescriptor(prototype, "src");
+  Object.defineProperty(prototype, "src", {
+    ...source,
+    set(url) {
+      this.crossOrigin ??= "anonymous";
+      source.set.call(this, url);
+    },
   });
 
-  /** The first script to have failed since this was last asked, if one has. */
-  const newFault = () => {
-    const fault = problems.slice(reported).find(({ kind }) => kind === "script");
-    reported = problems.length;
-    return fault;
+  /** The whole address that a part of the page names, or just what it says if that is not one. */
+  const addressOf = (text) =>
+    text && URL.canParse(text, document.baseURI) ? new URL(text, document.baseURI).href : text;
+
+  // A timer that repeats is nearly always there to move something, and it keeps real time.
+  // HyperFrames calls this too.
+  const startInterval = window.setInterval.bind(window);
+  window.setInterval = (...given) => {
+    // The first line is the error's own, and the second this function's.
+    const caller = new Error().stack?.split("\n")[2] ?? "";
+    if (!caller.includes(added) && !problems.some(({ kind }) => kind === "timer")) {
+      problems.push({ kind: "timer", message: NO_INTERVALS, ...placeIn(caller) });
+    }
+    return startInterval(...given);
   };
-  let reported = 0;
+  const NO_INTERVALS =
+    "This calls setInterval, which keeps real time. Frames are drawn one by one and in any order, " +
+    "so what it changes does not look the same each time. Use a CSS animation, or a " +
+    "requestAnimationFrame loop that works everything out from performance.now().";
 
   // HyperFrames reads the values when the graphic first asks for them.
   window.__hfVariables = values;
@@ -239,13 +299,14 @@
   const addAddress = (found, address) => {
     // These name a part of the page itself.
     if (address.startsWith("#")) return;
+    // Chrome has already left a gap for one that makes no sense.
+    if (!URL.canParse(address, document.baseURI)) return;
     const { href } = new URL(address, document.baseURI);
     found.set(href, href);
   };
 
   /** What the graphic's source or its settings call a picture. */
   const nameOf = (url) => {
-    const folder = new URL(".", location.href).href;
     if (!url.startsWith(folder)) return "inside the page";
     const path = url.slice(folder.length);
     const name = pictureNames[path] ?? path.replace(/(%[0-9a-f]{2})+/gi, decodeRun);
@@ -261,13 +322,25 @@
   };
 
   const asProblem = (error) =>
-    error?.kind ? error : { kind: "script", message: String(error?.message ?? error) };
+    error?.kind ? error : { kind: "script", message: String(error), ...placeIn(error?.stack) };
 
   window.motionwright = {
     problems,
+    /** The scripts that have thrown, without those that the graphic has dealt with. */
+    faults: () => faults.filter(isOpen),
+    /** The promises that were rejected and that nothing has caught yet. */
+    rejected: () => [...rejected.keys()],
+    /** What is wrong with a promise that was rejected, if nothing has dealt with it since. */
+    rejection(promise) {
+      const fault = rejected.get(promise);
+      return fault && isOpen(fault) ? fault : undefined;
+    },
     browser,
 
-    /** Waits until any frame can be drawn. Answers with what stopped that, or nothing. */
+    /**
+     * Waits until any frame can be drawn. Answers with what stopped that, or nothing. A script may
+     * have failed all the same.
+     */
     async ready(limit) {
       const began = browser.now();
       const spent = () => browser.now() - began;
@@ -275,7 +348,7 @@
         const problem = obstacle();
         if (problem) return problem;
         if (document.readyState === "complete" && isReady()) break;
-        const cause = problems.find(({ kind }) => kind === "script");
+        const cause = [...faults, ...rejected.values()].find(isOpen)?.problem;
         if (spent() > (cause ? AFTER_A_FAULT : limit)) {
           const message = "The graphic did not get ready to be drawn in time.";
           return cause ?? { kind: "graphic", message };
@@ -290,8 +363,6 @@
       } catch (error) {
         return asProblem(error);
       }
-      // What has failed so far is for `describe` to report. The graphic may still work.
-      newFault();
       return undefined;
     },
 
@@ -300,19 +371,15 @@
 
     /** Draws a frame. Answers with what stopped that, or nothing. */
     async show(frame) {
-      let problem;
+      during = `Frame ${frame} could not be drawn.`;
       try {
         await draw(frame, FRAME_LIMIT);
-        problem = newFault();
+        return undefined;
       } catch (error) {
-        problem = asProblem(error);
+        const problem = asProblem(error);
+        return { ...problem, message: `${during} ${problem.message}` };
       }
-      if (!problem) return undefined;
-      return { ...problem, message: `Frame ${frame} could not be drawn. ${problem.message}` };
     },
-
-    /** Answers with a script that has failed since the last frame was drawn, if one has. */
-    newFault,
 
     variables: () => document.documentElement.getAttribute(VARIABLES),
 
@@ -348,8 +415,10 @@
     try {
       return sheet.cssRules;
     } catch {
-      const text = await fetch(sheet.href).then((answer) => answer.text());
-      return (await new CSSStyleSheet().replace(text)).cssRules;
+      // One that could not be loaded is among `problems` already.
+      const answer = await fetch(sheet.href).catch(() => undefined);
+      if (!answer?.ok) return [];
+      return (await new CSSStyleSheet().replace(await answer.text())).cssRules;
     }
   };
 })();
