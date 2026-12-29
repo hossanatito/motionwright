@@ -6,7 +6,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use mw_media::{Library, SCHEME, Step, Views, address_of, answer, clean_up, sound_at_speed};
+use mw_media::{
+    Library, News, SCHEME, Step, Views, address_of, answer, clean_up, import_all, sound_at_speed,
+};
 use mw_project::{Document, Edit, EditRequest, Frames, MediaId, MediaItem};
 use mw_runtime::Tools;
 use serde::{Deserialize, Serialize};
@@ -192,7 +194,7 @@ impl Media {
         static NUMBER: AtomicU64 = AtomicU64::new(1);
         // The window hears of all of them first, in their order.
         let imports: Vec<_> = files
-            .into_iter()
+            .iter()
             .map(|file| {
                 let import = Import {
                     window: self.window.clone(),
@@ -201,27 +203,26 @@ impl Media {
                     told: Mutex::default(),
                 };
                 import.step(Step::Copying(0.0));
-                (file, Arc::new(import))
+                (kind_of(file), import)
             })
             .collect();
-        for (file, import) in imports {
-            let (project, tools) = (project.clone(), tools.clone());
-            tauri::async_runtime::spawn(async move {
-                let hearing = import.clone();
-                let steps = move |step| hearing.step(step);
-                let done = mw_media::import(&project, &tools, &file, steps).await;
-                import.tell(match done {
-                    Ok(media_id) => ImportState::Done { media_id },
-                    Err(error) if error.is_cancelled() => ImportState::Cancelled,
-                    Err(error) => {
-                        let kind = kind_of(&file);
-                        log::warn!("An import failed ({kind}): {}", error.for_log());
-                        let reason = error.to_string();
-                        ImportState::Failed { reason }
-                    }
-                });
+        let hear = move |number: usize, news| {
+            let (kind, import) = &imports[number];
+            import.tell(match news {
+                News::Step(step) => return import.step(step),
+                News::Done(Ok(media_id)) => ImportState::Done { media_id },
+                News::Done(Err(error)) if error.is_cancelled() => ImportState::Cancelled,
+                News::Done(Err(error)) => {
+                    log::warn!("An import failed ({kind}): {}", error.for_log());
+                    let reason = error.to_string();
+                    ImportState::Failed { reason }
+                }
             });
-        }
+        };
+        let (project, tools) = (project.clone(), tools.clone());
+        tauri::async_runtime::spawn(async move {
+            import_all(&project, &tools, files, hear).await;
+        });
     }
 }
 

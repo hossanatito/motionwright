@@ -523,6 +523,7 @@ mod tests {
                 "libopus", //
                 "libx264",
                 "mjpeg",
+                "png",
                 "pcm_s16le",
             ];
             for name in names {
@@ -535,7 +536,7 @@ mod tests {
             for (kind, names) in [
                 (
                     "-filters",
-                    "aformat apad aresample atempo atrim bwdif format fps pan scale select \
+                    "aformat apad aresample asetpts asettb atempo atrim bwdif format fps pan scale select \
                      setparams setpts setsar settb tile tonemap tpad zscale",
                 ),
                 ("-muxers", "image2pipe mp4 wav"),
