@@ -853,18 +853,37 @@ describe("when the program that draws for Chrome ends", () => {
     expect(project.logged.join("\n")).toContain("noticed at frame 0");
   });
 
-  test("the graphic is not blamed for a script that fails because of it", async () => {
+  test("the graphic is not blamed for what fails because of it", async () => {
     const folder = await withCanvas("canvas lost", true);
     const file = join(folder, "src", "index.html");
     const fails = `<canvas id="lost" width="9" height="9"></canvas><script>
       lost.getContext("webgl").clear(16384);
       lost.addEventListener("webglcontextlost", () => { throw new Error("lost it"); });
     </script>`;
-    await writeFile(file, (await readFile(file, "utf8")).replace("</body>", `${fails}</body>`));
-    endBefore([4]);
+    const both = `${fails}<script src="more.js"></script></body>`;
+    await writeFile(file, (await readFile(file, "utf8")).replace("</body>", both));
     const output = join(project.root, "no drawing part.mov");
-    const render = hyperframes.render(ctx, { ...request, folder, output }, neverCancelled());
-    await expect(render).rejects.toMatchObject(STOPPED);
+    const stops = async (noticed: string) => {
+      project.logged.length = 0;
+      const render = hyperframes.render(ctx, { ...request, folder, output }, neverCancelled());
+      await expect(render).rejects.toMatchObject(STOPPED);
+      expect(project.logged.join("\n")).toContain(`had ended, noticed ${noticed}`);
+    };
+    endBefore([4]);
+    await stops("at frame ");
+    // Here the picture itself fails.
+    endBefore([4]);
+    const end = chrome.beforePicture;
+    chrome.beforePicture = async () => {
+      await end();
+      if (ended > 0) throw new Error("no picture");
+    };
+    await stops("at frame 4");
+    // And here a script does, before there is a frame.
+    chrome.beforePicture = async () => {};
+    await writeFile(join(folder, "src", "more.js"), 'throw new Error("nothing to draw on");');
+    Object.assign(disk, { silent: "more.js", late: 1500, given: () => {}, held: endPainter });
+    await stops("while it loaded");
   });
 
   test("an ordinary render with a canvas is not stopped", async () => {

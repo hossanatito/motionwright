@@ -6,12 +6,12 @@ import { Painter } from "../src/painter.ts";
 
 type Looks = [id: number, cpuTime: number][][];
 
-/** Whether each look after the first one says that the program has ended. */
-async function seen(looks: Looks): Promise<boolean[]> {
-  const left = [...looks];
+/** A painter that is watched, for which Chrome tells of `left`, one after another. */
+async function watched(left: Looks, chrome = { takes: 0 }): Promise<Painter> {
   const others = [{ type: "browser", id: 1, cpuTime: 1 }];
   const send = async () => {
     const painters = left.shift() ?? [];
+    if (chrome.takes > 0) await new Promise((done) => setTimeout(done, chrome.takes));
     return {
       processInfo: [...others, ...painters.map(([id, cpuTime]) => ({ type: "GPU", id, cpuTime }))],
     };
@@ -20,6 +20,13 @@ async function seen(looks: Looks): Promise<boolean[]> {
   const page = { screenshot: async () => {}, browser: () => ({ target }) } as unknown as Page;
   const painter = new Painter(page);
   await painter.watch();
+  return painter;
+}
+
+/** Whether each look after the first one says that the program has ended. */
+async function seen(looks: Looks): Promise<boolean[]> {
+  const left = [...looks];
+  const painter = await watched(left);
   const answers: boolean[] = [];
   while (left.length > 0) answers.push(await painter.hasStopped());
   return answers;
@@ -58,4 +65,28 @@ test.each<[string, Looks, boolean[]]>([
   ],
 ])("the program that draws: %s", async (_, looks, answers) => {
   expect(await seen(looks)).toEqual(answers);
+});
+
+test.each<[string, number, Looks, boolean]>([
+  ["at the first look", 300, [[[7, 1]], [[8, 0]], [[8, 0]]], true],
+  ["only at the last look", 300, [[[7, 1]], [[7, 1]], [[8, 0]]], true],
+  ["at a last look that takes a second", 1000, [[[7, 1]], [[7, 1]], [[8, 0]]], true],
+  ["never", 300, [[[7, 1]], [[7, 1]], [[7, 1]]], false],
+])(
+  "a Chrome that is slow to answer is waited for: another one %s",
+  async (_, takes, looks, ended) => {
+    const chrome = { takes: 0 };
+    const painter = await watched(looks, chrome);
+    chrome.takes = takes;
+    expect(await painter.mayHaveStopped()).toBe(ended);
+  },
+);
+
+test("a Chrome that never answers is not waited for long", async () => {
+  const chrome = { takes: 0 };
+  const painter = await watched([[[7, 1]]], chrome);
+  chrome.takes = 60_000;
+  const began = performance.now();
+  expect(await painter.mayHaveStopped()).toBe(false);
+  expect(performance.now() - began).toBeLessThan(10_000);
 });

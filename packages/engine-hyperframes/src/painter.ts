@@ -3,6 +3,8 @@ import { PlainError } from "./problems.ts";
 
 /** Chrome replaces the program at once, but it takes a moment to see that the old one has gone. */
 const UNTIL_SEEN = 250;
+/** How long the last answer may take, as a Chrome that has just lost it can be slow to answer. */
+const LAST_ANSWER = 1500;
 
 export class PainterStopped extends PlainError {
   /** When that was seen, for the log. */
@@ -27,6 +29,8 @@ export class Painter {
   /** What each has used of the processor, by its id. There is one, or two for a moment. */
   #known?: Map<number, number>;
   #hasStopped = false;
+  /** The frame that is being drawn, if the graphic has got that far. */
+  frame?: number;
 
   constructor(page: Page) {
     this.#page = page;
@@ -63,19 +67,29 @@ export class Painter {
   async mayHaveStopped(): Promise<boolean> {
     if (!this.#known) return false;
     let timer: NodeJS.Timeout | undefined;
-    const pause = () =>
-      new Promise<boolean>((done) => {
-        timer = setTimeout(done, UNTIL_SEEN, false);
+    const pause = (time: number) =>
+      new Promise<void>((done) => {
+        clearTimeout(timer);
+        timer = setTimeout(done, time);
       });
     // A Chrome that is stuck does not answer.
-    const look = () => Promise.race([this.hasStopped().catch(() => false), pause()]);
+    const look = (time: number) => Promise.race([this.hasStopped().catch(() => {}), pause(time)]);
     try {
-      if (await look()) return true;
-      await pause();
-      return await look();
+      await look(UNTIL_SEEN);
+      if (!this.#hasStopped) await pause(UNTIL_SEEN);
+      if (!this.#hasStopped) await look(LAST_ANSWER);
+      // Not what a look said, as the first one may have been answered late.
+      return this.#hasStopped;
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  /** What to stop with then. */
+  get stopped(): PainterStopped {
+    return new PainterStopped(
+      this.frame === undefined ? "while it loaded" : `at frame ${this.frame}`,
+    );
   }
 
   async #look(): Promise<Map<number, number>> {

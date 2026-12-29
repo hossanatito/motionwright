@@ -189,8 +189,7 @@ export async function withGraphic<T>(
   const log = async (error: unknown) => {
     // Whatever else went wrong, the end of what draws may be why.
     const isKnown = error instanceof PainterStopped || job.signal.aborted;
-    const stopped = !isKnown && (await painter?.mayHaveStopped());
-    const why = stopped ? new PainterStopped("when something else failed") : error;
+    const why = !isKnown && (await painter?.mayHaveStopped()) ? painter?.stopped : error;
     if (why instanceof PainterStopped)
       ctx.log(`Chrome's drawing part had ended, noticed ${why.noticed}`);
     // The user is not told what the page or its scripts said.
@@ -252,6 +251,7 @@ export async function drawFrame(
   { fast }: { fast: boolean },
 ): Promise<Uint8Array> {
   patience.restart("draw");
+  painter.frame = frame;
   faults.during = `Frame ${frame} could not be drawn.`;
   const late = () => tooLong(frame);
   const drawing = page.evaluate(
@@ -267,7 +267,7 @@ export async function drawFrame(
   const taken = await patience.wait(picture, waiting);
   const looking = painter.hasStopped();
   if (await patience.wait(looking, { during: "asking whether Chrome's drawing part has ended" })) {
-    throw new PainterStopped(`at frame ${frame}`);
+    throw painter.stopped;
   }
   return taken;
 }
