@@ -95,6 +95,18 @@ test("has nothing to play in an empty project", () => {
   expect([stage.frame, stage.playing]).toEqual([0, false]);
 });
 
+test("pauses where the computer went to sleep", () => {
+  stage.play();
+  vi.advanceTimersByTime(500);
+  const { frame } = stage;
+  // No timer runs meanwhile, but the time has gone on.
+  const now = performance.now();
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now + 60_000);
+  vi.advanceTimersByTime(20);
+  clock.mockRestore();
+  expect([stage.frame, stage.playing]).toEqual([frame, false]);
+});
+
 test("tells a listener nothing once it has stopped listening, or the stage is closed", () => {
   const stopped = vi.fn();
   const closed = vi.fn();

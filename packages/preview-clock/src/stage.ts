@@ -360,6 +360,11 @@ export function makeStage(
       draw(now);
       return;
     }
+    if (run.clock.hasLept(now)) {
+      // Nobody has seen or heard what would have been played meanwhile.
+      pause();
+      return;
+    }
     const { source } = run.clock;
     const second = run.clock.position(now);
     const position = second * framesPerSecond;
