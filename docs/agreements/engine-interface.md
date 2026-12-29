@@ -75,6 +75,23 @@ An engine gives up on a graphic whose script never ends, or the work would never
 
 `packages/engine-hyperframes/src/patience.ts` does this.
 
+### When the drawing part ends
+
+What draws the pictures can end on the way while the rest works on. Chrome draws in a program of its own, its GPU process. When that ends, Chrome starts another and says nothing, but what was on a canvas is lost, and the next frames are empty until the page draws it again.
+
+- `render` and `still` never finish with a picture that may be wrong. If the engine's drawing part has ended since the graphic began to load, they reject and leave nothing at `output`. It does not matter whether the graphic uses a canvas: stopping without need is allowed, missing an end is not.
+- The message is a plain sentence. It says that the drawing part stopped, that the graphic itself is probably all right, and that it is worth trying again.
+- The graphic is not blamed, also when one of its scripts failed because of it.
+- The engine asks the browser and not the page, as a page need not know and can say anything. It asks after each picture, before it uses it. `ctx.log` says at which frame the end was noticed.
+- This does not concern the preview, which is drawn again all the time.
+
+**An engine that cannot tell has to say so here:**
+
+| Engine | Can it tell? |
+| --- | --- |
+| HyperFrames | Yes: `packages/engine-hyperframes/src/painter.ts` |
+| The example in `packages/engine-api/test/plain-engine` | No, it does not look. It is for tests only |
+
 ### Settings and values
 
 A setting has the same JSON shape here as in `graphic.json`, and `project-format.md` gives the rules for it. The app refuses a graphic that breaks them, so the engine tests check them:
@@ -254,4 +271,4 @@ The graphic made when no template is named is always tested a little, with a sho
 
 The check for programs left running follows them from the test's own process. It relies on Vitest running each test file in a process of its own, as it does unless told otherwise, and it cannot see a program that has cut itself loose from the one that started it.
 
-Some rules above are for the engine's author to keep, because the suite does not check them: a render cannot reach the network, alpha is straight, colour is BT.709, there is no sound track, a file already at `output` is replaced, earlier previews are left alone, and fonts have loaded before `ready`. How the messages behave is tested in `packages/engine-api/test/follow.test.ts`; an engine that uses `followHost` has that behaviour already.
+Some rules above are for the engine's author to keep, because the suite does not check them: a render stops when the drawing part has ended, a render cannot reach the network, alpha is straight, colour is BT.709, there is no sound track, a file already at `output` is replaced, earlier previews are left alone, and fonts have loaded before `ready`. How the messages behave is tested in `packages/engine-api/test/follow.test.ts`; an engine that uses `followHost` has that behaviour already.
