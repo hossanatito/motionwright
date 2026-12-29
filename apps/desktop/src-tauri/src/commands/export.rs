@@ -85,6 +85,14 @@ struct Now {
     is_closing: bool,
 }
 
+impl Now {
+    fn cancel(&self) {
+        if let Some(export) = &self.export {
+            export.cancel();
+        }
+    }
+}
+
 /// How long the app waits, when it closes, for an export to end its programs and to delete its
 /// files. What is left then is deleted by the next export of the project.
 const CLEANING: Duration = Duration::from_secs(5);
@@ -112,9 +120,10 @@ impl Exports {
     /// The app closes, so the export is cancelled, and no other one can begin. This waits until
     /// it has cleaned up, but not longer than `most`. The answer says whether it has.
     fn close(&self, most: Duration) -> bool {
-        self.cancel();
         let mut now = lock(&self.now);
+        // Both before anybody else can look, or one that begins in between goes on.
         now.is_closing = true;
+        now.cancel();
         let waited = self
             .ended
             .wait_timeout_while(now, most, |now| now.is_working);
@@ -148,9 +157,7 @@ impl Exports {
     }
 
     fn cancel(&self) {
-        if let Some(cancel) = &lock(&self.now).export {
-            cancel.cancel();
-        }
+        lock(&self.now).cancel();
     }
 
     /// The last finished export, if it is still there.
@@ -543,6 +550,25 @@ mod tests {
         let close = move || exports.close(Duration::from_millis(100));
         assert!(!tokio::task::spawn_blocking(close).await.unwrap());
         hanging.abort();
+    }
+
+    /// Somebody may begin an export at the very moment the app closes.
+    #[test]
+    fn no_export_slips_past_a_closing_app() {
+        for _ in 0..20_000 {
+            let (exports, _told) = start();
+            let other = exports.clone();
+            let beginning = std::thread::spawn(move || {
+                while let Ok(turn) = other.begin(&CancellationToken::new()) {
+                    std::thread::yield_now();
+                    drop(turn);
+                }
+            });
+            exports.close(Duration::ZERO);
+            let export = lock(&exports.now).export.clone();
+            assert!(export.is_none_or(|export| export.is_cancelled()));
+            beginning.join().unwrap();
+        }
     }
 
     #[test]
