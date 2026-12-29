@@ -37,8 +37,3 @@ pub fn prepare(mut builder: tauri::Builder<Wry>) -> tauri::Builder<Wry> {
     }
     builder
 }
-
-/// The answer of a command that is only a stand-in.
-fn not_built<T>() -> Result<T, String> {
-    Err("This part is not built yet.".into())
-}
