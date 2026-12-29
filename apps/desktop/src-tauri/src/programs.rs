@@ -525,7 +525,7 @@ mod tests {
             let filters = output_of(&tools.ffmpeg, &["-hide_banner", "-filters"]).await;
             let names = "alphaextract alphamerge blend bwdif color crop extractplanes format fps \
                          lut lutyuv overlay premultiply scale sendcmd setparams setpts setsar \
-                         settb split tpad trim unpremultiply";
+                         metadata settb split tpad trim unpremultiply";
             for name in names.split_whitespace() {
                 assert!(
                     filters.contains(&format!(" {name} ")),

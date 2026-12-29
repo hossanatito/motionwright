@@ -27,6 +27,42 @@ use crate::sound::{Voice, mix};
 use crate::timing::{SAMPLE_RATE, micros_at};
 use crate::whole;
 
+/// How many threads FFmpeg takes for each kind of work, and how many frames the encoder looks
+/// ahead. All of them hold pictures in memory, and by itself FFmpeg takes more of them the more
+/// cores there are.
+#[derive(Debug, Clone, Copy)]
+struct Threads {
+    /// For each file that is read.
+    reading: usize,
+    drawing: usize,
+    coding: usize,
+    ahead: u32,
+}
+
+impl Threads {
+    /// Full HD keeps within 2 GB like this, also with many cuts between 4K files. At 4K, footage
+    /// with two graphics takes about 2.5 GB, and each more layer of that size up to 0.5 GB.
+    fn new(size: Size, inputs: usize, cores: usize) -> Threads {
+        const FULL_HD: u64 = 1920 * 1080;
+        // What FFmpeg takes by itself.
+        let coding = (cores * 3 / 2).max(1);
+        if u64::from(size.width) * u64::from(size.height) > FULL_HD {
+            return Threads {
+                reading: 1,
+                drawing: cores.min(2),
+                coding: coding.min(4),
+                ahead: 20,
+            };
+        }
+        Threads {
+            reading: (cores.min(8) / inputs.max(1)).max(1),
+            drawing: cores.min(4),
+            coding: coding.min(12),
+            ahead: 40,
+        }
+    }
+}
+
 /// Where an export finds things, and where it puts the MP4.
 #[derive(Debug, Clone)]
 pub struct Places {
@@ -547,17 +583,18 @@ impl<P: FnMut(Progress) + Send> Export<'_, P> {
             // this, FFmpeg moves a stream that begins later than its file.
             arguments.extend(args(["-copyts"]));
             let cores = available_parallelism().map_or(1, |cores| cores.get());
-            let threads = (cores / drawing.inputs.len().max(1))
-                .clamp(1, 8)
-                .to_string();
+            let threads = Threads::new(self.plan.pixels(), drawing.inputs.len(), cores);
+            let drawers = threads.drawing.to_string();
+            arguments.extend(args(["-filter_complex_threads", &drawers]));
+            let readers = threads.reading.to_string();
             for input in drawing.inputs {
-                arguments.extend(args(["-threads", &threads]));
+                arguments.extend(args(["-threads", &readers]));
                 arguments.extend(input);
             }
             arguments.push(graph_option.into());
             arguments.push(file_argument(&graph));
             let length = stretch.end - stretch.start;
-            arguments.extend(self.picture_arguments(length));
+            arguments.extend(self.picture_arguments(length, threads));
             arguments.push(file_argument(&file));
 
             let (start, all) = (f64::from(stretch.start), f64::from(self.plan.length));
@@ -653,13 +690,15 @@ impl<P: FnMut(Progress) + Send> Export<'_, P> {
         })
     }
 
-    fn picture_arguments(&self, length: Frames) -> Vec<OsString> {
+    fn picture_arguments(&self, length: Frames, threads: Threads) -> Vec<OsString> {
         let rate = self.plan.frame_rate;
         // A frame that stands on its own every two seconds, for jumps in a player.
         let key_every = (2 * rate.num).div_ceil(rate.den).to_string();
         let mut arguments = args(["-map", "[out]", "-frames:v", &length.to_string()]);
         arguments.extend(args(["-fps_mode", "passthrough"]));
         arguments.extend(args(["-c:v", "libx264", "-preset", "medium", "-crf", "18"]));
+        arguments.extend(args(["-threads", &threads.coding.to_string()]));
+        arguments.extend(args(["-rc-lookahead", &threads.ahead.to_string()]));
         arguments.extend(args(["-profile:v", "high", "-pix_fmt", "yuv420p"]));
         arguments.extend(args(["-g", &key_every]));
         arguments.extend(args(["-color_range", "tv", "-colorspace", "bt709"]));
@@ -957,5 +996,31 @@ mod tests {
         assert!(told.len() < 20, "{}", told.len());
         assert!(told.contains(&Progress::Rendering(1.0)));
         assert_eq!(told.last(), Some(&Progress::Combining(1.0)));
+    }
+
+    /// Each thread holds pictures, so a computer with many of them would need far more memory.
+    #[test]
+    fn a_strong_computer_takes_no_more_memory_than_there_is() {
+        let threads = |size: (u32, u32), inputs, cores| {
+            let (width, height) = size;
+            let Threads {
+                reading,
+                drawing,
+                coding,
+                ahead,
+            } = Threads::new(Size { width, height }, inputs, cores);
+            (reading, drawing, coding, ahead)
+        };
+        let (full, tall, large) = ((1920, 1080), (1080, 1920), (3840, 2160));
+        for size in [full, tall] {
+            assert_eq!(threads(size, 1, 16), (8, 4, 12, 40));
+            assert_eq!(threads(size, 3, 16), (2, 4, 12, 40));
+            assert_eq!(threads(size, 20, 64), (1, 4, 12, 40));
+            // As FFmpeg does by itself.
+            assert_eq!(threads(size, 1, 4), (4, 4, 6, 40));
+            assert_eq!(threads(size, 0, 1), (1, 1, 1, 40));
+        }
+        assert_eq!(threads(large, 3, 16), (1, 2, 4, 20));
+        assert_eq!(threads(large, 3, 2), (1, 2, 3, 20));
     }
 }
