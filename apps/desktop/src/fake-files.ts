@@ -2,13 +2,21 @@
 // Rust would have made from them.
 import clipUrl from "../../../crates/mw-project/tests/fixtures/launch-video/media/clip.mp4?url";
 import logoUrl from "../../../crates/mw-project/tests/fixtures/launch-video/media/logo.png?url";
+import renderedUrl from "./fake-graphic.webm?url";
 import type { FrameRate, Graphic, MediaItem, MediaView, Strip } from "./real-app.ts";
+
+/**
+ * A transparent video of 4 seconds that every rendered graphic gets. Like the live page it has a
+ * box that moves for 30 frames, with "Rendered" and the frame in it.
+ */
+export { renderedUrl };
 
 const SAMPLE_RATE = 48000;
 
 /** What the window gets to see of an item. Every video is the same clip, and every picture too. */
 export function viewOf(item: MediaItem, rate: FrameRate): MediaView {
   return {
+    preparing: false,
     videoUrl: item.kind === "video" ? clipUrl : null,
     pictureUrl: item.kind === "image" ? logoUrl : null,
     strip: item.kind === "video" ? drawStrip(item, rate) : null,

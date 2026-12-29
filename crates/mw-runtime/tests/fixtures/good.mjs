@@ -74,6 +74,8 @@ input.on("line", (text) => {
     send({ id, error: { code: -32601, message: "unknown method: refuse" } });
   } else if (method === "give-up") {
     send({ id, error: { code: -32001, message: "cancelled" } });
+  } else if (method === "never-stops") {
+    send({ id, error: { code: -32002, message: "cancelled, but still running" } });
   }
   // Anything else is never answered.
 });

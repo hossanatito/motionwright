@@ -32,6 +32,36 @@ async fn gives_every_line_of_the_output() {
     assert_eq!(lines, ["one", "", "Zoë 🎬", "no ending"]);
 }
 
+/// FFmpeg, for one, rewrites its status line with a carriage return.
+#[tokio::test]
+async fn a_carriage_return_ends_a_line_too() {
+    let script = r#"process.stdout.write("one\rtwo\r\n\r\nthree\r", () => setTimeout(() =>
+        process.stdout.write("\nfour\r\rfive"), 200));
+        process.stderr.write("10%\r20%\r\nbroken\n");
+        process.exitCode = 1;"#;
+    let (lines, result) = run_script(script, &[]).await;
+    assert_eq!(lines, ["one", "two", "", "three", "four", "", "five"]);
+    let Err(ToolError::Failed { last_lines, .. }) = result else {
+        panic!("expected a failure, got {result:?}");
+    };
+    assert_eq!(last_lines, "10%\n20%\nbroken");
+}
+
+#[tokio::test]
+async fn keeps_only_the_start_of_an_endless_line() {
+    let script = r#"const long = "a".repeat(8000) + "b".repeat(1_000_000);
+        process.stdout.write(long + "\nnext\n");
+        process.stderr.write(long);
+        process.exitCode = 1;"#;
+    let kept = "a".repeat(8000) + &"b".repeat(192);
+    let (lines, result) = run_script(script, &[]).await;
+    assert_eq!(lines, [kept.as_str(), "next"]);
+    let Err(ToolError::Failed { last_lines, .. }) = result else {
+        panic!("expected a failure, got {result:?}");
+    };
+    assert_eq!(last_lines, kept);
+}
+
 #[tokio::test]
 async fn a_long_output_arrives_whole() {
     let script = r#"for (let n = 0; n < 50000; n++) console.log("line " + n);"#;
@@ -97,6 +127,11 @@ async fn a_program_that_is_not_there_cannot_start() {
     assert!(
         matches!(&result, Err(ToolError::CannotStart(why)) if why.contains("no-such-tool")),
         "{result:?}"
+    );
+    // The path and what the system says are for the log.
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "A program MotionWright needs is missing or cannot be run."
     );
 }
 

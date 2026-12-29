@@ -14,14 +14,18 @@ use super::not_built;
 #[serde(rename_all = "camelCase")]
 pub struct GraphicPreview {
     /// Names what the graphic looks like now. It changes with every change to the graphic, and
-    /// is the same again when a change is undone.
+    /// is the same again when a change is undone. No two graphics have the same key.
     pub key: String,
     /// The page to show in a sandboxed frame. It speaks the messages of
     /// `docs/agreements/engine-interface.md`.
     pub live_url: String,
+    /// The video that `GraphicRendered` would bring, if this key has been rendered already. No
+    /// event follows then.
+    pub rendered_url: Option<String>,
 }
 
-/// A graphic has been rendered.
+/// A graphic has been rendered. This or `GraphicFailed` is sent once for a key, after
+/// `prepare_graphic` has answered with it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type, Event)]
 #[serde(rename_all = "camelCase")]
 pub struct GraphicRendered {
@@ -48,8 +52,9 @@ pub fn prepare(builder: tauri::Builder<Wry>) -> tauri::Builder<Wry> {
     builder
 }
 
-/// Makes a graphic's live preview, and starts to render it. `GraphicRendered` or `GraphicFailed`
-/// tells how that ends.
+/// Makes a graphic's live preview, and has it rendered unless that is done already. The graphic
+/// asked for last is rendered first. If the graphic had another key before, its render is given up
+/// and nothing is sent for it.
 #[tauri::command]
 pub async fn prepare_graphic(graphic_id: GraphicId) -> Result<GraphicPreview, String> {
     not_built()

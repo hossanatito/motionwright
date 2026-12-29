@@ -8,7 +8,7 @@ const LAUNCH = "C:\\Users\\You\\Documents\\MotionWright\\My launch video";
 
 let app: FakeApp;
 beforeEach(() => {
-  app = createFakeApp({ pace: 0 });
+  app = createFakeApp({ pace: 0, renderPace: 0 });
 });
 
 /** Everything an event says from now on. */
@@ -89,7 +89,8 @@ test("edits, undoes and redoes, with a higher revision each time", async () => {
 
 test("a refused edit changes nothing and says why", async () => {
   const opened = await app.openProject(LAUNCH);
-  const lost = app.applyEdit({ label: "Delete", edits: [{ type: "removeClip", clipId: "x" }] });
+  const clipId = crypto.randomUUID();
+  const lost = app.applyEdit({ label: "Delete", edits: [{ type: "removeClip", clipId }] });
   await expect(lost).rejects.toThrow("no longer there");
   expect((await app.undo()).project).toEqual(opened.project);
 });
@@ -176,10 +177,72 @@ test("imports files and tells how each one goes", async () => {
   ]);
 });
 
+test("tells the imports of one file apart", async () => {
+  await app.createProject("Spring", "wide");
+  const imports = await heard("onImportChanged");
+  await app.importMedia(["song.wav", "song.wav"]);
+  await app.importMedia(["song.wav"]);
+  const ends = () => imports().filter(({ state }) => state === "done");
+  await vi.waitFor(() => expect(ends()).toHaveLength(3));
+  expect(new Set(ends().map(({ importId }) => importId)).size).toBe(3);
+  expect(new Set(imports().map(({ importId }) => importId)).size).toBe(3);
+});
+
+test("closing the project cancels its imports, and each one says so last", async () => {
+  await app.createProject("Spring", "wide");
+  const imports = await heard("onImportChanged");
+  await app.importMedia(["song.wav", "logo.png"]);
+  expect(imports().map(({ state }) => state)).toEqual(["copying"]);
+  await app.closeProject();
+  const cancelled = () => imports().filter(({ state }) => state === "cancelled");
+  await vi.waitFor(() => expect(cancelled()).toHaveLength(2));
+  expect(cancelled().map(({ file }) => file)).toEqual(["song.wav", "logo.png"]);
+
+  // Opening another project closes the first one too.
+  await app.createProject("Summer", "wide");
+  await app.importMedia(["song.wav"]);
+  const { project } = await app.openProject(LAUNCH);
+  await vi.waitFor(() => expect(cancelled()).toHaveLength(3));
+  await new Promise((done) => setTimeout(done, 20));
+  expect(imports().filter(({ state }) => state === "done")).toEqual([]);
+  expect(imports().at(-1)?.state).toBe("cancelled");
+  expect((await app.undo()).project).toEqual(project);
+});
+
+test("hears which files are dropped on the window", async () => {
+  const drops = await heard("onFilesDropped");
+  app.send("filesDropped", ["C:\\Videos\\talk.mp4"]);
+  expect(drops()).toEqual([["C:\\Videos\\talk.mp4"]]);
+});
+
+test("a view that is still being made says so, and tells when to ask again", async () => {
+  const { project } = await app.openProject(LAUNCH);
+  const [video, , logo] = project.media.map(({ id }) => id) as [string, string, string];
+  const changes = await heard("onMediaViewChanged");
+  const early = await app.mediaView(video);
+  expect(early).toMatchObject({ preparing: true, strip: null, peaksUrl: null });
+  expect(early.videoUrl).toMatch(/clip\.mp4/);
+  // There is nothing to make for a picture.
+  expect((await app.mediaView(logo)).preparing).toBe(false);
+  await vi.waitFor(() => expect(changes()).toEqual([{ mediaId: video }]));
+  expect(await app.mediaView(video)).toMatchObject({ preparing: false, strip: {} });
+
+  // An import has its view ready when it is done.
+  const imports = await heard("onImportChanged");
+  await app.importMedia(["talk.mp4"]);
+  await vi.waitFor(() => expect(imports().at(-1)?.state).toBe("done"));
+  expect((await app.mediaView(imports().at(-1)?.mediaId ?? "")).preparing).toBe(false);
+  expect(changes()).toHaveLength(1);
+});
+
 test("gives each kind of file what it can show", async () => {
   const { project } = await app.openProject(LAUNCH);
   const [video, music, logo] = project.media.map(({ id }) => id) as [string, string, string];
+  const changes = await heard("onMediaViewChanged");
+  await Promise.all([app.mediaView(video), app.mediaView(music)]);
+  await vi.waitFor(() => expect(changes()).toHaveLength(2));
   expect(await app.mediaView(video)).toEqual({
+    preparing: false,
     videoUrl: expect.stringMatching(/clip\.mp4/),
     pictureUrl: null,
     strip: { url: expect.stringMatching(/^data:image/), everyFrames: 30, width: 213, height: 120 },
@@ -187,7 +250,7 @@ test("gives each kind of file what it can show", async () => {
   });
   expect(await app.mediaView(music)).toMatchObject({ videoUrl: null, pictureUrl: null });
   expect(await app.mediaView(logo)).toEqual({
-    ...{ videoUrl: null, pictureUrl: expect.stringMatching(/logo\.png/) },
+    ...{ preparing: false, videoUrl: null, pictureUrl: expect.stringMatching(/logo\.png/) },
     ...{ strip: null, peaksUrl: null },
   });
 
@@ -229,18 +292,78 @@ test("a graphic's preview has a key for what it looks like", async () => {
   // No words can end the page's script early.
   expect(decodeURIComponent(second.liveUrl).match(/<\/script>/g)).toHaveLength(1);
   await app.undo();
-  expect(await app.prepareGraphic(graphicId)).toEqual(first);
+  expect(await app.prepareGraphic(graphicId)).toMatchObject({
+    ...{ key: first.key, liveUrl: first.liveUrl },
+  });
+  // A copy looks the same, but its render is told on its own.
+  const copy = await app.prepareGraphic(await app.copyGraphic(graphicId));
+  expect(copy.key).not.toBe(first.key);
+});
+
+test("renders a graphic once, after it has answered", async () => {
+  const { graphics } = await app.openProject(LAUNCH);
+  const graphicId = graphics[0]?.id ?? "";
+  const renders = await heard("onGraphicRendered");
+  const { key, renderedUrl } = await app.prepareGraphic(graphicId);
+  expect([renderedUrl, renders()]).toEqual([null, []]);
+  await app.prepareGraphic(graphicId);
+  await vi.waitFor(() => expect(renders()).toHaveLength(1));
+  const url = expect.stringMatching(/\.webm/);
+  expect(renders()).toEqual([{ graphicId, key, url }]);
+
+  // From then on the answer has it, and no event follows.
+  expect((await app.prepareGraphic(graphicId)).renderedUrl).toEqual(url);
+  await new Promise((done) => setTimeout(done, 20));
+  expect(renders()).toHaveLength(1);
+});
+
+test("renders what was asked for last first, and nothing that has changed since", async () => {
+  vi.useFakeTimers();
+  try {
+    app = createFakeApp({ pace: 0, renderPace: 1000 });
+    const { graphics } = await app.openProject(LAUNCH);
+    const [title, wipe] = graphics.map(({ id }) => id) as [string, string];
+    const third = await app.copyGraphic(wipe);
+    const renders = await heard("onGraphicRendered");
+    const type = (value: string) =>
+      app.applyEdit({
+        label: "Type",
+        edits: [{ type: "setGraphicValue", graphicId: title, settingId: "headline", value }],
+      });
+
+    await app.prepareGraphic(title);
+    await app.prepareGraphic(wipe);
+    await app.prepareGraphic(third);
+    await type("Hello");
+    const { key } = await app.prepareGraphic(title);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(renders()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(5000);
+    // The first title was under way when it was replaced, so nothing is told of it.
+    expect(renders().map(({ graphicId }) => graphicId)).toEqual([title, third, wipe]);
+    expect(renders()[0]?.key).toBe(key);
+
+    await type("Hello again");
+    await app.prepareGraphic(title);
+    await app.closeProject();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(renders()).toHaveLength(3);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("exports, one at a time, and can be cancelled", async () => {
   await app.openProject(LAUNCH);
   const states = await heard("onExportChanged");
+  await expect(app.showExport()).rejects.toThrow("no finished export");
   await app.startExport({ scale: 2 });
   await expect(app.startExport({ scale: 1 })).rejects.toThrow("already");
   await vi.waitFor(() => expect(states().at(-1)?.state).toBe("done"));
   expect(new Set(states().map(({ state }) => state))).toEqual(
     new Set(["rendering", "combining", "done"]),
   );
+  await app.showExport();
 
   await app.startExport({ scale: 1 });
   await app.cancelExport();

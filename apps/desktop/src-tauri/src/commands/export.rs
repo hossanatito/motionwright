@@ -56,6 +56,12 @@ pub async fn start_export(request: ExportRequest) -> Result<(), String> {
     not_built()
 }
 
+/// Shows the last finished export in its folder.
+#[tauri::command]
+pub async fn show_export() -> Result<(), String> {
+    not_built()
+}
+
 /// Asks the export to stop. `Cancelled` tells when it has.
 #[tauri::command]
 pub async fn cancel_export() -> Result<(), String> {

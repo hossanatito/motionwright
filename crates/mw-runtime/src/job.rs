@@ -86,9 +86,9 @@ impl Job {
         }
     }
 
-    /// Waits for the answer; there is no time limit. After a cancel it comes when the work has
-    /// stopped, or when the helper has given up on waiting for that, 6 seconds later: as
-    /// `HelperError::Cancelled`, or as a result if the work was done before the cancel arrived.
+    /// Waits for the answer; there is no time limit. After a cancel it is
+    /// `HelperError::Cancelled` once the work has stopped, or `HelperError::NotStopped` if it has
+    /// not 6 seconds later. It is a result if the work was done before the cancel arrived.
     pub async fn finished(mut self) -> Result<Value, HelperError> {
         let answer = (&mut self.answer).await;
         answer.unwrap_or(Err(HelperError::Stopped {

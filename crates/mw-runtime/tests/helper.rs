@@ -90,6 +90,25 @@ async fn missing_script_is_cannot_start() {
     );
 }
 
+/// The user cannot do anything with a path or with what the system says. Those are for the log.
+#[tokio::test]
+async fn cannot_start_is_told_in_plain_words() {
+    let mut no_node = config("good.mjs");
+    no_node.node = fixture("no-such-node");
+    for config in [no_node, config("no-such-script.mjs")] {
+        let error = start_error(config).await;
+        let HelperError::CannotStart(detail) = &error else {
+            panic!("expected another error than {error:?}");
+        };
+        assert!(detail.contains("no-such-"), "{detail}");
+        assert_eq!(
+            error.to_string(),
+            "The video engine could not be started. A file it needs is missing or cannot be used. \
+             Installing MotionWright again should fix this."
+        );
+    }
+}
+
 #[tokio::test]
 async fn script_that_fails_to_load_is_stopped_with_its_log() {
     let error = start_error(config("broken.mjs")).await;
@@ -246,6 +265,11 @@ async fn error_answers_become_errors() {
     assert!(
         matches!(gave_up, Err(HelperError::Cancelled)),
         "{gave_up:?}"
+    );
+    let runs_on = ask(&helper, "never-stops", Value::Null).await;
+    assert!(
+        matches!(runs_on, Err(HelperError::NotStopped)),
+        "{runs_on:?}"
     );
 }
 

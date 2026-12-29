@@ -1,15 +1,7 @@
 // Applies edits as `docs/agreements/project-format.md` describes them, for `fake-app.ts` only. The
-// real work is Rust's. Of the file rules it knows those that a gesture on the timeline can break.
-import type {
-  Clip,
-  Edit,
-  EditRequest,
-  Graphic,
-  MediaItem,
-  Problem,
-  Project,
-  Track,
-} from "./real-app.ts";
+// real work is Rust's. Both have to pass the cases in `docs/agreements/fixtures/edits.json`.
+import { checkDocument, checkRequest, refuse } from "./fake-rules.ts";
+import type { Clip, Edit, EditRequest, Graphic, MediaItem, Problem, Project } from "./real-app.ts";
 
 export interface Document {
   project: Project;
@@ -18,9 +10,10 @@ export interface Document {
 
 /** The document after all the edits. Throws a sentence for the user if one is refused. */
 export function applyEdits(document: Document, request: EditRequest): Document {
+  checkRequest(request);
   const next = structuredClone(document);
   for (const edit of request.edits) applyEdit(next, edit);
-  for (const track of next.project.tracks) checkTrack(track, next.project.media);
+  checkDocument(next);
   return next;
 }
 
@@ -39,6 +32,8 @@ export function findProblems({ project, graphics }: Document): Problem[] {
   );
 }
 
+const NO_PLACE = "There is no such place for a track.";
+
 function applyEdit({ project, graphics }: Document, edit: Edit): void {
   const { tracks, media } = project;
   const findTrack = (id: string) => found(tracks.find((track) => track.id === id));
@@ -55,6 +50,7 @@ function applyEdit({ project, graphics }: Document, edit: Edit): void {
       project.sizes = edit.sizes;
       return;
     case "addTrack": {
+      if (edit.index > tracks.length) refuse(NO_PLACE);
       const { clips, ...track } = edit.track;
       const whole = { muted: false, hidden: false, ...track, clips: clips.map(wholeClip) };
       tracks.splice(edit.index, 0, whole);
@@ -65,6 +61,7 @@ function applyEdit({ project, graphics }: Document, edit: Edit): void {
       return;
     case "moveTrack": {
       const track = findTrack(edit.trackId);
+      if (edit.index >= tracks.length) refuse(NO_PLACE);
       remove(tracks, track);
       tracks.splice(edit.index, 0, track);
       return;
@@ -128,6 +125,7 @@ function applyEdit({ project, graphics }: Document, edit: Edit): void {
     }
     case "resetGraphicValue": {
       const graphic = findGraphic(edit.graphicId);
+      found(graphic.settings.find(({ id }) => id === edit.settingId));
       delete graphic.values[edit.settingId];
       graphic.editedByHand = graphic.editedByHand.filter((id) => id !== edit.settingId);
       return;
@@ -157,32 +155,6 @@ function split(clip: Clip, at: number, newId: string): Clip {
     clip.transitionIn = { ...transitionIn, length: Math.min(transitionIn.length, first) };
   }
   return second;
-}
-
-function checkTrack({ kind, clips }: Track, media: MediaItem[]): void {
-  for (const { source, length, trimStart, speedPercent, ...clip } of clips) {
-    if (length < 1 || clip.start < 0 || trimStart < 0) refuse("The clip would have no length.");
-    if (speedPercent < 10 || speedPercent > 1000) refuse("The speed must be from 10% to 1000%.");
-    if (clip.volumePercent < 0 || clip.volumePercent > 200) {
-      refuse("The volume must be from 0% to 200%.");
-    }
-    if (clip.fadeIn + clip.fadeOut > length) refuse("The fades are longer than the clip.");
-
-    const item =
-      source.type === "media" ? found(media.find(({ id }) => id === source.mediaId)) : undefined;
-    const fits = kind === "sound" ? item?.hasAudio : item?.kind !== "audio";
-    if (!fits) refuse("This kind of clip does not belong on this track.");
-    if (item?.length !== undefined) {
-      const end = trimStart + (length * speedPercent) / 100;
-      if (end > item.length) refuse("The clip would run past the end of its file.");
-    }
-  }
-  const inOrder = clips.toSorted((a, b) => a.start - b.start);
-  for (const [at, clip] of inOrder.entries()) {
-    const before = inOrder[at - 1];
-    const overlap = before ? before.start + before.length - clip.start : 0;
-    if (overlap > 0 && clip.transitionIn?.length !== overlap) refuse("The clips would overlap.");
-  }
 }
 
 /** Whether a clip shows the file, or a graphic that a clip or a transition uses names it. */
@@ -226,8 +198,4 @@ function remove<T>(list: T[], item: T): void {
 
 function found<T>(thing: T | undefined): T {
   return thing ?? refuse("What you tried to change is no longer there.");
-}
-
-function refuse(sentence: string): never {
-  throw new Error(sentence);
 }
