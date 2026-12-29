@@ -16,9 +16,8 @@ function run(kind: Kind, outcome: CauseRun["outcome"] = "clean", more: Partial<C
     startedAt: "2026-12-29T14:00:00.000Z",
     outcome,
     problem: null,
-    footage: { frozen, frozeAtSecond: frozen ? 39.4 : null, stops: [], stopCount: 0, watchedSeconds: 60, before: flowing, during: frozen ? { decodedPerSecond: 2.8, longestDecodeMs: 4100 } : null },
+    footage: { frozen, frozeAtSecond: frozen ? 39.4 : null, stops: [], stopCount: 0, watchedSeconds: 60, refreshesPerSecond: 60, before: flowing, during: frozen ? { decodedPerSecond: 2.8, longestDecodeMs: 4100 } : null },
     decoder: kind === "live-software" ? software : hardware,
-    drawnHz: 60,
     events: [],
     ...more,
   };
@@ -126,6 +125,19 @@ describe("conclude", () => {
 
   it("points the other way when only software decoding froze", () => {
     expect(verdict([5, 0], [3, 2], [5, 0])).toMatch(/points to software decoding/);
+  });
+
+  it("does not count software runs as the chip's when the browser gave that up on the way", () => {
+    const [live, rendered] = (["live", "rendered"] as const).map((kind) => [...many(kind, 0, 2), ...Array.from({ length: 3 }, () => run(kind, "clean", { decoder: software }))]) as [CauseRun[], CauseRun[]];
+    const text = conclude(report([...live, ...many("live-software", 5, 0), ...rendered])).join(" ");
+    expect(text).not.toMatch(/points to/);
+    expect(text).toMatch(/did not use the same decoder in all/);
+    // Nor may that make rendered graphics look better.
+    const clean = Array.from({ length: 5 }, () => run("rendered", "clean", { decoder: software }));
+    expect(conclude(report([...many("live", 3, 2), ...many("live-software", 2, 3), ...clean])).join(" ")).not.toMatch(/points to/);
+    // One that changed during its freeze did begin with the chip's.
+    const changed = run("live", "frozen", { decoder: { ...software, earlier: ["D3D11VideoDecoder"] } });
+    expect(conclude(report([...many("live", 3, 1), changed, ...many("live-software", 5, 0), ...many("rendered", 5, 0)])).join(" ")).toMatch(/points to the graphics chip's/);
   });
 
   it("says why it stopped early", () => {

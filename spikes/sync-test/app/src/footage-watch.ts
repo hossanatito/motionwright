@@ -34,6 +34,8 @@ export interface FootageAccount {
   stops: Stop[];
   stopCount: number;
   watchedSeconds: number;
+  /** How often the window was drawn meanwhile. */
+  refreshesPerSecond: number;
   before: DecodingNumbers;
   /** From the freeze to the end or, without one, during the longest stop. */
   during: DecodingNumbers | null;
@@ -59,6 +61,7 @@ export class FootageWatch {
   /** When the frame on the screen came. */
   #since: Look | null = null;
   #stillMs = 0;
+  #refreshes = 0;
   #pauses: Pause[] = [];
   #decodes: { now: number; ms: number }[] = [];
   frozen = false;
@@ -71,6 +74,7 @@ export class FootageWatch {
 
   begin(now: number): void {
     this.#first = this.#last = this.#since = null;
+    this.#refreshes = 0;
     this.#decodes = this.#decodes.filter((decode) => decode.now >= now);
   }
 
@@ -81,7 +85,8 @@ export class FootageWatch {
 
   /** Call it on every refresh. */
   refresh(look: Look): void {
-    this.#first ??= look;
+    if (this.#first === null) this.#first = look;
+    else this.#refreshes++;
     const last = this.#last ?? look;
     this.#last = look;
     if (this.#since === null || look.shown !== last.shown) {
@@ -118,6 +123,7 @@ export class FootageWatch {
       stops: this.#pauses.slice(0, STOPS_LISTED).map((pause) => ({ second: second(pause.from), ms: Math.round(lengthOf(pause)) })),
       stopCount: this.#pauses.length,
       watchedSeconds: first && last ? Math.round((last.now - first.now) / 100) / 10 : 0,
+      refreshesPerSecond: first && last && last.now > first.now ? Math.round((this.#refreshes * 10_000) / (last.now - first.now)) / 10 : 0,
       before: this.#numbers(first, trouble?.from ?? last),
       during: trouble && this.#numbers(trouble.from, trouble.to),
     };

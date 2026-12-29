@@ -107,13 +107,11 @@ async function playOnce({ host, stage, manifest, sound, refreshHz }: Room, task:
 
   let ready = false;
   let problem: string | null = null;
-  let drawnHz = 0;
   let giveUp = 0;
   const playing = async () => {
     await Promise.all(layers.map((layer) => layer.prepare()));
     ready = true;
-    const { measured } = await play({ host, stage, manifest, sound, trouble }, layers, frames, (share) => say(Math.min(share, 1)), undefined, watch);
-    drawnHz = measured.drawnHz;
+    await play({ host, stage, manifest, sound, trouble }, layers, frames, (share) => say(Math.min(share, 1)), undefined, watch);
   };
   const stuck = new Promise<never>((_, reject) => {
     giveUp = window.setTimeout(() => reject(new Error("It got stuck.")), seconds * 1000 + LIMIT_AROUND_A_RUN_MS);
@@ -141,7 +139,7 @@ async function playOnce({ host, stage, manifest, sound, refreshHz }: Room, task:
   else problem ??= pageProblem;
   if (problem === null && kind === "live-software" && !inSoftware(decoder)) problem = NOT_SOFTWARE;
   const outcome = problem !== null ? "unusable" : account.frozen ? "frozen" : account.stopCount > 0 ? "stopped" : "clean";
-  return { kind, round, startedAt, outcome, problem, footage: account, decoder, drawnHz, events: outcome === "clean" ? [] : log };
+  return { kind, round, startedAt, outcome, problem, footage: account, decoder, events: outcome === "clean" ? [] : log };
 }
 
 /** What the second window answers: `doTask`'s result, or why there is none. */
@@ -197,7 +195,7 @@ export async function findCause(host: Host, stage: HTMLElement, { rounds, second
       const task: Task = { do: "run", kind, round, seconds, number: index + 1, of: order.length };
       const startedAt = new Date().toISOString();
       const run = kind === "live-software" ? inSoftwareWindow(host, task) : doTask(host, stage, task, progress);
-      const failed = (error: unknown): CauseRun => ({ kind, round, startedAt, outcome: "unusable", problem: words(error), footage: null, decoder: null, drawnHz: 0, events: [] });
+      const failed = (error: unknown): CauseRun => ({ kind, round, startedAt, outcome: "unusable", problem: words(error), footage: null, decoder: null, events: [] });
       report.runs.push((await run.catch(failed)) as CauseRun);
       await save();
     }

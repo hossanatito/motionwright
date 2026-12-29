@@ -42,7 +42,6 @@ export interface CauseRun {
   footage: FootageAccount | null;
   /** What decoded the footage. */
   decoder: Decoder | null;
-  drawnHz: number;
   /** What the footage went through. Empty when it played without a stop. */
   events: VideoEvent[];
 }
@@ -79,6 +78,9 @@ export const inSoftware = (decoder: Decoder | null) => decoder !== null && decod
 /** The argument alone does not show that it was heeded, nor the decoder alone that it was the argument. */
 export const softwareShown = ({ argument, decoder }: DecoderCheck) => argument === true && inSoftware(decoder);
 
+/** Whether a run began with the computer's own decoder. A browser may give that up, and then for good. */
+const beganInHardware = ({ decoder }: CauseRun) => decoder && (decoder.hardware === true || decoder.earlier.length > 0);
+
 /** So few runs of a kind can hide a freeze that comes now and then. */
 const CLEAN_RUNS_WANTED = 5;
 const FREEZES_WANTED = 2;
@@ -97,7 +99,9 @@ export function conclude({ runs, checks, stopped }: CauseReport): string[] {
   const frozen = live.frozen.length + software.frozen.length + rendered.frozen.length;
   if (live.usable + software.usable + rendered.usable === 0) return [...sentences, "No run could be used, so this says nothing about the cause."];
 
-  const different = checks !== null && checks.now.decoder?.hardware === true && softwareShown(checks.software);
+  const asNow = new Set(runs.filter(({ kind, outcome }) => kind !== "live-software" && outcome !== "unusable").map(beganInHardware));
+  const alike = asNow.size <= 1;
+  const different = alike && !asNow.has(false) && !asNow.has(null) && checks !== null && checks.now.decoder?.hardware === true && softwareShown(checks.software);
   if (frozen === 0) {
     sentences.push("The footage never froze, so this session could not tell what stops it.");
   } else {
@@ -107,13 +111,14 @@ export function conclude({ runs, checks, stopped }: CauseReport): string[] {
       if (software.bad && live.clean) found.push("This points to software decoding: beside live graphics the footage froze with it, and never with the graphics chip's decoder.");
       if (live.bad && software.bad) found.push("Beside live graphics the footage froze with either decoder, so the choice of decoder does not explain it.");
     }
-    if (live.bad && rendered.clean) found.push("This points to the live graphics playing a part: with rendered ones the footage never froze.");
-    if (rendered.bad && live.clean) found.push("This points to the rendered graphics playing a part: with live ones the footage never froze.");
+    if (alike && live.bad && rendered.clean) found.push("This points to the live graphics playing a part: with rendered ones the footage never froze.");
+    if (alike && rendered.bad && live.clean) found.push("This points to the rendered graphics playing a part: with live ones the footage never froze.");
     if (live.bad && rendered.bad) found.push("The footage froze with live graphics and with rendered ones, so the live graphics are not needed for it.");
     if (found.some((sentence) => sentence.startsWith("This points"))) found.push("That is a strong hint and not a proof.");
     sentences.push(...(found.length > 0 ? found : ["The footage froze, but there were too few freezes or too few clean runs of another kind to say which part stops it."]));
   }
-  if (!different) sentences.push("On this computer the test cannot tell the two decoders apart, so it says nothing about them.");
+  if (!alike) sentences.push('The browser did not use the same decoder in all runs "as now", so they cannot be compared with the others.');
+  else if (!different) sentences.push("On this computer the test cannot tell the two decoders apart, so it says nothing about them.");
   return sentences;
 }
 

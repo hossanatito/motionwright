@@ -202,7 +202,7 @@ async function runOnce({ material = MATERIAL, soundOutput = true, click = false,
     await page.goto(`http://app.localhost:${app.port}/`);
     if (click) {
       await page.getByText("Windows' sound is off").waitFor();
-      await page.getByRole("button", { name: "Start the test" }).click();
+      await page.getByRole("button", { name: cause ? "Find the cause" : "Start the test" }).click();
       await page.getByRole("button", { name: "Save result" }).click({ timeout: 600_000 });
       await page.getByText("Saved to a file").waitFor();
       await page.getByRole("button", { name: "Copy result" }).click();
@@ -581,13 +581,13 @@ const checks = {
     assert.deepEqual([report.checks.now.argument, report.checks.software.argument], [false, true]);
     assert.equal(report.checks.software.decoder.hardware, false);
     assert.deepEqual(report.runs.map(({ kind }) => kind), ["live", "live-software", "rendered"]);
-    for (const { footage, decoder, problem, drawnHz } of report.runs) {
+    for (const { footage, decoder, problem } of report.runs) {
       assert.equal(problem, null);
       assert.equal(decoder.name, "FFmpegVideoDecoder");
       assert.equal(footage.frozen, false);
       assert.ok(footage.watchedSeconds > 3 && footage.before.decodedPerSecond > 20, JSON.stringify(footage));
       assert.ok(footage.before.longestDecodeMs > 0);
-      assert.ok(drawnHz > 30);
+      assert.ok(footage.refreshesPerSecond > 30);
     }
     // Once after each run, so that a closed window loses only the run in hand.
     assert.equal(savedTexts.length, 3);
@@ -623,11 +623,13 @@ const checks = {
     assert.match(savedTexts.at(-1), /too few freezes/);
   },
 
-  "finding the cause compares nothing when software decoding was not switched on": async () => {
-    const { report, savedTexts } = await runOnce({ cause: { rounds: 1, seconds: 4 }, softwareArguments: [] });
-    assert.match(report.stopped, /could not be switched on/);
-    assert.deepEqual(report.runs, []);
-    assert.match(savedTexts.at(-1), /ended early/);
+  "finding the cause compares nothing when software decoding was not switched on, and says so on the screen": async () => {
+    const { copied, savedTexts, complaints } = await runOnce({ cause: { rounds: 1, seconds: 4 }, softwareArguments: [], click: true });
+    assert.deepEqual(complaints, []);
+    assert.equal(copied, savedTexts.at(-1));
+    assert.match(copied, /^Kind +Runs +Froze +When\n/);
+    assert.match(copied, /This ended early\. Software decoding could not be switched on/);
+    assert.deepEqual(JSON.parse(copied.slice(copied.lastIndexOf("\n{") + 1)).runs, []);
   },
 
   "a window that is no longer drawn ends the test and counts for nothing": async () => {

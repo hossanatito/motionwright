@@ -45,6 +45,7 @@ describe("FootageWatch", () => {
     expect(result.before.decodedPerSecond).toBeCloseTo(30, 0);
     expect(result.before.longestDecodeMs).toBe(5);
     expect(result.watchedSeconds).toBeCloseTo(60, 0);
+    expect(result.refreshesPerSecond).toBeCloseTo(60, 0);
   });
 
   it("ends the run once the footage has stood still for three seconds", () => {
