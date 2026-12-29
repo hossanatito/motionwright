@@ -64,3 +64,9 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+
+      # What tools.json names is fetched from the internet as on a user's computer, and run.
+      # It is told also when another test failed, because it says something of its own.
+      - name: Fetch the real Chrome and FFmpeg
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        run: cargo test -p motionwright-desktop -- --ignored the_real_

@@ -20,14 +20,14 @@ pub mod setup;
 /// that must also do something when the app starts or ends does it in a plugin of its own.
 pub fn prepare(mut builder: tauri::Builder<Wry>) -> tauri::Builder<Wry> {
     // The project comes first, because it has to notice a second start of the app before
-    // anything else begins.
+    // anything else begins. The set-up comes next, because it starts the log.
     for group in [
         project::prepare,
+        setup::prepare,
         graphics::prepare,
         media::prepare,
         preview::prepare,
         export::prepare,
-        setup::prepare,
     ] {
         builder = group(builder);
     }
