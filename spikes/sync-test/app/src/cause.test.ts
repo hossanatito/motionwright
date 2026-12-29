@@ -31,6 +31,7 @@ const report = (runs: CauseRun[], more: Partial<CauseReport> = {}): CauseReport 
   startedAt: "2026-12-29T14:00:00.000Z",
   machine,
   refreshHz: 60,
+  keptAwake: true,
   rounds: 5,
   seconds: 60,
   checks: { now: { argument: false, powerEfficient: true, decoder: hardware, decodeMs: 4 }, software: { argument: true, powerEfficient: false, decoder: software, decodeMs: 9 } },
@@ -147,6 +148,11 @@ describe("causeText", () => {
     expect(text).toMatch(/Run 2, live graphics, software decoding \(FFmpegVideoDecoder, software\): no stop\. Decoded pictures a second: 29\.9\. Longest decode: 12 ms\./);
     expect(text).toMatch(/Run 3, .*not usable: The window was covered\./);
     expect(JSON.parse(text.slice(text.lastIndexOf("\n{") + 1))).toMatchObject({ version: 1, runs: [{ kind: "live" }, {}, {}] });
+  });
+
+  it("says when nothing kept the computer awake", () => {
+    expect(causeText(report([run("live")], { keptAwake: false }))).toMatch(/could not be kept awake/);
+    expect(causeText(report([run("live")]))).not.toMatch(/kept awake/);
   });
 
   it("lists short stops", () => {

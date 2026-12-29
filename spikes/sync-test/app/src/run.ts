@@ -69,7 +69,7 @@ export interface Test {
 }
 
 export const words = (error: unknown) => (error instanceof Error ? error.message : String(error));
-const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+export const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** The next refresh's time, or null after a second without one: a window that is not drawn gets none. */
 function nextRefresh(): Promise<number | null> {

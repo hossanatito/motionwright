@@ -63,8 +63,8 @@ export interface Host {
   taskDone(answer: string): Promise<void>;
   /** Keeps the computer awake and its screen on, or no longer. */
   keepAwake(on: boolean): Promise<void>;
-  /** Replaces what was saved of this session before. Returns where it is. */
-  saveCause(text: string): Promise<string>;
+  /** Replaces what was saved before of the same session, which is known by when it began. Returns where it is. */
+  saveCause(session: string, text: string): Promise<string>;
 }
 
 export interface CauseSize {
@@ -110,7 +110,7 @@ const app: Host = {
   nextTask: () => invoke("next_task"),
   taskDone: (answer) => invoke("task_done", { answer }),
   keepAwake: (on) => invoke("keep_awake", { on }),
-  saveCause: (text) => invoke("save_cause", { text }),
+  saveCause: (session, text) => invoke("save_cause", { session, text }),
 };
 
 export const host: Host = window.syncTestHost ?? app;

@@ -63,6 +63,8 @@ export interface CauseReport {
   startedAt: string;
   machine: Machine;
   refreshHz: number;
+  /** Whether Windows agreed to keep the computer awake and its screen on. */
+  keptAwake: boolean;
   rounds: number;
   /** How long each run is. */
   seconds: number;
@@ -178,6 +180,7 @@ export function causeText(report: CauseReport): string {
     "",
     ...conclude(report).map(withoutPaths),
     `${runs.length} of ${rounds * KINDS.length} runs were made.`,
+    ...(report.keptAwake ? [] : ["The computer could not be kept awake, so it may have slept or turned its screen off."]),
     "",
     ...causeLines(report),
     "",

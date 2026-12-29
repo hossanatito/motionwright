@@ -9,7 +9,7 @@ import type { CauseSize, Host } from "./host.ts";
 import { VideoLayer } from "./layers.ts";
 import { NO_TROUBLE, type Trouble, watchWindow } from "./measure.ts";
 import { type Decoder, decoderOf } from "./players.ts";
-import { type Manifest, type Progress, SETTLED_AT_FRAME, fitStage, graphicsChip, isVideo, keepFullRefresh, load, makeLayers, measureRefresh, play, readManifest, windowSettled, words } from "./run.ts";
+import { type Manifest, type Progress, SETTLED_AT_FRAME, fitStage, graphicsChip, isVideo, keepFullRefresh, load, makeLayers, measureRefresh, play, readManifest, wait, windowSettled, words } from "./run.ts";
 import { Sound } from "./sound.ts";
 import type { VideoEvent } from "./video-log.ts";
 
@@ -42,8 +42,15 @@ async function openRoom(host: Host, stage: HTMLElement): Promise<Room> {
   return { host, stage, manifest, sound, refreshHz };
 }
 
+/** This window may just have been brought back in place of the other one. */
+async function windowShown(): Promise<void> {
+  const giveUp = performance.now() + 10_000;
+  while (document.hidden && performance.now() < giveUp) await wait(50);
+}
+
 /** Does a task in this window. */
 export async function doTask(host: Host, stage: HTMLElement, task: Task, progress: Progress): Promise<DecoderCheck | CauseRun> {
+  await windowShown();
   room ??= openRoom(host, stage);
   const opened = await room.catch((error) => {
     room = null;
@@ -163,6 +170,7 @@ export async function findCause(host: Host, stage: HTMLElement, { rounds, second
     startedAt: new Date().toISOString(),
     machine: { cpu: "", gpu: "unknown", memoryGb: 0, os: "", webview: "", soundOutput: null, soundMuted: null, onBattery: null },
     refreshHz: 0,
+    keptAwake: false,
     rounds,
     seconds,
     checks: null,
@@ -171,9 +179,9 @@ export async function findCause(host: Host, stage: HTMLElement, { rounds, second
   };
   let savedTo: string | null = null;
   const save = async () => {
-    savedTo = await host.saveCause(causeText(report)).catch(() => savedTo);
+    savedTo = await host.saveCause(report.startedAt, causeText(report)).catch(() => savedTo);
   };
-  await host.keepAwake(true).catch(() => {});
+  report.keptAwake = await host.keepAwake(true).then(() => true, () => false);
   try {
     progress(0, "Finding out how this computer decodes the footage");
     report.machine.gpu = graphicsChip();

@@ -95,7 +95,7 @@ function showCause({ report, savedTo }: { report: CauseReport; savedTo: string |
   const saved = savedTo ? `Saved to ${savedTo}` : "";
   say(saved);
   find("#copy").onclick = () => copy(causeText(report)).then(() => say("Copied."), failed);
-  find("#save").onclick = () => host.saveCause(causeText(report)).then((path) => say(`Saved to ${path}`), failed);
+  find("#save").onclick = () => host.saveCause(report.startedAt, causeText(report)).then((path) => say(`Saved to ${path}`), failed);
   find("#again").onclick = async () => showCause(await cause(WHOLE_CAUSE));
   showScreen("result");
 }

@@ -16,6 +16,14 @@ fn main() {
         "watch_window_thread",
         "window_thread_wait",
         "finish",
+        "watch_players",
+        "player_events",
+        "software_argument",
+        "in_software_window",
+        "next_task",
+        "task_done",
+        "keep_awake",
+        "save_cause",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(commands))
         .expect("could not prepare the Tauri build");

@@ -165,7 +165,7 @@ async function runOnce({ material = MATERIAL, soundOutput = true, click = false,
             nextTask: () => window.syncTestNextTask(),
             taskDone: (answer) => window.syncTestTaskDone(answer),
             keepAwake: async (on) => void (window.syncTestAwake = [...(window.syncTestAwake ?? []), on]),
-            saveCause: (text) => window.syncTestSaveCause(text),
+            saveCause: (session, text) => window.syncTestSaveCause(text),
           };
         },
         { auto: !click, graphicPort: graphic.port, filesPort: filesServer.port, soundOutput, role, cause },
