@@ -162,6 +162,38 @@ describe("a video that is off", () => {
   });
 });
 
+// Only one picture comes for every seven or ten frames of the timeline, so a source frame is the
+// least that can be told apart.
+describe.each([0.1, 0.15, 0.2])("a video at %d times the speed", (speed) => {
+  const watch = (start: Start) => {
+    random = 1;
+    const video = new SimulatedVideo({ speed, noise: 0.5, ...start });
+    const places: number[] = [];
+    for (let at = 0; at < 60_000; at += 1000 / 60) {
+      video.refresh(at);
+      // In source frames.
+      places.push(video.aheadAt(at) * speed);
+    }
+    return { video, places };
+  };
+
+  test("is left alone while it is less than a source frame off", () => {
+    for (const off of [-0.6, -0.4, 0, 0.4, 0.6]) {
+      const { video } = watch({ ahead: off / speed });
+      expect(video.decisions, `${off}`).toEqual([]);
+    }
+  });
+
+  test("does not swing from one side of the clock to the other", () => {
+    for (const off of [-2.5, -1.2, 1.2, 2.5]) {
+      const { places } = watch({ ahead: off / speed });
+      const beyond = Math.max(...places.map((place) => place * -Math.sign(off)));
+      expect(beyond, `${off}`).toBeLessThan(0.6);
+      expect(Math.max(...places.slice(-600).map(Math.abs)), `${off}`).toBeLessThan(0.8);
+    }
+  });
+});
+
 describe("footage that stands still while it should play", () => {
   /** Stands still once, early on in a minute. */
   function hiccup(start: Start) {

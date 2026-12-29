@@ -1,6 +1,7 @@
 import { link, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { launchChrome, openPreview } from "@motionwright/engine-api/conformance";
+import { PAGE_PROBLEMS } from "@motionwright/engine-api/problems";
 import type { Browser } from "puppeteer-core";
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { hyperframes } from "../src/index.ts";
@@ -323,7 +324,9 @@ describe("a graphic that fails while it is drawn", () => {
     ],
   ])("stops the render, and is in the log: %s", async (name, script) => {
     const { rendering } = await draw(name, script);
-    await expect(rendering).rejects.toThrow(/^Frame [59] could not be drawn\. .*nothing/);
+    await expect(rendering).rejects.toThrow(
+      /^Frame [59] could not be drawn\. One of this graphic's scripts has an error( \(src\/index\.html, line \d+\))?\.$/,
+    );
     // Words from a graphic are kept apart, as the app's log file must not hold them.
     expect(project.graphicLogged.join("\n")).toMatch(/nothing/);
     expect(project.logged.join("\n")).not.toMatch(/nothing/);
@@ -373,7 +376,7 @@ describe("a script that fails only when the headline is empty", () => {
       `addEventListener("hf-seek", ({ detail }) => { if (detail.time === 0) { ${FAILS} } });`,
     ],
   ];
-  const MESSAGE = /^One of the graphic's scripts failed as it started\. .*nothing/;
+  const MESSAGE = /^One of this graphic's scripts has an error \(src\/index\.html, line \d+\)\.$/;
   const newOne = async (name: string, script: string) => {
     const folder = await project.changedGraphic(`empty headline ${name}`, (source) => {
       const changed = source.replace("const { side,", `${script}\n const { side,`);
@@ -421,7 +424,7 @@ describe("a script that fails only when the headline is empty", () => {
       await preview.waitForShown(5);
       expect(await preview.events()).toEqual([
         { type: "ready", length: 90 },
-        { type: "problem", message: expect.stringMatching(MESSAGE) },
+        { type: "problem", message: PAGE_PROBLEMS.script },
         { type: "shown", frame: 5 },
       ]);
     } finally {

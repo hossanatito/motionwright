@@ -2,14 +2,22 @@ import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { extname, join } from "node:path";
-import type { EngineContext, GraphicTarget } from "@motionwright/engine-api";
+import type { EngineContext, GraphicProblem, GraphicTarget } from "@motionwright/engine-api";
 import puppeteer, { type HTTPRequest, type Page } from "puppeteer-core";
 import { type Fault, ScriptFaults } from "./faults.ts";
+import { fileInside } from "./files.ts";
 import { type Job, throwIfCancelled } from "./job.ts";
 import { Loading } from "./loading.ts";
-import { ENTRY, fileInside } from "./page.ts";
+import { ENTRY } from "./page.ts";
 import { Patience } from "./patience.ts";
-import { ADDRESS, GraphicFault, type PageProblem, PlainError, pathOf } from "./problems.ts";
+import {
+  ADDRESS,
+  faultOfPage,
+  GraphicFault,
+  type PageProblem,
+  PlainError,
+  pathOf,
+} from "./problems.ts";
 
 /** What page/start.js offers in every page. */
 export interface GraphicPage {
@@ -27,6 +35,8 @@ export interface GraphicPage {
 /** A graphic that is ready to be drawn. */
 export interface OpenGraphic {
   page: Page;
+  /** The page's folder. */
+  root: string;
   faults: ScriptFaults;
   patience: Patience;
 }
@@ -95,7 +105,7 @@ export async function withGraphic<T>(
 ): Promise<T> {
   throwIfCancelled(job.signal);
   const loading = new Loading((text) => ctx.logGraphic(text));
-  const patience = new Patience(ctx, job.signal, loading);
+  const patience = new Patience(ctx, job.signal, loading, root);
   job.signal.addEventListener("abort", () => loading.end());
   // Chrome is ended by the signal and never asked to close, since on Windows it can agree to and
   // then stay. Nothing is lost, as its profile is thrown away.
@@ -163,8 +173,13 @@ export async function withGraphic<T>(
     const asking = () =>
       patience.wait(faults.all(), { during: "telling which script failed", late });
     const [fault] = problem?.kind === "script" ? await asking() : [];
-    if (problem) throw new GraphicFault(fault?.problem ?? problem);
-    return use({ page, faults, patience });
+    if (problem) throw await faultOfPage(fault?.problem ?? problem, root);
+    return use({ page, root, faults, patience });
+  };
+  const log = (error: unknown) => {
+    // The user is not told what the page or its scripts said.
+    if (error instanceof GraphicFault) ctx.logGraphic(inFull(error.problem));
+    throw error;
   };
   const gone = async () => {
     await ended;
@@ -176,29 +191,34 @@ export async function withGraphic<T>(
   };
   // Puppeteer does not always notice that Chrome has ended: opening a page then takes it 30
   // seconds to give up.
-  return Promise.race([work(), gone()]);
+  return Promise.race([work().catch(log), gone()]);
 }
 
 /** Fails if a script has failed already, even if the graphic can be drawn without it. */
-export async function checkStart({ faults, patience }: OpenGraphic): Promise<void> {
+export async function checkStart({ root, faults, patience }: OpenGraphic): Promise<void> {
   const during = "telling whether a script failed";
-  stopFor(await patience.wait(faults.thrown(), { during, late: () => NO_ANSWER }));
+  await stopFor(await patience.wait(faults.thrown(), { during, late: () => NO_ANSWER }), root);
 }
 
 /** Fails if a script has failed that no `drawFrame` stopped for. `frame` was the last one drawn. */
-export async function checkEnd({ faults, patience }: OpenGraphic, frame: number): Promise<void> {
+export async function checkEnd(
+  { root, faults, patience }: OpenGraphic,
+  frame: number,
+): Promise<void> {
   const during = "telling whether a script failed";
   const [fault] = await patience.wait(faults.all(), { during, late: () => tooLong(frame) });
-  stopFor(fault);
+  await stopFor(fault, root);
 }
 
 export const NO_ANSWER = "The graphic stopped answering. One of its scripts may never end.";
 
-function stopFor(fault: Fault | undefined): void {
-  if (!fault) return;
-  const { problem, during } = fault;
-  throw new GraphicFault({ ...problem, message: `${during} ${problem.message}` });
+async function stopFor(fault: Fault | undefined, root: string): Promise<void> {
+  if (fault) throw await faultOfPage(fault.problem, root, fault.during);
 }
+
+/** All that is known of a problem, for the graphic's own log. */
+const inFull = ({ message, file, line }: GraphicProblem) =>
+  `${message}${file ? ` (${file}${line ? `, line ${line}` : ""})` : ""}`;
 
 const tooLong = (frame: number) =>
   `Frame ${frame} took too long to draw. One of the graphic's scripts may never end.`;
@@ -211,8 +231,7 @@ const tooLong = (frame: number) =>
  * page. So the session of `ScriptFaults` stays attached until Chrome ends.
  */
 export async function drawFrame(
-  ctx: EngineContext,
-  { page, faults, patience }: OpenGraphic,
+  { page, root, faults, patience }: OpenGraphic,
   frame: number,
   { fast }: { fast: boolean },
 ): Promise<Uint8Array> {
@@ -225,11 +244,8 @@ export async function drawFrame(
   );
   const during = "drawing a frame";
   const problem = await patience.wait(drawing, { during, late, canGiveUp: true });
-  if (problem) {
-    ctx.logGraphic(problem.message);
-    throw new GraphicFault(problem);
-  }
-  stopFor(await patience.wait(faults.thrown(), { during, late }));
+  if (problem) throw await faultOfPage(problem, root, faults.during);
+  await stopFor(await patience.wait(faults.thrown(), { during, late }), root);
   const picture = page.screenshot({ omitBackground: true, optimizeForSpeed: fast });
   return patience.wait(picture, { during: "taking a picture of a frame", late, isChromes: true });
 }

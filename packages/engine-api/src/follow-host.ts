@@ -14,6 +14,7 @@ export function connectPreview(
   handlers: {
     onReady(length: number): void;
     onShown(frame: number): void;
+    /** The page's own words. Show what `ownSentence` in `problems.ts` makes of them. */
     onProblem(message: string): void;
   },
 ): { show(frame: number): void; close(): void } {

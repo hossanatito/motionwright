@@ -3,43 +3,26 @@ import { followHost, reportProblem } from "./follow-page.js";
 
 /** The same as in patience.ts, in milliseconds. */
 const LIMITS = { graphic: 15_000, computer: 90_000 };
-const TOO_BUSY =
-  "The computer was too busy to load the graphic in time. The graphic itself is probably all right. Try again when fewer programs are running.";
 /** How long a promise that was rejected may still be caught, as in faults.ts. */
 const CATCH_LIMIT = 250;
-const { ready, faults, rejected, rejection, length, show, giveUp, waitsForFiles, browser } =
+const { says, ready, faults, rejected, rejection, length, show, giveUp, waitsForFiles, browser } =
   window.motionwright;
 
-/** The message of a problem, with the file and line in the graphic's source if they are known. */
-const sentence = ({ message, url, line }) => {
-  const folder = new URL(".", location.href).href;
-  if (!url?.startsWith(folder)) return message;
-  const file = `src/${decoded(url.slice(folder.length))}`;
-  return `${message} (${file}${line ? `, line ${line}` : ""})`;
-};
-const decoded = (path) => {
-  try {
-    return decodeURIComponent(path);
-  } catch {
-    return path;
-  }
-};
-const failure = ({ during, problem }) => `${during} ${sentence(problem)}`;
+/** What the user is told. What a script said is in the description of the graphic. */
+const sentence = ({ kind, told }) => (kind === "script" ? says.script : told);
 
 let reported = 0;
-/** The first script to have thrown since this was last asked, if one has. */
-const newFault = () => {
-  const found = faults();
-  const fault = found[reported];
-  reported = found.length;
-  return fault;
+/** Whether a script has thrown since this was last asked. */
+const hasNewFault = () => {
+  const before = reported;
+  reported = faults().length;
+  return reported > before;
 };
 
 /** Reports a rejected promise if nothing catches it in time. */
 const watch = (promise) => {
   setTimeout(() => {
-    const fault = rejection(promise);
-    if (fault) reportProblem(failure(fault));
+    if (rejection(promise)) reportProblem(says.script);
   }, CATCH_LIMIT);
 };
 
@@ -52,7 +35,7 @@ const inTime = (step) => {
     // More has passed if the page or the computer slept, and then nobody was slow.
     spent[waitsForFiles() ? "computer" : "graphic"] += Math.min(now - last, 1000);
     last = now;
-    if (spent.computer > LIMITS.computer) giveUp(TOO_BUSY);
+    if (spent.computer > LIMITS.computer) giveUp(says.tooBusy);
     else if (spent.graphic > LIMITS.graphic) giveUp();
   }, 100);
   return step.finally(() => clearInterval(timer));
@@ -67,13 +50,11 @@ if (problem) {
     async showFrame(frame) {
       const problem = await inTime(show(frame));
       if (problem) throw new Error(sentence(problem));
-      const fault = newFault();
-      if (fault) throw new Error(failure(fault));
+      if (hasNewFault()) throw new Error(says.script);
     },
   });
   // What the graphic shows may still be of use, so the editor gets both.
-  const fault = newFault();
-  if (fault) reportProblem(failure(fault));
+  if (hasNewFault()) reportProblem(says.script);
   for (const promise of rejected()) watch(promise);
   window.addEventListener("unhandledrejection", ({ promise }) => watch(promise));
 }

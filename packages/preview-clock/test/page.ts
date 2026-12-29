@@ -117,6 +117,41 @@ function readStrip(picture: HTMLVideoElement | HTMLCanvasElement, strip: Strip):
   return bits.slice(1, -1).reduce<number>((frame, bit) => frame * 2 + bit, 0);
 }
 
+/** The sound outputs that the stage has opened. */
+const outputs: AudioContext[] = [];
+const { resume } = AudioContext.prototype;
+let isOutputStuck = false;
+globalThis.AudioContext = class extends AudioContext {
+  constructor(options?: AudioContextOptions) {
+    super(options);
+    outputs.push(this);
+  }
+  override resume(): Promise<void> {
+    return isOutputStuck ? new Promise(() => {}) : resume.call(this);
+  }
+};
+/** How many files are being fetched. */
+let fetching = 0;
+const { fetch: realFetch } = globalThis;
+globalThis.fetch = async (...args) => {
+  fetching++;
+  try {
+    const response = await realFetch(...args);
+    // The answer counts only once it has been read.
+    const bytes = await response.arrayBuffer();
+    const { status, headers } = response;
+    return new Response(bytes.byteLength > 0 ? bytes : null, { status, headers });
+  } finally {
+    fetching--;
+  }
+};
+const fetched = async () => {
+  do await new Promise((done) => setTimeout(done, 0));
+  while (fetching > 0);
+  // What was waiting for the last of them goes on first.
+  await new Promise((done) => setTimeout(done, 0));
+};
+
 let stage: Stage;
 let answers: Answers;
 const events: { event: string; payload: unknown; at: number }[] = [];
@@ -259,6 +294,18 @@ export const api = {
   letGo() {
     areAllHeld = false;
   },
+  /** What the sound output says of itself, or nothing if there is none. */
+  output: () => outputs.at(-1)?.state,
+  /** The sound output stops, and will not start again until it is let go. */
+  async stopOutput() {
+    isOutputStuck = true;
+    await outputs.at(-1)?.suspend();
+  },
+  letOutputGo() {
+    isOutputStuck = false;
+  },
+  /** All files that a video was made for, in that order. */
+  named,
   videosOf: (name: string) => named.filter((one) => one === name).length,
   /**
    * What a clip sounds like, computed without a sound output. Like the real thing it is seen to
@@ -269,18 +316,17 @@ export const api = {
     const sound = new ClipSound(context, Promise.resolve(new SoundFile(url)), clip, {
       framesPerSecond: 30,
       ramps: rampsOf(clip, track),
-      onLoad: () => {},
-      onProblem: () => events.push({ event: "sound", payload: "failed", at: 0 }),
+      onChange: () => {},
     });
     sound.prepare(from);
-    await new Promise((done) => setTimeout(done, 300));
+    await fetched();
     // The second `from` is heard after an eighth of a second.
     sound.play(0.125 - from, from);
     for (let at = 0.25; at < seconds; at += 0.25) {
       void context.suspend(at).then(async () => {
         sound.tick();
         // Fetching takes no time here, while this clock stands.
-        await new Promise((done) => setTimeout(done, 5));
+        await fetched();
         await context.resume();
       });
     }

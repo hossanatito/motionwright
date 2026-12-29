@@ -95,6 +95,35 @@ describe("the clock", () => {
     expect(clock.outputAt(41)).toBeCloseTo(3.004, 9);
   });
 
+  describe("after the computer has slept", () => {
+    const awake = (output: Output) => {
+      const clock = new PlayClock(output.read);
+      clock.startAt(1000, 0, 1);
+      for (let now = 1000; now < 5000; now += 250) {
+        expect(clock.hasLept(now)).toBe(false);
+        clock.position(now);
+      }
+      return clock;
+    };
+
+    test("says that it has lept, as the output's time stood still", () => {
+      for (const reports of [true, false]) {
+        const output = Object.assign(new Output(), { reports });
+        const clock = awake(output);
+        output.stopsAt = 5000;
+        expect(clock.hasLept(65_000)).toBe(true);
+      }
+      const silent = new PlayClock();
+      silent.startAt(1000, 0);
+      expect(silent.hasLept(1250)).toBe(false);
+      expect(silent.hasLept(61_250)).toBe(true);
+    });
+
+    test("does not say so of a window that was held up while the sound went on", () => {
+      expect(awake(new Output()).hasLept(65_000)).toBe(false);
+    });
+  });
+
   test("gives the moment of the output at which a second of the timeline is heard", () => {
     const clock = new PlayClock(new Output().read);
     clock.startAt(1000, 7, 2);

@@ -115,7 +115,6 @@ struct Description {
 #[derive(Deserialize)]
 struct Problem {
     severity: String,
-    message: String,
 }
 
 /// Every template of every engine that can be used.
@@ -259,9 +258,10 @@ async fn fill(
         failed
     })?;
     let mut problems = described.problems.iter();
-    if let Some(problem) = problems.find(|problem| problem.severity == "error") {
+    if problems.any(|problem| problem.severity == "error") {
+        // What it says of a problem can be what a script of the graphic said, so nobody sees it.
         log::error!("The engine finds fault with the graphic it made");
-        return Err(format!("{failed} {}", problem.message));
+        return Err(failed.into());
     }
     match described.length {
         Some(length) if length > 0 => Ok((length, described.settings)),
@@ -1072,11 +1072,11 @@ mod tests {
             ),
             (
                 json!({ "describe": broken }),
-                "The graphic could not be made. It is empty.",
+                "The graphic could not be made.",
             ),
             (
                 json!({ "describe": { "length": 90, "settings": [], "problems": [fault("Bad.")] } }),
-                "The graphic could not be made. Bad.",
+                "The graphic could not be made.",
             ),
             (
                 json!({ "describe": { "length": -5 } }),

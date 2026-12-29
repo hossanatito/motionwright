@@ -131,6 +131,7 @@ export type Setting =
 
 export interface GraphicProblem {
   severity: "error" | "warning";
+  /** For whoever mends the graphic. It can hold the graphic's own words, so the user is not shown it. */
   message: string;
   file?: string;
   line?: number;

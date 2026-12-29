@@ -13,6 +13,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Engine, RenderFormat, Size } from "@motionwright/engine-api";
+import { PAGE_PROBLEMS } from "@motionwright/engine-api/problems";
 import { afterAll, beforeAll, describe, expect, onTestFinished, test, vi } from "vitest";
 import { hyperframes } from "../src/index.ts";
 import { LIMITS } from "../src/patience.ts";
@@ -245,12 +246,15 @@ test("uses the fonts the app ships, in previews and in renders", async () => {
   expect(await readdir(join(root, "motionwright", "fonts"))).toEqual(["fonts.css", file]);
 });
 
-test("a picture that is missing stops the work and is named", async () => {
+test("a picture that is missing stops the work, and the graphic's log names it", async () => {
   const { target } = project;
+  project.logged.length = 0;
   for (const logo of ["media/gone.png", "../../secret.png"]) {
     const drawing = still("gone", { ...target, values: { logo } });
-    await expect(drawing).rejects.toThrow(`The picture "${logo}" is missing`);
+    await expect(drawing).rejects.toMatchObject({ message: PAGE_PROBLEMS.missing });
+    expect(project.graphicLogged.join("\n")).toContain(`The picture "${logo}" is missing`);
   }
+  expect(project.logged.join("\n")).not.toMatch(/gone|secret/);
 });
 
 // A graphic can come from someone else, and a link in it could show any file on this computer.
@@ -307,12 +311,25 @@ describe("links to other places on the disk", () => {
     expect(await readdir(project.ctx.workDir)).toEqual(before);
   });
 
+  test("are refused without their names if those could be a sentence", async () => {
+    const name = "Your licence has ended.png";
+    const link = (src: string) => symlink(join(outside, "secret.png"), join(src, name));
+    const folder = await linked("a link with words", link);
+    await expect(still("words", { folder })).rejects.toMatchObject({
+      message:
+        "A file of this graphic is a link to another place on the disk. Put a copy of it there instead.",
+    });
+  });
+
   test("a picture setting does not follow them out of its folder", async () => {
     const media = join(project.root, "media");
     await mkdir(media, { recursive: true });
     await symlink(outside, join(media, "link"), "junction");
     const logo = "media/link/secret.png";
-    await expect(still("link", { values: { logo } })).rejects.toThrow(`"${logo}" is missing`);
+    await expect(still("link", { values: { logo } })).rejects.toMatchObject({
+      message: PAGE_PROBLEMS.missing,
+    });
+    expect(project.graphicLogged.join("\n")).toContain(`"${logo}" is missing`);
   });
 });
 

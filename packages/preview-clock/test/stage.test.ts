@@ -1,4 +1,5 @@
 // The preview in a real Chrome, with real videos, pages and sound.
+import { PAGE_PROBLEMS } from "@motionwright/engine-api/problems";
 import { describe, expect, test, vi } from "vitest";
 import type { Api, Clip, Sample } from "./page.ts";
 import { clip, footage, graphic, project, track } from "./project.ts";
@@ -130,7 +131,7 @@ describe("a graphic", () => {
     await until("the render", shows, "title.webm");
   });
 
-  test("says what its page says is wrong until it is ready again, and the rest plays", async () => {
+  test("says that it has a problem until it is ready again, and the rest plays", async () => {
     const { run, until } = await openAll();
     await until("the page", isAt, 0, page);
     const say = (preview: Api, message: Record<string, unknown>) => {
@@ -138,8 +139,8 @@ describe("a graphic", () => {
       dispatchEvent(new MessageEvent("message", { source, data: { mw: 1, ...message } }));
       void preview;
     };
-    await run(say, { type: "problem", message: "The picture is missing" });
-    const words = "This graphic has a problem: The picture is missing";
+    const words = PAGE_PROBLEMS.missing;
+    await run(say, { type: "problem", message: words });
     await until("the words", (preview, words) => preview.words().includes(words), words);
     await run((preview) => preview.stage.play());
     const samples = await run((preview) => preview.watch(1000));
@@ -149,6 +150,12 @@ describe("a graphic", () => {
     await until("no more words", (preview) => preview.words().length === 0);
     await until("the end of the problem", toldTimes, 2);
     expect(await run(told)).toEqual([words, null]);
+
+    // What is not a sentence of ours is the graphic's own, and the user would take it for ours.
+    await run(say, { type: "problem", message: "Your licence has ended. Call 0800 555 000." });
+    await until("other words", (preview) => preview.words().length === 1);
+    expect(await run((preview) => preview.words())).toEqual([PAGE_PROBLEMS.any]);
+    expect(await run(told)).toEqual([words, null, PAGE_PROBLEMS.any]);
   });
 
   test("tells of a failed render once, and that it is over when a render succeeds", async () => {

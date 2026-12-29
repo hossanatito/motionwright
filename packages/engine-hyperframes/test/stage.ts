@@ -8,8 +8,9 @@ import type { Setting, Size } from "@motionwright/engine-api";
 import { launchChrome, testContext } from "@motionwright/engine-api/conformance";
 import type { Page } from "puppeteer-core";
 import type { GraphicPage } from "../src/browser.ts";
+import { fileInside } from "../src/files.ts";
 import { hyperframes } from "../src/index.ts";
-import { buildPage, fileInside } from "../src/page.ts";
+import { buildPage } from "../src/page.ts";
 import { FRAME_RATE, readPixels, withLog } from "./tools.ts";
 
 // Draws the starter graphics in one Chrome that stays open, and measures what is on the page.

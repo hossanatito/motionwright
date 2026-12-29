@@ -21,6 +21,14 @@ const JUMP_FROM_SECONDS = 1;
  */
 const CORRECT_FROM_FRAMES = 0.75;
 
+/** This much of that is left when a correction ends. */
+const CORRECTED_AT_FRAMES = 0.1;
+/**
+ * Slower than this, one picture stays for so many frames of the timeline that only its own length
+ * is a fair measure of how far off it is. Its time is then exact enough to need no average.
+ */
+const SLOW_BELOW = 0.25;
+
 /** One frame says little, because it can only come with a refresh. These are averaged. */
 const FRAMES_NEEDED = 3;
 const FRAMES_AVERAGED = 6;
@@ -56,6 +64,8 @@ export class Steering {
   /** A frame that is due comes with the next refresh: on average half of one later. */
   readonly #usualDelay: number;
   readonly #stillAfterMs: number;
+  /** For how many frames of the timeline a picture stays, in a slow video. Otherwise 1. */
+  readonly #unit: number;
   /** The other videos on the screen, which this one also stays close to. */
   readonly #group: ReadonlySet<Steering>;
   /** Announced, but not on the screen yet. */
@@ -89,6 +99,7 @@ export class Steering {
     this.#framesPerSecond = framesPerSecond;
     this.#usualDelay = framesPerSecond / refreshHz / 2;
     this.#stillAfterMs = Math.max(STILL_AFTER_MS, (3 * 1000) / (framesPerSecond * speed));
+    this.#unit = speed < SLOW_BELOW ? 1 / speed : 1;
     this.#group = group;
   }
 
@@ -183,9 +194,11 @@ export class Steering {
   ): number | "seek" {
     this.#average = undefined;
     if (this.#jumping) return rate;
-    const average = () =>
-      this.#recent.reduce((sum, shown) => sum + aheadOf(shown), 0) / this.#recent.length;
-    const jumpFrom = JUMP_FROM_SECONDS * this.#framesPerSecond;
+    const average = () => {
+      const last = this.#unit > 1 ? this.#recent.slice(-1) : this.#recent;
+      return last.reduce((sum, shown) => sum + aheadOf(shown), 0) / last.length;
+    };
+    const jumpFrom = this.#jumpFrom;
 
     if (this.#judging) {
       // The first frame after a jump can stand alone for a while. Another jump now would only do
@@ -208,7 +221,7 @@ export class Steering {
       // It still shows its newest frame, so that is how far behind it really is.
       return this.#rateFor(newest.frame - position + this.#usualDelay, rate);
     }
-    if (this.#recent.length < FRAMES_NEEDED) {
+    if (this.#recent.length < (this.#unit > 1 ? 1 : FRAMES_NEEDED)) {
       // Until there are enough, `currentTime` is good only for noticing that a video is far off.
       return Math.abs(claimedAhead) > jumpFrom ? "seek" : rate;
     }
@@ -220,12 +233,20 @@ export class Steering {
     return 1;
   }
 
+  get #jumpFrom(): number {
+    return Math.max(JUMP_FROM_SECONDS * this.#framesPerSecond, 3 * this.#unit);
+  }
+
   #rateFor(ahead: number, rate: number): number | "seek" {
     const off = Math.abs(ahead);
-    if (off > JUMP_FROM_SECONDS * this.#framesPerSecond) return "seek";
-    if (off > HURRY_FROM_SECONDS * this.#framesPerSecond) return ahead > 0 ? 1 - HURRY : 1 + HURRY;
-    const isStillOff = (rate > 1 && ahead < -0.1) || (rate < 1 && ahead > 0.1);
-    return off >= CORRECT_FROM_FRAMES || isStillOff ? nudge(ahead) : 1;
+    if (off > this.#jumpFrom) return "seek";
+    const hurryFrom = HURRY_FROM_SECONDS * this.#framesPerSecond;
+    if (off > (this.#unit > 1 ? Math.max(hurryFrom, 2 * this.#unit) : hurryFrom)) {
+      return ahead > 0 ? 1 - HURRY : 1 + HURRY;
+    }
+    const enough = CORRECTED_AT_FRAMES * this.#unit;
+    const isStillOff = (rate > 1 && ahead < -enough) || (rate < 1 && ahead > enough);
+    return off >= CORRECT_FROM_FRAMES * this.#unit || isStillOff ? nudge(ahead) : 1;
   }
 
   /**
@@ -236,7 +257,8 @@ export class Steering {
     for (const other of this.#group) {
       if (other === this || other.#average === undefined) continue;
       const apart = Math.abs(ahead - other.#average);
-      if (apart >= CORRECT_FROM_FRAMES && Math.abs(ahead) >= Math.abs(other.#average)) return true;
+      if (apart >= CORRECT_FROM_FRAMES * this.#unit && Math.abs(ahead) >= Math.abs(other.#average))
+        return true;
     }
     return false;
   }

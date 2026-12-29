@@ -79,7 +79,7 @@ async function drawFrames(
     await checkStart(graphic);
     for (let frame = from; frame < to; frame++) {
       throwIfCancelled(job.signal);
-      await take(await drawFrame(ctx, graphic, frame, { fast }));
+      await take(await drawFrame(graphic, frame, { fast }));
     }
     await checkEnd(graphic, to - 1);
   });

@@ -14,6 +14,7 @@ const TYPES: Record<string, string> = {
   ".js": "text/javascript",
   ".mp4": "video/mp4",
   ".png": "image/png",
+  ".svg": "image/svg+xml",
   ".wav": "audio/wav",
   ".webm": "video/webm",
 };
