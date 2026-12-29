@@ -167,6 +167,24 @@ describe("moving", () => {
     }
   });
 
+  test("takes the transitions off clips that go onto a sound track together", () => {
+    const pair = (start: number, length: number) =>
+      make({
+        footage: [clip(1, 0, 90), clip(2, start, 60, { transitionIn: { matte: id(710), length } })],
+      });
+    const touching = after(pair(90, 15), moveClips(pair(90, 15), [id(1), id(2)], 0, -1));
+    expect(touching.tracks[0]?.clips).toHaveLength(2);
+    expect(find(touching, 2)?.transitionIn).toBeNull();
+    // Without the transition the two would lie on each other, so they stay where pictures are.
+    expect(moveClips(pair(75, 15), [id(1), id(2)], 0, -1)).toBeUndefined();
+    const later = after(pair(75, 15), moveClips(pair(75, 15), [id(1), id(2)], 10, -1));
+    expect(place(later, 1)?.[0]).toBe(10);
+    expect(later.tracks[0]?.clips).toEqual([]);
+    // One of the two leaves the other, so it can go.
+    const alone = after(pair(75, 15), moveClips(pair(75, 15), [id(2)], 0, -1));
+    expect(alone.tracks[0]?.clips).toHaveLength(1);
+  });
+
   test("ends a transition whose clips no longer meet, and keeps one that still holds", () => {
     const joined = make({
       footage: [

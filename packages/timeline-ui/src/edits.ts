@@ -1,6 +1,7 @@
 // Turns what the user does on the timeline into edits. Everything here only calculates: a function
 // takes the project as it is and answers with a request, or with nothing when nothing would change.
 // The rules an edit has to pass are in `docs/agreements/project-format.md`.
+import { preview } from "./preview.ts";
 import type {
   Clip,
   ClipId,
@@ -54,52 +55,6 @@ function sourceLength(project: Project, clip: Clip): number {
 
 // ---- Making a request ----
 
-/** The project as it will be after the edits, as far as the timeline shows it. */
-export function preview(project: Project, edits: readonly Edit[]): Project {
-  let { tracks } = project;
-  const change = (clipId: ClipId, how: (clip: Clip) => Clip | undefined) => {
-    tracks = tracks.map((track) =>
-      track.clips.some(({ id }) => id === clipId)
-        ? {
-            ...track,
-            clips: track.clips.flatMap((clip) => (clip.id === clipId ? (how(clip) ?? []) : clip)),
-          }
-        : track,
-    );
-  };
-  for (const edit of edits) {
-    switch (edit.type) {
-      case "removeClip":
-        change(edit.clipId, () => undefined);
-        break;
-      case "moveClip": {
-        const { trackId, start } = edit;
-        const clip = tracks.flatMap(({ clips }) => clips).find(({ id }) => id === edit.clipId);
-        if (!clip) break;
-        change(edit.clipId, () => undefined);
-        tracks = tracks.map((track) =>
-          track.id === trackId ? { ...track, clips: [...track.clips, { ...clip, start }] } : track,
-        );
-        break;
-      }
-      case "trimClip": {
-        const { type: _, clipId, ...changes } = edit;
-        change(clipId, (clip) => ({ ...clip, ...changes }));
-        break;
-      }
-      case "updateClip": {
-        const { type: _, clipId, ...changes } = edit;
-        change(clipId, (clip) => ({ ...clip, ...changes }) as Clip);
-        break;
-      }
-      case "setTransition":
-        change(edit.clipId, (clip) => ({ ...clip, transitionIn: edit.transition }));
-        break;
-    }
-  }
-  return { ...project, tracks };
-}
-
 /**
  * A request of these edits, with what has to change along with them: fades that no longer fit into
  * their clip, and transitions whose clips meet in another way, or no longer do.
@@ -121,8 +76,8 @@ function request(project: Project, label: string, edits: Edit[]): EditRequest | 
       const before = track.clips.filter((other) => other.start < clip.start).map(endOf);
       const overlap = Math.max(-1, ...before) - clip.start;
       const fitting = overlap > 0 ? overlap : Math.min(length, clip.length);
-      if (overlap >= 0 && fitting === length) continue;
-      const transition = overlap < 0 ? null : { matte, length: fitting };
+      if (overlap >= 0 && fitting === length && track.kind !== "sound") continue;
+      const transition = track.kind === "sound" || overlap < 0 ? null : { matte, length: fitting };
       repairs.push({ type: "setTransition", clipId: clip.id, transition });
     }
   }
@@ -197,6 +152,16 @@ export function planMove(
     track.clips.filter(({ id }) => ids.has(id)).map((clip) => ({ track, index, clip })),
   );
   const earliest = Math.min(...moving.map(({ clip }) => clip.start));
+  /** On a sound track there is no transition that lets two of them lie on each other. */
+  const isMixed = moving.some(({ index, clip }) =>
+    moving.some(
+      (other) =>
+        other.index === index &&
+        other.clip !== clip &&
+        other.clip.start <= clip.start &&
+        endOf(other.clip) > clip.start,
+    ),
+  );
   const label = moving.length === 1 ? "Move clip" : `Move ${moving.length} clips`;
 
   /** The ranges of `by` at which a clip would lie on another one, joined and in order. */
@@ -228,6 +193,7 @@ export function planMove(
     if (moving.length === 0) return undefined;
     const fits = moving.every(({ index, clip }) => {
       const track = project.tracks[index + tracksUp];
+      if (tracksUp !== 0 && isMixed && track?.kind === "sound") return false;
       return track && canHold(project, track, clip);
     });
     const up = fits ? tracksUp : 0;

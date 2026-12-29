@@ -3,6 +3,7 @@ export type { Note } from "./clip-view.tsx";
 export { wordsOf } from "./clip-view.tsx";
 export { loadPeaks } from "./drawing.ts";
 export * from "./edits.ts";
+export { type Content, preview, withEdits } from "./preview.ts";
 export {
   type Direction,
   type Dragged,
