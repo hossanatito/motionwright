@@ -5,9 +5,9 @@ import { join } from "node:path";
 import type { EngineContext, RenderRequest } from "@motionwright/engine-api";
 import { launchChrome, openPreview } from "@motionwright/engine-api/conformance";
 import type { Browser } from "puppeteer-core";
-import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { hyperframes } from "../src/index.ts";
-import { LIMITS } from "../src/patience.ts";
+import { LIMITS, Patience, type Waiting } from "../src/patience.ts";
 import { neverCancelled, newProject, readPixels, run } from "./tools.ts";
 
 // Faults on the machine rather than in a graphic: programs that do not stop, and busy files. The
@@ -20,8 +20,8 @@ const TOO_BUSY =
 const ENDLESS = "The graphic did not finish loading. One of its scripts may never end.";
 /** What the limits are when a test does not make them shorter. */
 const REAL_LIMITS = { ...LIMITS };
-/** A graphic has less time than something `LATE` takes to come, in milliseconds. */
-const SHORT = { graphic: 5000, computer: 60_000 };
+/** A graphic has only so long in some tests, which is less than something `LATE` takes to come. */
+const SHORT = 5000;
 const LATE = 8000;
 
 const { chrome, disk, ffmpeg } = vi.hoisted(() => ({
@@ -41,7 +41,8 @@ const { chrome, disk, ffmpeg } = vi.hoisted(() => ({
   /**
    * While `busy`, nothing can be deleted. The file `slow` takes a moment to begin to be written.
    * One whose name ends in `silent` is not read once Chrome runs, or only `late` milliseconds later
-   * if that is not 0. `asked` is told of each before it is read.
+   * if that is not 0. `held` is called as that begins and `given` as it ends, and `asked` is told of
+   * each file before it is read.
    * `full` names what fails for lack of room.
    */
   disk: {
@@ -50,6 +51,8 @@ const { chrome, disk, ffmpeg } = vi.hoisted(() => ({
     begun: () => {},
     silent: "",
     late: 0,
+    held: () => {},
+    given: () => {},
     asked: (_file: string) => {},
     full: "",
   },
@@ -85,7 +88,9 @@ vi.mock("node:fs/promises", async (original) => {
     readFile: async (...args: Parameters<typeof real.readFile>) => {
       disk.asked(String(args[0]));
       if (chrome.last && disk.silent && String(args[0]).endsWith(disk.silent)) {
+        disk.held();
         await new Promise((done) => disk.late && setTimeout(done, disk.late));
+        disk.given();
       }
       return real.readFile(...args);
     },
@@ -132,6 +137,41 @@ vi.mock("puppeteer-core", async (original) => {
   return { default: { launch } };
 });
 
+// A test makes a limit shorter only once it has come to the point that it is about. A computer that is
+// slow to start Chrome or to open the page would otherwise use up the time before that.
+
+/**
+ * What the plugin waits for now. `began` is when that began, and `counted` when it last began to count
+ * the computer's time: for the loading, and again for each frame.
+ */
+const step: { patience?: Patience; began: number; counted: number } = { began: 0, counted: 0 };
+/** Is told of each thing that the plugin begins to wait for. */
+let onStep = (_during: string) => {};
+const { wait, restart } = Patience.prototype;
+Patience.prototype.restart = function (this: Patience, doing) {
+  step.counted = performance.now();
+  restart.call(this, doing);
+};
+Patience.prototype.wait = function <T>(this: Patience, work: Promise<T>, waiting: Waiting) {
+  step.began = performance.now();
+  if (step.patience !== this) step.counted = step.began;
+  step.patience = this;
+  onStep(waiting.during);
+  return wait.call(this, work, waiting) as Promise<T>;
+};
+
+/** Gives the computer `LATE` from now on, whatever it has used before. */
+function hurryComputer(): void {
+  LIMITS.computer = performance.now() - step.counted + LATE;
+}
+
+/** Gives the graphic so long from now on for what it does now, whatever it has used before. */
+function hurryGraphic(time = SHORT): void {
+  LIMITS.graphic = performance.now() - step.began + time;
+}
+
+const restoreLimits = () => void Object.assign(LIMITS, REAL_LIMITS);
+
 let project: Awaited<ReturnType<typeof newProject>>;
 let ctx: EngineContext;
 let request: RenderRequest;
@@ -153,6 +193,12 @@ beforeAll(async () => {
 
 afterAll(() => project.remove());
 
+beforeEach(() => {
+  // What comes late must not count as the graphic's time, and what never comes as the computer's.
+  disk.held = () => (disk.late ? hurryGraphic() : hurryComputer());
+  disk.given = restoreLimits;
+});
+
 afterEach(() => {
   chrome.ignores = "";
   chrome.last = undefined;
@@ -162,7 +208,8 @@ afterEach(() => {
   disk.slow = "";
   disk.silent = "";
   disk.late = 0;
-  Object.assign(LIMITS, REAL_LIMITS);
+  restoreLimits();
+  onStep = () => {};
   disk.asked = () => {};
   disk.full = "";
   ffmpeg.stuck = false;
@@ -368,12 +415,11 @@ test("a frame waits for a picture that comes late, and not for one that never co
     const output = join(project.root, "silent.mov");
     const values = { logo };
     const whole = { ...request, folder, output, values };
-    Object.assign(LIMITS, SHORT);
+    restoreLimits();
     disk.late = LATE;
     const late = hyperframes.render(ctx, whole, neverCancelled());
     await expect(late).resolves.toEqual({ frames: 10 });
 
-    LIMITS.computer = LATE;
     disk.late = 0;
     const never = hyperframes.render(ctx, whole, neverCancelled());
     await expect(never).rejects.toThrow(/^The computer was too busy to draw the graphic in time\./);
@@ -385,13 +431,27 @@ test("a frame waits for a picture that comes late, and not for one that never co
 
 test("the log says how far a graphic got when one of its files never comes", async () => {
   disk.silent = "slow.png";
-  LIMITS.computer = LATE;
+  // Only once the page has read all the rest, as the log tells of that too.
+  let hasRead: Promise<void> | undefined;
+  const read = async () => {
+    const isRead = async () => {
+      const pages = (await chrome.last?.pages()) ?? [];
+      const page = pages.find((page) => page.url().includes("graphic."));
+      return (await page?.evaluate("document.readyState")) === "interactive";
+    };
+    await vi.waitUntil(isRead, { timeout: 60_000, interval: 200 });
+    hurryComputer();
+  };
+  disk.held = () => {
+    hasRead = read();
+  };
   const folder = await project.changedGraphic("never loads", (source) =>
     source.replace('<img id="logo"', '<img src="slow.png" /><img id="logo"'),
   );
   await writeFile(join(folder, "src", "slow.png"), "a picture");
   const describing = hyperframes.describe(ctx, { folder, frameRate: request.frameRate });
   await expect(describing).rejects.toThrow(TOO_BUSY);
+  await hasRead;
   // The log says how far it got, without the names of the graphic's files.
   const log = project.logged.join("\n");
   expect(log).toMatch(/did not load in time/);
@@ -405,7 +465,11 @@ test("the log says how far a graphic got when one of its files never comes", asy
   expect(log).toContain("0 held more than once");
   expect(log).toContain("Chrome's network part answers");
   expect(log).toMatch(/This is Chrome\/\d+\.|This is HeadlessChrome\/\d+\./);
-  expect(log).toMatch(/after 0\.\d s of its own time and [89]\.\d s of the computer's/);
+  const used = log.match(/after 0\.\d s of its own time and (\d+\.\d) s of the computer's/)?.[1];
+  // It gives up as soon as the limit is over, give or take a moment.
+  const over = Number(used) - LIMITS.computer / 1000;
+  expect(over).toBeGreaterThan(-0.1);
+  expect(over).toBeLessThan(2);
   expect(log).toMatch(/The page was asked for after \d+\.\d s/);
   expect(log).not.toContain("slow.png");
   expect(project.graphicLogged.join("\n")).toContain("slow.png");
@@ -413,7 +477,6 @@ test("the log says how far a graphic got when one of its files never comes", asy
 
 test("a page that gives odd answers does not change what the user is told", async () => {
   disk.silent = "slow.png";
-  LIMITS.computer = LATE;
   const odd = `Object.defineProperty(document, "readyState", { get() { const a = {}; a.a = a; return a } })`;
   const folder = await project.changedGraphic("odd", (source) =>
     source.replace("<head>", `<head><script>${odd}</script><img src="slow.png" />`),
@@ -441,7 +504,6 @@ describe("a computer that is slow for a while", () => {
     ["page", "index.html"],
     ["file", "more.js"],
   ])("does not stop a good graphic whose %s comes late", async (what, silent) => {
-    Object.assign(LIMITS, SHORT);
     Object.assign(disk, { silent, late: LATE });
     expect(await described(`late ${what}`, MORE)).toMatchObject({ length: 90, problems: [] });
   });
@@ -450,26 +512,37 @@ describe("a computer that is slow for a while", () => {
     ["page", "index.html"],
     ["file", "more.js"],
   ])("is what is to blame when the %s never comes, and not the graphic", async (what, silent) => {
-    LIMITS.computer = LATE;
     disk.silent = silent;
     await expect(described(`no ${what}`, MORE)).rejects.toThrow(TOO_BUSY);
   });
 
   test("is not to blame for a script that never ends", async () => {
-    Object.assign(LIMITS, SHORT);
-    Object.assign(disk, { silent: "index.html", late: LATE });
+    Object.assign(disk, { silent: "index.html", late: LATE, given: () => hurryGraphic() });
     expect(await described("late endless", "<script>for (;;);</script>")).toEqual(FAULT);
   });
 
   test("is not to blame for it either where Chrome cannot tell what a page uses", async () => {
-    Object.assign(LIMITS, SHORT);
+    LIMITS.graphic = SHORT;
     chrome.cannotMeasure = true;
     expect(await described("not measured", "<script>for (;;);</script>")).toEqual(FAULT);
   });
 
   test("does not hold up a render for ever, but it may be a little slow in every frame", async () => {
-    Object.assign(LIMITS, { ...SHORT, render: 5000 });
+    // Of each frame, what takes the computer over `SHORT` counts, and all of them share this.
+    const forAll = 5000;
+    // What a slow computer takes in each frame before it asks for the picture comes on top.
+    let before = 0;
+    let frameBegan = 0;
+    onStep = (during) => {
+      if (during === "drawing a frame") frameBegan ||= performance.now();
+    };
     disk.silent = "slow.png";
+    disk.held = () => {
+      // The page can ask for the first one while it loads.
+      if (!frameBegan) return;
+      before += performance.now() - frameBegan;
+      Object.assign(LIMITS, { graphic: SHORT, render: forAll + before });
+    };
     const folder = await project.changedGraphic("slow frames", (source) =>
       source.replace(
         "const { side,",
@@ -483,13 +556,17 @@ describe("a computer that is slow for a while", () => {
     let drawn = 0;
     const progress = (done: number) => {
       drawn = done;
+      frameBegan = performance.now();
     };
     const render = (late: number) => {
       disk.late = late;
+      before = 0;
+      frameBegan = 0;
       const job = { ...neverCancelled(), progress };
       return hyperframes.render(ctx, { ...request, folder, to: 4 }, job);
     };
-    await expect(render(2500)).resolves.toEqual({ frames: 4 });
+    // Together these take more than the computer may take for all of them, if it counted them as one.
+    await expect(render(3500)).resolves.toEqual({ frames: 4 });
     // Each comes well within the time that the computer has for one frame.
     await expect(render(LATE)).rejects.toThrow(
       /^The computer was too busy to draw the graphic in time\./,
@@ -500,13 +577,13 @@ describe("a computer that is slow for a while", () => {
 
   // The page takes no file while a script runs, not even the rest of itself.
   test("is not to blame for a file that a script which never ends keeps out", async () => {
-    Object.assign(LIMITS, SHORT);
+    LIMITS.graphic = SHORT;
     const head = '<img src="more.js" /><script>for (;;);</script>';
     expect(await described("kept out", head)).toEqual(FAULT);
   });
 
   test("is not to blame for a page that asks for one file after another", async () => {
-    Object.assign(LIMITS, SHORT);
+    LIMITS.graphic = SHORT;
     const head = `<script>
       let count = 0;
       const next = () => {
@@ -522,7 +599,9 @@ describe("a computer that is slow for a while", () => {
 
   // Chrome reads no more of it than it needs for now, and so never says that it has come.
   test("is not to blame for a long sound beside something that never comes", async () => {
-    Object.assign(LIMITS, SHORT);
+    onStep = (during) => {
+      if (during === "getting ready to be drawn") LIMITS.graphic = SHORT;
+    };
     const head = '<audio src="long.wav" preload="auto"></audio>';
     const folder = await project.changedGraphic("sound", (source) =>
       source.replace(FIRST, `${FIRST}${head}<script>window.__hfTimelinesBuilding = true</script>`),
@@ -542,9 +621,7 @@ describe("a computer that is slow for a while", () => {
       chrome.last = undefined;
       const cancel = new AbortController();
       const asked = new Promise<void>((done) => {
-        disk.asked = (file) => {
-          if (chrome.last && file.endsWith("index.html")) done();
-        };
+        disk.held = done;
       });
       const working = work(cancel.signal);
       await asked;
@@ -581,7 +658,6 @@ describe("a computer that is slow for a while", () => {
   test.skipIf(process.platform === "win32")(
     "does not stop a good graphic whose script works for long as Chrome stands still",
     async () => {
-      Object.assign(LIMITS, { ...SHORT, graphic: 12_000 });
       // The page's own clock stands still, so the script goes by the browser's.
       const script = `<script>
         console.warn("working");
@@ -592,6 +668,8 @@ describe("a computer that is slow for a while", () => {
       await vi.waitUntil(() => project.graphicLogged.some((line) => line.includes("working")), {
         timeout: 90_000,
       });
+      // Enough for the script, and not for what follows.
+      hurryGraphic(12_000);
       const wait = (time: number) => new Promise((done) => setTimeout(done, time));
       await wait(5000);
       const main = chrome.last?.process()?.pid ?? 0;
@@ -599,13 +677,13 @@ describe("a computer that is slow for a while", () => {
       process.kill(main, "SIGSTOP");
       await wait(16_000);
       goOn(main);
+      restoreLimits();
       expect(await describing).toMatchObject({ length: 90, problems: [] });
     },
   );
 
   // Windows has no signal that makes a program stand still.
   test.skipIf(process.platform === "win32")("does not stop a good render", async () => {
-    Object.assign(LIMITS, SHORT);
     let frozen: number[] = [];
     let resumed = new Promise<void>(() => {});
     const progress = async (done: number) => {
@@ -616,8 +694,10 @@ describe("a computer that is slow for a while", () => {
       };
       frozen = processInfo.filter(({ type }) => type === "renderer").map(({ id }) => id);
       for (const id of frozen) process.kill(id, "SIGSTOP");
+      hurryGraphic();
       resumed = new Promise((done) => setTimeout(done, LATE)).then(() => {
         for (const id of frozen) goOn(id);
+        restoreLimits();
       });
     };
     const output = join(project.root, "slow frames");
@@ -646,8 +726,8 @@ test.skipIf(process.platform === "win32")(
       if (!file.endsWith("more.js") || frozen) return;
       frozen = networkPartOf(chrome.last);
       process.kill(frozen, "SIGSTOP");
+      hurryComputer();
     };
-    LIMITS.computer = LATE;
     try {
       const describing = hyperframes.describe(ctx, { folder, frameRate: request.frameRate });
       await expect(describing).rejects.toThrow(TOO_BUSY);
