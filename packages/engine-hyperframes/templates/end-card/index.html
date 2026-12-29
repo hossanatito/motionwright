@@ -1,0 +1,260 @@
+<!doctype html>
+<!--
+  End card. The lower half of a sheet of card as large as the picture stands up, and the upper half
+  opens behind it, along the crease between headline and web address. All that is on it is in the
+  middle of the picture as a whole, so the crease moves up when there is no logo, and there is no gap.
+-->
+<html
+  lang="en"
+  data-composition-variables='[
+    { "id": "logo", "label": "Logo", "type": "image", "default": "" },
+    { "id": "headline", "label": "Headline", "type": "string", "default": "All aboard", "maxLength": 80 },
+    { "id": "web-address", "label": "Web address", "type": "string", "default": "elinferry.example", "maxLength": 80 },
+    { "id": "font", "label": "Font", "type": "font", "default": "Figtree" },
+    { "id": "text-colour", "label": "Text colour", "type": "color", "default": "#FFF4E0" },
+    { "id": "background-colour", "label": "Background colour", "type": "color", "default": "#A23A31" }
+  ]'
+>
+  <head>
+    <meta charset="utf-8" />
+    <title>End card</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        overflow: hidden;
+      }
+      #stage {
+        /* A turn that starts heavily, goes a little past flat, and comes back to rest. */
+        --swing: linear(
+          0, 0.069, 0.223, 0.406, 0.582, 0.732, 0.848, 0.932, 0.987, 1.019, 1.034, 1.039, 1.036, 1.03,
+          1.023, 1.017, 1.011, 1.006, 1.003, 1.001, 1
+        );
+        position: relative;
+        width: 100vw;
+        height: 100vh;
+        overflow: hidden;
+        color: var(--text-colour);
+        font-family: var(--font), "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif;
+        font-synthesis: none;
+      }
+      /* A leaf starts a little past edge-on, where it cannot be seen. */
+      .turns {
+        backface-visibility: hidden;
+      }
+      /* Words: --size is their full size, and the script sets --fit so that they fit into max-width. */
+      .fit {
+        width: max-content;
+        font-size: calc(var(--size) * var(--fit, 1));
+        line-height: 1.12;
+        white-space: nowrap;
+        /* The space around words is the same whichever font they are in. */
+        text-box: trim-both cap alphabetic;
+      }
+      .fit.wraps {
+        white-space: normal;
+        overflow-wrap: anywhere;
+        text-wrap: balance;
+      }
+      /* Arabic letters reach higher and lower than the others do. */
+      .fit.arabic {
+        padding: 0.08em 0 0.14em;
+        line-height: 1.5;
+      }
+
+      #room {
+        position: absolute;
+        inset: 0;
+        perspective: 190vmin;
+      }
+      #card {
+        display: grid;
+        grid-template-rows: 1fr auto auto 1fr;
+        height: 100%;
+        transform-origin: 50% 100%;
+        transform-style: preserve-3d;
+        animation: stand 0.62s var(--swing) both;
+      }
+      .half {
+        position: relative;
+        display: grid;
+        grid-template-rows: subgrid;
+        padding: 0 7vw;
+        background: var(--paper);
+      }
+      #upper {
+        --paper: var(--background-colour);
+        grid-row: 1 / 3;
+        transform-origin: 50% 100%;
+        animation: open 0.78s var(--swing) 0.17s both;
+      }
+      #lower {
+        --paper: var(--second-tone);
+        grid-row: 3 / 5;
+        /* Goes a little under the upper half, so that no light comes through the crease. */
+        box-shadow: 0 -1px var(--paper);
+        animation: light 0.62s var(--swing) both;
+      }
+      .words {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+      }
+      #upper .words {
+        grid-row: 2;
+        gap: 6.5vmin;
+        padding-bottom: 6.5vmin;
+      }
+      #lower .words {
+        grid-row: 1;
+        padding-top: 5.5vmin;
+      }
+      #logo:not([src]) {
+        display: none;
+      }
+      #headline {
+        --size: 18vmin;
+        --most: 0.42;
+        max-width: 86vw;
+        font-weight: 800;
+        letter-spacing: -0.015em;
+      }
+      #headline.arabic {
+        letter-spacing: 0;
+      }
+      #lower .fit {
+        --size: 6.4vmin;
+        --most: 0.16;
+        max-width: 86vw;
+        font-weight: 500;
+      }
+      @keyframes stand {
+        from {
+          transform: rotateX(100deg);
+        }
+      }
+      @keyframes light {
+        from {
+          filter: brightness(0.4);
+        }
+      }
+      @keyframes open {
+        from {
+          transform: rotateX(100deg);
+          filter: brightness(0.4);
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="stage" data-composition-id="graphic" data-start="0" data-duration="__SECONDS__" data-width="1920" data-height="1080">
+      <div id="room">
+        <div id="card">
+          <div id="lower" class="half turns">
+            <div class="words"><div class="fit" data-var-text="web-address" dir="auto"></div></div>
+          </div>
+          <div id="upper" class="half turns">
+            <div class="words">
+              <img id="logo" data-var-src="logo" alt="" />
+              <div id="headline" class="fit" data-var-text="headline" dir="auto"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <script>
+      const values = window.__hyperframes.getVariables();
+      const stage = document.querySelector("#stage");
+      // A card in Arabic or Hebrew begins at the right.
+      const letters = `${values.headline} ${values["web-address"]}`.match(/\p{Letter}/u)?.[0] ?? "";
+      if (/[\p{Script=Arabic}\p{Script=Hebrew}]/u.test(letters)) stage.dir = "rtl";
+      /** How light a colour looks, from 0 to 1. */
+      const lightness = (colour) => {
+        const [r, g, b] = [1, 3, 5].map((at) => {
+          const value = Number.parseInt(colour.slice(at, at + 2), 16) / 255;
+          return value <= 0.04 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      // The paper on the other side of the crease is a little darker, or a little lighter: whichever makes
+      // the words on it stand out more, unless the paper is nearly black or white already.
+      const paper = lightness(values["background-colour"]);
+      const darker = lightness(values["text-colour"]) > paper ? paper > 0.02 : paper > 0.85;
+      const tone = `color-mix(in oklab, var(--background-colour), ${darker ? "#000 18%" : "#fff 30%"})`;
+      stage.style.setProperty("--second-tone", tone);
+      // Logos come in all proportions. All get about the same area, so that a wide one does not look
+      // larger than a square one, as long as they fit.
+      const logo = document.querySelector("#logo");
+      const fitLogo = () => {
+        if (logo.naturalWidth > 0) {
+          const shape = logo.naturalWidth / logo.naturalHeight;
+          const unit = Math.min(innerWidth, innerHeight) / 100;
+          const height = Math.min((22 * unit) / Math.sqrt(shape), 30 * unit, (innerWidth * 0.7) / shape);
+          logo.style.height = `${height}px`;
+          logo.style.width = `${height * shape}px`;
+        }
+        requestAnimationFrame(fitLogo);
+      };
+      requestAnimationFrame(fitLogo);
+
+      // Shared from here: all four starter graphics have this same part. It makes words fit. They shrink
+      // down to half their size, and only then take more lines.
+      const fitWords = (words) => {
+        const style = getComputedStyle(words);
+        // These are not changed by an animation, as a box measured on the screen would be.
+        const width = () => Number.parseFloat(style.width);
+        const height = () => Number.parseFloat(style.height);
+        words.classList.remove("wraps");
+        words.classList.toggle("arabic", /\p{Script=Arabic}/u.test(words.textContent));
+        words.style.width = "";
+        words.style.maxWidth = "none";
+        words.style.setProperty("--fit", 1);
+        const natural = width();
+        words.style.maxWidth = "";
+        const room = Number.parseFloat(style.maxWidth);
+        let fit = Math.min(1, (room / natural) * 0.998);
+        if (fit < 0.5) {
+          fit = 0.5;
+          words.classList.add("wraps");
+        }
+        words.style.setProperty("--fit", fit);
+        if (fit > 0.5) return;
+        // Only the longest words in the widest fonts get here.
+        const most = innerHeight * Number.parseFloat(style.getPropertyValue("--most"));
+        while (height() > most && fit > 0.1) {
+          fit *= 0.94;
+          words.style.setProperty("--fit", fit);
+        }
+        // A box around several lines is as wide as it may be. This finds the width that they need.
+        const tall = height();
+        let [narrow, wide] = [0, width()];
+        while (wide - narrow > 1) {
+          const middle = (narrow + wide) / 2;
+          words.style.width = `${middle}px`;
+          if (height() > tall || words.scrollWidth > middle + 1) narrow = middle;
+          else wide = middle;
+        }
+        words.style.width = `${Math.ceil(wide)}px`;
+      };
+      const everyFit = document.querySelectorAll(".fit");
+      for (const words of everyFit) {
+        // Without its words, a leaf is not there either.
+        const empty = !String(values[words.dataset.varText]).trim();
+        if (empty) (words.closest(".leaf") ?? words).hidden = true;
+      }
+      let fitted = "";
+      // This runs for each frame that is drawn. Fonts and words may come later than this script.
+      const beforeFrame = () => {
+        const fonts = [...document.fonts].filter(({ status }) => status === "loaded").length;
+        const state = [fonts, innerWidth, innerHeight, ...[...everyFit].map((e) => e.textContent)];
+        if (state.join("\n") !== fitted) {
+          fitted = state.join("\n");
+          everyFit.forEach(fitWords);
+        }
+        requestAnimationFrame(beforeFrame);
+      };
+      requestAnimationFrame(beforeFrame);
+      // to here.
+    </script>
+  </body>
+</html>

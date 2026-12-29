@@ -1,0 +1,478 @@
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { openPreview } from "@motionwright/engine-api/conformance";
+import { settingProblems } from "@motionwright/engine-api/settings";
+import type { Page } from "puppeteer-core";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
+import { hyperframes } from "../src/index.ts";
+import {
+  faultsIn,
+  openStage,
+  SHAPES,
+  type Shape,
+  STARTERS,
+  type Stage,
+  type StarterId,
+  type Values,
+} from "./stage.ts";
+import { FRAME_RATE, neverCancelled, readPixels } from "./tools.ts";
+
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
+let stage: Stage;
+beforeAll(async () => {
+  stage = await openStage();
+});
+afterAll(() => stage?.close());
+
+/** The settings of the plan, in its order: id, name for people, type, and choices. */
+const SETTINGS: Record<StarterId, [string, string, string, string[]?][]> = {
+  "opening-title": [
+    ["headline", "Headline", "text"],
+    ["second-line", "Second line", "text"],
+    ["font", "Font", "font"],
+    ["text-colour", "Text colour", "colour"],
+    ["accent-colour", "Accent colour", "colour"],
+    ["position", "Position", "choice", ["left", "centre"]],
+  ],
+  "name-label": [
+    ["name", "Name", "text"],
+    ["role", "Role", "text"],
+    ["font", "Font", "font"],
+    ["text-colour", "Text colour", "colour"],
+    ["panel-colour", "Panel colour", "colour"],
+    ["side", "Side", "choice", ["left", "right"]],
+  ],
+  "call-out": [
+    ["text", "Text", "text"],
+    ["font", "Font", "font"],
+    ["text-colour", "Text colour", "colour"],
+    ["panel-colour", "Panel colour", "colour"],
+    ["corner", "Corner", "choice", ["top-left", "top-right", "bottom-left", "bottom-right"]],
+  ],
+  "end-card": [
+    ["logo", "Logo", "image"],
+    ["headline", "Headline", "text"],
+    ["web-address", "Web address", "text"],
+    ["font", "Font", "font"],
+    ["text-colour", "Text colour", "colour"],
+    ["background-colour", "Background colour", "colour"],
+  ],
+};
+
+const FONTS = [
+  "Unbounded",
+  "Caveat",
+  "Courier Prime",
+  "Sofia Sans Extra Condensed",
+  "Gloock",
+  "Cairo",
+  "Fredoka",
+  "Figtree",
+];
+
+/** What people may type. Each goes into every text setting at once, but for the last. */
+const WORDS = {
+  "the defaults": undefined,
+  "80 characters":
+    "The long way round the islands, from the first boat at six to the last at eight.",
+  "one word of 40 letters": "Donaudampfschifffahrtselektrizitaetenhau",
+  emoji: "Six ☀️ on the water 🚢 with the family 👨‍👩‍👧 🎉",
+  Arabic: "رحلة الصباح إلى الجزيرة مع أول قارب",
+  "an empty second line": "",
+};
+
+const textsOf = (id: StarterId) =>
+  stage.settings[id].flatMap((setting) => (setting.type === "text" ? [setting] : []));
+
+/** The words that must be on the picture: those given, and the defaults of the others. */
+const wordsWith = (id: StarterId, values: Values): Values =>
+  Object.fromEntries(
+    textsOf(id).map((setting) => [setting.id, values[setting.id] ?? setting.default]),
+  );
+
+const ALL = STARTERS.flatMap(({ id, seconds }) =>
+  (Object.keys(SHAPES) as Shape[]).map((shape) => ({ id, shape, last: seconds * 30 - 1 })),
+);
+/** The first frame on which nothing may move any more. */
+const STILL = 30;
+
+/** The fonts that Chrome has really drawn the words of a page with. */
+async function fontsUsed(page: Page) {
+  const cdp = await page.createCDPSession();
+  await cdp.send("DOM.enable");
+  await cdp.send("CSS.enable");
+  const { root } = await cdp.send("DOM.getDocument");
+  const request = { nodeId: root.nodeId, selector: "[data-var-text]" };
+  const used = new Map<string, { familyName: string; isCustomFont: boolean }>();
+  for (const nodeId of (await cdp.send("DOM.querySelectorAll", request)).nodeIds) {
+    const { fonts } = await cdp.send("CSS.getPlatformFontsForNode", { nodeId });
+    for (const font of fonts) used.set(font.familyName, font);
+  }
+  await cdp.detach();
+  return [...used.values()];
+}
+
+describe.each(STARTERS)("$id, as the engine tests ask", ({ id, seconds }) => {
+  const length = seconds * 30;
+
+  test("has the length and the settings of the plan, and no problem", () => {
+    const { settings, problems, length: found } = stage.descriptions[id] ?? {};
+    expect(problems).toEqual([]);
+    expect(found).toBe(length);
+    expect(settingProblems(stage.settings[id])).toEqual([]);
+    expect(
+      settings?.map((setting) => [
+        setting.id,
+        setting.label,
+        setting.type,
+        ...(setting.type === "choice" ? [setting.options.map(({ value }) => value)] : []),
+      ]),
+    ).toEqual(SETTINGS[id]);
+    for (const text of textsOf(id)) {
+      expect(text.default, text.id).toMatch(/\S/);
+      expect(text.maxLength, text.id).toBeGreaterThanOrEqual(80);
+    }
+  });
+
+  test("previews in an isolated page, with nothing from outside its folder", async () => {
+    const { ctx, browser, folderOf, root } = stage;
+    const size = { width: 640, height: 360 };
+    const target = { folder: folderOf(id), projectFolder: root, values: {}, size };
+    const prepared = await hyperframes.preparePreview(ctx, { ...target, frameRate: FRAME_RATE });
+    const preview = await openPreview(browser, prepared, size);
+    try {
+      await preview.waitForReady();
+      await preview.show(12);
+      await preview.waitForShown(12);
+      expect(await preview.events()).toEqual([
+        { type: "ready", length },
+        { type: "shown", frame: 12 },
+      ]);
+      expect(preview.refused).toEqual([]);
+    } finally {
+      await preview.close();
+    }
+  });
+
+  test("draws a frame the same whichever was drawn before it", async () => {
+    await stage.withStarter({ id, shape: "square" }, async ({ show, picture }) => {
+      await show(9);
+      const nine = Buffer.from(await picture());
+      await show(length - 1);
+      const last = Buffer.from(await picture());
+      await show(9);
+      expect(nine.equals(last)).toBe(false);
+      expect(nine.equals(Buffer.from(await picture()))).toBe(true);
+    });
+  });
+
+  test("has the same layout at twice the size, in a still of the plugin's own", async () => {
+    const { ctx, folderOf, root } = stage;
+    const shape = id === "name-label" ? "tall" : "wide";
+    const size = SHAPES[shape];
+    const target = { folder: folderOf(id), projectFolder: root, values: {}, size };
+    const [once, twice] = await Promise.all(
+      ([1, 2] as const).map(async (scale) => {
+        const output = join(root, `${id}-${scale}.png`);
+        const request = { ...target, scale, frameRate: FRAME_RATE, frame: length - 1, output };
+        await hyperframes.still(ctx, request, neverCancelled());
+        return readPixels(ctx, output, size.width * scale);
+      }),
+    );
+    if (!once || !twice) throw new Error("no pictures");
+    expect([once.height, twice.height]).toEqual([size.height, size.height * 2]);
+    let apart = 0;
+    let points = 0;
+    let empty = 0;
+    for (let y = 4; y < size.height; y += 9) {
+      for (let x = 4; x < size.width; x += 9) {
+        const [small, large] = [once.at(x, y), twice.at(x * 2, y * 2)];
+        points++;
+        if (small[3] === 0) empty++;
+        if (small.some((value, at) => Math.abs(value - (large[at] as number)) > 40)) apart++;
+      }
+    }
+    // Only the edges of letters may differ.
+    expect(apart / points).toBeLessThan(0.02);
+    // The footage shows through all but the end card, which hides it wholly.
+    if (id === "end-card") expect(empty).toBe(0);
+    else expect(empty / points).toBeGreaterThan(0.5);
+  });
+});
+
+describe.concurrent.each(ALL)("$id in the $shape picture", ({ id, shape, last }) => {
+  const kind = STARTERS.findIndex((starter) => starter.id === id);
+  const turn = Object.keys(SHAPES).indexOf(shape) + kind;
+
+  test.each(Object.entries(WORDS).map(([name, words], at) => ({ name, words, at })))(
+    "holds $name",
+    async ({ name, words, at }) => {
+      const texts = textsOf(id);
+      const values: Values = {};
+      if (name === "an empty second line") {
+        // The call-out has no second line. Without its only one it must draw nothing at all.
+        values[(texts[1] ?? texts[0])?.id ?? ""] = "";
+      } else if (words !== undefined) {
+        for (const text of texts) values[text.id] = words;
+      }
+      // The defaults are drawn as they are; the others also try every font and choice in turn.
+      if (at > 0) {
+        values.font = FONTS[(at * 3 + turn) % FONTS.length] as string;
+        for (const setting of stage.settings[id]) {
+          if (setting.type !== "choice") continue;
+          values[setting.id] = setting.options[(at + turn) % setting.options.length]?.value ?? "";
+        }
+      }
+
+      await stage.withStarter({ id, shape, values }, async ({ page, measure }) => {
+        const frames = [];
+        for (let frame = STILL; frame < last; frame += 5) frames.push(frame);
+        const layouts = await measure(...frames, last);
+        const faults = layouts.flatMap(({ frame, layout }) =>
+          faultsIn(layout, wordsWith(id, values)).map((fault) => `frame ${frame}: ${fault}`),
+        );
+        expect(faults, JSON.stringify(values)).toEqual([]);
+        expect(
+          layouts.map(({ frame }) => frame),
+          "the frames on which something has moved",
+        ).toEqual([STILL]);
+
+        // Drawn from the fonts that come with the app, so that it looks the same on every computer.
+        const fonts = await fontsUsed(page);
+        const system = fonts.filter(({ isCustomFont }) => !isCustomFont).map((f) => f.familyName);
+        if (name === "emoji") expect(system).toEqual([expect.stringMatching(/emoji/i)]);
+        else expect(system, JSON.stringify(values)).toEqual([]);
+        if (name === "Arabic") expect(fonts.map((f) => f.familyName)).toContain("Cairo");
+      });
+    },
+  );
+
+  test("is finished after its first second", async () => {
+    await stage.withStarter({ id, shape }, async ({ show, picture }) => {
+      await show(STILL);
+      const early = Buffer.from(await picture());
+      await show(last);
+      expect(early.equals(Buffer.from(await picture()))).toBe(true);
+    });
+  });
+});
+
+test.each(STARTERS)("$id shrinks words to half their size, and only then wraps", async ({ id }) => {
+  const sizes = async (words: string) => {
+    const values = Object.fromEntries(textsOf(id).map((text) => [text.id, words]));
+    return stage.withStarter({ id, shape: "tall", values }, async ({ measure }) => {
+      const [drawn] = await measure(STILL);
+      return drawn?.layout.texts ?? [];
+    });
+  };
+  const long = WORDS["80 characters"];
+  const full = await sizes("Hi");
+  const all = [];
+  for (let end = 8; end <= long.length; end += 12) all.push(sizes(long.slice(0, end).trim()));
+  let shrunk = 0;
+  for (const texts of await Promise.all(all)) {
+    for (const [at, { setting, fontSize, lines }] of texts.entries()) {
+      const share = fontSize / (full[at]?.fontSize ?? 0);
+      if (lines > 1) expect(share, `${setting} on ${lines} lines`).toBeCloseTo(0.5, 2);
+      else expect(share, `${setting} on one line`).toBeGreaterThanOrEqual(0.499);
+      if (lines === 1 && share < 0.95) shrunk++;
+    }
+  }
+  expect(shrunk).toBeGreaterThan(0);
+});
+
+test("80 of the widest letters in the widest font still fit", async () => {
+  await Promise.all(
+    ALL.map(({ id, shape, last }) => {
+      const words = "W".repeat(80);
+      const values: Values = { font: "Unbounded" };
+      for (const text of textsOf(id)) values[text.id] = words;
+      return stage.withStarter({ id, shape, values }, async ({ measure }) => {
+        for (const { layout } of await measure(last)) {
+          expect(faultsIn(layout, wordsWith(id, values)), `${id}, ${shape}`).toEqual([]);
+        }
+      });
+    }),
+  );
+});
+
+describe("the end card's logo", () => {
+  const draw = async (shape: Shape, logo: string) =>
+    stage.withStarter({ id: "end-card", shape, values: { logo } }, async ({ measure }) => {
+      const [{ layout } = { layout: undefined }] = await measure(119);
+      if (!layout) throw new Error("nothing was measured");
+      expect(faultsIn(layout, wordsWith("end-card", {}))).toEqual([]);
+      const boxes = [
+        ...layout.things.map(({ box }) => box),
+        ...layout.texts.flatMap((t) => t.runs),
+      ];
+      const top = Math.min(...boxes.map((box) => box.top));
+      const bottom = Math.max(...boxes.map((box) => box.bottom));
+      const height = layout.picture.bottom;
+      return { logos: layout.things, above: top / height, below: 1 - bottom / height };
+    });
+
+  test.each(Object.keys(SHAPES) as Shape[])(
+    "leaves no hole when there is none: %s",
+    async (shape) => {
+      const { logos, above, below } = await draw(shape, "");
+      expect(logos).toEqual([]);
+      expect(Math.abs(above - below), `${above} above, ${below} below`).toBeLessThan(0.06);
+    },
+  );
+
+  test.each([
+    ["wide", 1600, 200],
+    ["tall", 200, 1600],
+    ["square", 24, 24],
+  ])("fits in when it is %s, whatever its size", async (name, width, height) => {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="#fff"/></svg>`;
+    await writeFile(join(stage.folderOf("end-card"), `${name}.svg`), svg);
+    for (const shape of Object.keys(SHAPES) as Shape[]) {
+      const { logos, above, below } = await draw(shape, `${name}.svg`);
+      const [{ box } = { box: { left: 0, right: 0, top: 0, bottom: 0 } }] = logos;
+      const drawn = { width: box.right - box.left, height: box.bottom - box.top };
+      expect(drawn.width / drawn.height, "its proportions").toBeCloseTo(width / height, 1);
+      expect(Math.max(drawn.width, drawn.height), "its longer side").toBeGreaterThan(100);
+      expect(Math.abs(above - below), `${above} above, ${below} below`).toBeLessThan(0.06);
+    }
+  });
+});
+
+describe("words stay readable", () => {
+  test.each([
+    ["light words", "#FFF4E0", { white: "#FFFFFF", "a pale sky": "#C9DDEA", black: "#000000" }],
+    ["dark words", "#14283A", { white: "#FFFFFF", black: "#000000" }],
+    ["words of a middle colour", "#C8553D", { "the same colour": "#C8553D" }],
+  ])("the opening title: %s", async (_name, colour, footage) => {
+    const values = { "text-colour": colour, "second-line": "" };
+    const drawing = { id: "opening-title", shape: "wide", values } as const;
+    await stage.withStarter(drawing, async ({ page, show, picture }) => {
+      await show(119);
+      const png = Buffer.from(await picture()).toString("base64");
+      for (const [name, ground] of Object.entries(footage)) {
+        // 3 to 1 is what large letters need.
+        const contrast = await page.evaluate(edgeContrast, png, ground, colour);
+        expect(contrast, `over ${name}`).toBeGreaterThan(3);
+      }
+    });
+  });
+
+  test("the second line, on any accent colour", async () => {
+    const accents = ["#FFD27D", "#000000", "#FFFFFF", "#808080", "#1D3B53", "#FF0000", "#00A040"];
+    for (const accent of accents) {
+      const contrast = await stage.withStarter(
+        { id: "opening-title", shape: "wide", values: { "accent-colour": accent } },
+        async ({ page, show }) => {
+          await show(119);
+          return page.evaluate(leafContrast, "second-line");
+        },
+      );
+      expect(contrast, accent).toBeGreaterThan(4.5);
+    }
+  });
+
+  test.each([
+    ["name-label", ["name", "role"]],
+    ["call-out", ["text"]],
+    ["end-card", ["headline", "web-address"]],
+  ] as [StarterId, string[]][])("%s has a ground of its own under all words", async (id, texts) => {
+    await stage.withStarter({ id, shape: "wide" }, async ({ page, show }) => {
+      await show(89);
+      for (const text of texts) {
+        expect(await page.evaluate(leafContrast, text), text).toBeGreaterThan(4.5);
+      }
+    });
+  });
+});
+
+/**
+ * Runs in the page. The contrast of the letters with what is just outside their edges, when the
+ * picture lies over footage of one colour. A twentieth of the edges may be worse than this.
+ */
+async function edgeContrast(png: string, footage: string, colour: string): Promise<number> {
+  const bytes = Uint8Array.from(atob(png), (letter) => letter.charCodeAt(0));
+  const image = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+  const { width, height } = image;
+  const context = new OffscreenCanvas(width, height).getContext("2d");
+  if (!context) throw new Error("no canvas");
+  // First alone, to find the letters; then over the footage, as a viewer sees them.
+  context.drawImage(image, 0, 0);
+  const alone = context.getImageData(0, 0, width, height).data;
+  context.fillStyle = footage;
+  context.fillRect(0, 0, width, height);
+  context.drawImage(image, 0, 0);
+  const seen = context.getImageData(0, 0, width, height).data;
+
+  const wanted = [1, 3, 5].map((at) => Number.parseInt(colour.slice(at, at + 2), 16));
+  const isLetter = (x: number, y: number) => {
+    const at = (y * width + x) * 4;
+    return (
+      (alone[at + 3] as number) > 250 &&
+      wanted.every((value, part) => Math.abs((alone[at + part] as number) - value) < 6)
+    );
+  };
+  const light = (rgb: number[]) => {
+    const [r = 0, g = 0, b = 0] = rgb.map((value) =>
+      value <= 10 ? value / 3294.6 : ((value / 255 + 0.055) / 1.055) ** 2.4,
+    );
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const letters = light(wanted);
+  const found: number[] = [];
+  // How far outside the letter's edge to look, in pixels: past its smoothed edge, and no further.
+  const near = 4;
+  for (let y = near; y < height - near; y += 2) {
+    for (let x = near; x < width - near; x++) {
+      if (isLetter(x, y) || !isLetter(x - near, y) === !isLetter(x + near, y)) continue;
+      if (isLetter(x - near + 1, y) || isLetter(x + near - 1, y)) continue;
+      const at = (y * width + x) * 4;
+      const ground = light([...seen.slice(at, at + 3)]);
+      found.push((Math.max(letters, ground) + 0.05) / (Math.min(letters, ground) + 0.05));
+    }
+  }
+  if (found.length < 500) throw new Error(`only ${found.length} edges found`);
+  return found.sort((a, b) => a - b)[Math.floor(found.length / 20)] as number;
+}
+
+/** Runs in the page. The contrast of some words with the leaf they are on. */
+function leafContrast(setting: string): number {
+  const context = new OffscreenCanvas(1, 1).getContext("2d", { willReadFrequently: true });
+  const words = document.querySelector(`[data-var-text="${setting}"]`);
+  if (!context || !words) throw new Error(`no ${setting}`);
+  const light = (colour: string) => {
+    context.clearRect(0, 0, 1, 1);
+    context.fillStyle = colour;
+    context.fillRect(0, 0, 1, 1);
+    const [r = 0, g = 0, b = 0, opacity] = context.getImageData(0, 0, 1, 1).data;
+    if (opacity !== 255) return undefined;
+    const [red = 0, green = 0, blue = 0] = [r, g, b].map((value) =>
+      value <= 10 ? value / 3294.6 : ((value / 255 + 0.055) / 1.055) ** 2.4,
+    );
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+  };
+  const ink = light(getComputedStyle(words).color);
+  if (ink === undefined) throw new Error("the words are see-through");
+  const { left, right, top, bottom } = words.getBoundingClientRect();
+  for (const below of document.elementsFromPoint((left + right) / 2, (top + bottom) / 2)) {
+    const ground = light(getComputedStyle(below).backgroundColor);
+    if (ground === undefined) continue;
+    return (Math.max(ink, ground) + 0.05) / (Math.min(ink, ground) + 0.05);
+  }
+  return 0;
+}
+
+test("the part that all four share is the same in each", async () => {
+  const shared = await Promise.all(
+    STARTERS.map(async ({ id }) => {
+      const page = await readFile(
+        new URL(`../templates/${id}/index.html`, import.meta.url),
+        "utf8",
+      );
+      return page.match(/\/\/ Shared from here[\s\S]*\/\/ to here\./)?.[0];
+    }),
+  );
+  expect(shared[0]).toMatch(/requestAnimationFrame/);
+  expect(new Set(shared).size).toBe(1);
+});
