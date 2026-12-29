@@ -4,13 +4,13 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { EngineContext, Setting, Size } from "@motionwright/engine-api";
+import type { Setting, Size } from "@motionwright/engine-api";
 import { launchChrome, testContext } from "@motionwright/engine-api/conformance";
 import type { Page } from "puppeteer-core";
 import type { GraphicPage } from "../src/browser.ts";
 import { hyperframes } from "../src/index.ts";
 import { buildPage, fileInside } from "../src/page.ts";
-import { FRAME_RATE } from "./tools.ts";
+import { FRAME_RATE, withLog } from "./tools.ts";
 
 // Draws the starter graphics in one Chrome that stays open, and measures what is on the page.
 
@@ -47,11 +47,11 @@ export async function openStage() {
   const root = await mkdtemp(join(tmpdir(), "mw-starters-"));
   const workDir = join(root, "work");
   await mkdir(workDir);
-  const ctx: EngineContext = {
+  const ctx = withLog({
     ...testContext(),
     fontsDir: fileURLToPath(new URL("../fonts/", import.meta.url)),
     workDir,
-  };
+  });
   const folderOf = (id: StarterId) => join(root, "graphics", id);
   const settings = {} as Record<StarterId, Setting[]>;
   const descriptions = await Promise.all(

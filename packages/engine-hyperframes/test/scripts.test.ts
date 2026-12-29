@@ -184,13 +184,9 @@ describe("a script in a file that fails", () => {
         const files = { [SCRIPT_FILE]: script };
         const target = await newGraphic(`${name.slice(0, 5)} ${way}`, { body }, files);
         const whole = `${STARTED} ${message} (src/part one.js, line 3)`;
-        project.logged.length = 0;
-        project.graphicLogged.length = 0;
         const { rendered, drawn, described, left } = await useAll(target);
-        // On Windows, this once took too long to load. The log says what it was waiting for.
-        const story = [way, ...project.logged, ...project.graphicLogged].join("\n");
-        expect(rendered, story).toMatchObject({ status: "rejected", reason: { message: whole } });
-        expect(drawn, story).toMatchObject({ status: "rejected", reason: { message: whole } });
+        expect(rendered, way).toMatchObject({ status: "rejected", reason: { message: whole } });
+        expect(drawn, way).toMatchObject({ status: "rejected", reason: { message: whole } });
         expect(left).toEqual([]);
         const found = { severity: "error", message, file: "src/part one.js", line: 3 };
         expect(described).toEqual({ length: 30, settings: [], problems: [found] });
