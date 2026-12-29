@@ -29,6 +29,10 @@ const CORRECTED_AT_FRAMES = 0.1;
  */
 const SLOW_BELOW = 0.25;
 
+/** A hurry that has not brought it much nearer by then is given up for a while. */
+const HURRY_FOR_MS = 2000;
+const REST_FOR_MS = 10_000;
+
 /** One frame says little, because it can only come with a refresh. These are averaged. */
 const FRAMES_NEEDED = 3;
 const FRAMES_AVERAGED = 6;
@@ -57,6 +61,8 @@ export interface Moment {
   position: number;
   claimed: number;
   rate: number;
+  /** How much longer things take on this computer: see `RefreshRate`. */
+  slowness?: number;
 }
 
 export class Steering {
@@ -75,6 +81,11 @@ export class Steering {
   /** The frame on the screen, since the last jump. */
   #newest: Shown | undefined;
   #since = 0;
+  #slowness = 1;
+  /** The hurry that goes on: since when, and how far off it was then. */
+  #hurry: { since: number; off: number } | undefined;
+  /** Until then a hurry is of no use, because the last one brought it no nearer. */
+  #noHurryUntil = -Infinity;
   /** How far ahead the last frames were on average, unless that is unknown or being changed. */
   #average: number | undefined;
   /** Since a jump: too few frames have come to tell where it led. */
@@ -140,7 +151,8 @@ export class Steering {
   }
 
   /** The rate that the video should play at from now on, or "seek". Call it on every refresh. */
-  decide({ now, position, claimed, rate }: Moment): number | "seek" {
+  decide({ now, position, claimed, rate, slowness = 1 }: Moment): number | "seek" {
+    this.#slowness = slowness;
     /** How far ahead a frame was when it came on the screen. */
     const aheadOf = ({ frame, at }: Shown) =>
       frame - (position - ((now - at) / 1000) * this.#framesPerSecond) + this.#usualDelay;
@@ -169,7 +181,10 @@ export class Steering {
     this.#coming = this.#coming.filter(({ at }) => at > now);
     for (const one of shown) {
       if (one.at <= this.#since) continue;
-      if (this.#newest === undefined || one.at - this.#newest.at > this.#stillAfterMs) {
+      if (
+        this.#newest === undefined ||
+        one.at - this.#newest.at > this.#stillAfterMs * this.#slowness
+      ) {
         this.#evenSince = one.at;
         // The first frame after a jump can stand alone for long, and says nothing of the others.
         if (this.#judging) this.#recent = [];
@@ -181,7 +196,8 @@ export class Steering {
   }
 
   #playsEvenly(now: number): boolean {
-    const isMoving = this.#newest !== undefined && now - this.#newest.at <= this.#stillAfterMs;
+    const isMoving =
+      this.#newest !== undefined && now - this.#newest.at <= this.#stillAfterMs * this.#slowness;
     return isMoving && now - this.#evenSince >= EVEN_FOR_MS;
   }
 
@@ -204,7 +220,7 @@ export class Steering {
       // The first frame after a jump can stand alone for a while. Another jump now would only do
       // the same again, and could go on for ever.
       if (this.#recent.length < FRAMES_NEEDED) {
-        if (now - this.#since <= FLOWING_AFTER_MS) return rate;
+        if (now - this.#since <= FLOWING_AFTER_MS * this.#slowness) return rate;
         this.#missed++;
         return "seek";
       }
@@ -217,16 +233,22 @@ export class Steering {
     }
     // After a pause of the page the newest frame is old too, but then the next waits to be shown.
     const newest = this.#newest;
-    if (newest && now - newest.at > this.#stillAfterMs && this.#coming.length === 0) {
-      // It still shows its newest frame, so that is how far behind it really is.
-      return this.#rateFor(newest.frame - position + this.#usualDelay, rate);
+    if (
+      newest &&
+      now - newest.at > this.#stillAfterMs * this.#slowness &&
+      this.#coming.length === 0
+    ) {
+      // It still shows its newest frame, so that is how far behind it really is. To hurry is of use
+      // only when it plays again, so it is judged from then on.
+      this.#hurry = undefined;
+      return this.#rateFor(newest.frame - position + this.#usualDelay, rate, now);
     }
     if (this.#recent.length < (this.#unit > 1 ? 1 : FRAMES_NEEDED)) {
       // Until there are enough, `currentTime` is good only for noticing that a video is far off.
       return Math.abs(claimedAhead) > jumpFrom ? "seek" : rate;
     }
     const ahead = average();
-    const next = this.#rateFor(ahead, rate);
+    const next = this.#rateFor(ahead, rate, now);
     if (rate !== 1 || next !== 1) return next;
     if (this.#mustGiveWay(ahead)) return nudge(ahead);
     this.#average = ahead;
@@ -234,19 +256,33 @@ export class Steering {
   }
 
   get #jumpFrom(): number {
-    return Math.max(JUMP_FROM_SECONDS * this.#framesPerSecond, 3 * this.#unit);
+    const seconds = JUMP_FROM_SECONDS * Math.min(3, this.#slowness);
+    return Math.max(seconds * this.#framesPerSecond, 3 * this.#unit);
   }
 
-  #rateFor(ahead: number, rate: number): number | "seek" {
+  #rateFor(ahead: number, rate: number, now: number): number | "seek" {
     const off = Math.abs(ahead);
     if (off > this.#jumpFrom) return "seek";
     const hurryFrom = HURRY_FROM_SECONDS * this.#framesPerSecond;
     if (off > (this.#unit > 1 ? Math.max(hurryFrom, 2 * this.#unit) : hurryFrom)) {
-      return ahead > 0 ? 1 - HURRY : 1 + HURRY;
+      if (ahead > 0) return 1 - HURRY;
+      return this.#canHurry(off, now) ? 1 + HURRY : 1;
     }
+    this.#hurry = undefined;
     const enough = CORRECTED_AT_FRAMES * this.#unit;
     const isStillOff = (rate > 1 && ahead < -enough) || (rate < 1 && ahead > enough);
     return off >= CORRECT_FROM_FRAMES * this.#unit || isStillOff ? nudge(ahead) : 1;
+  }
+
+  /** To play faster takes more work, and a computer that is too slow only falls further behind. */
+  #canHurry(off: number, now: number): boolean {
+    if (now < this.#noHurryUntil) return false;
+    this.#hurry ??= { since: now, off };
+    if (now - this.#hurry.since < HURRY_FOR_MS) return true;
+    const helps = off < this.#hurry.off / 2;
+    this.#hurry = undefined;
+    if (!helps) this.#noHurryUntil = now + REST_FOR_MS;
+    return helps;
   }
 
   /**
@@ -290,22 +326,25 @@ export class Rescue {
     this.#inARow = 0;
   }
 
-  sawFrame(at: number): void {
-    this.#inARow = at - this.#lastAt < SOON_MS ? this.#inARow + 1 : 1;
+  sawFrame(at: number, slowness = 1): void {
+    this.#inARow = at - this.#lastAt < SOON_MS * slowness ? this.#inARow + 1 : 1;
     this.#lastAt = at;
     if (this.#inARow >= FRAMES_IN_A_ROW) this.#playedAt = at;
   }
 
   /** True once each time that a new video should take the place of this one. */
-  mustRenew(now: number): boolean {
-    if (now - this.#playedAt < RENEW_AFTER_MS || now - this.#renewedAt < RENEW_AGAIN_MS) {
+  mustRenew(now: number, slowness = 1): boolean {
+    if (
+      now - this.#playedAt < RENEW_AFTER_MS * slowness ||
+      now - this.#renewedAt < RENEW_AGAIN_MS * slowness
+    ) {
       return false;
     }
     this.#renewedAt = now;
     return true;
   }
 
-  isLost(now: number): boolean {
-    return now - this.#playedAt > LOST_AFTER_MS;
+  isLost(now: number, slowness = 1): boolean {
+    return now - this.#playedAt > LOST_AFTER_MS * slowness;
   }
 }

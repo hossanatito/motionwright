@@ -1,10 +1,22 @@
 // How often the window is drawn, and how to keep that up.
 
 const TIMES_KEPT = 60;
+/** With this many refreshes a second or more, the computer keeps up. */
+const ENOUGH_HZ = 30;
+/** Each refresh counts for this much of the average, so it takes a second or two to change. */
+const NEWEST_SHARE = 0.1;
+const MOST_SLOWNESS = 10;
 
 /** Measures how often the screen is refreshed. */
 export class RefreshRate {
   hz = 60;
+  /**
+   * How much longer things take than on a computer that keeps up with the preview, from 1 on. All
+   * limits of time are stretched by it, or a slow computer would be kept busy with rescues of what
+   * is only late.
+   */
+  slowness = 1;
+  #averageWait = 0;
   #waits: number[] = [];
   #last: number | undefined;
 
@@ -12,6 +24,9 @@ export class RefreshRate {
   saw(at: number): void {
     const wait = this.#last === undefined ? 0 : at - this.#last;
     this.#last = at;
+    this.#averageWait += (Math.min(wait, 1000) - this.#averageWait) * NEWEST_SHARE;
+    const slowness = (this.#averageWait * ENOUGH_HZ) / 1000;
+    this.slowness = Math.min(MOST_SLOWNESS, Math.max(1, slowness));
     // A longer wait is a pause of the page, and not a slow screen.
     if (wait <= 0 || wait > 50) return;
     this.#waits.push(wait);
