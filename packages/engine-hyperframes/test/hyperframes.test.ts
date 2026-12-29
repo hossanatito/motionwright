@@ -68,10 +68,11 @@ describe("what is in a rendered file", () => {
     const args = ["-v", "error", "-show_streams", "-of", "json", output];
     const { streams } = JSON.parse((await run(ctx.ffprobePath, args)).toString());
     expect(streams).toHaveLength(1);
-    expect({ color_range: undefined, ...streams[0] }).toMatchObject({
+    // ProRes is always "tv", and a .mov has no place to say so: older ffprobes leave it out.
+    const unsaid = format === "prores4444" ? { color_range: "tv" } : {};
+    expect({ ...unsaid, ...streams[0] }).toMatchObject({
       codec_type: "video",
-      // A .mov has no place for this one. ProRes is always "tv".
-      color_range: format === "prores4444" ? undefined : "tv",
+      color_range: "tv",
       color_space: "bt709",
       color_primaries: "bt709",
       color_transfer: "bt709",

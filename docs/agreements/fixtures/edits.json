@@ -737,6 +737,23 @@
       "accepted": false
     },
     {
+      "name": "Taking away a picture that a graphic names in large letters",
+      "request": {
+        "label": "Test",
+        "edits": [
+          { "type": "removeClip", "clipId": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a02" },
+          {
+            "type": "setGraphicValue",
+            "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01",
+            "settingId": "logo",
+            "value": "media/LOGO.PNG"
+          },
+          { "type": "removeMedia", "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c03" }
+        ]
+      },
+      "accepted": false
+    },
+    {
       "name": "Taking away a file that is not there",
       "request": {
         "label": "Test",

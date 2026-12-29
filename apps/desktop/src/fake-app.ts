@@ -33,7 +33,10 @@ export type AppEvents = {
 };
 
 export type FakeApp = App & {
-  /** Sends an event as Rust would, such as a save that failed, or files dropped on the window. */
+  /**
+   * Sends an event as Rust would, such as files dropped on the window. After a save that failed,
+   * the project cannot be saved, nor closed without `discard`, until one is sent that worked.
+   */
   send<Name extends keyof AppEvents>(event: Name, payload: AppEvents[Name]): void;
 };
 
@@ -64,6 +67,8 @@ export function createFakeApp({
   firstLaunch?: boolean;
 } = {}): FakeApp {
   const listeners = new Map<string, Set<(payload: never) => void>>();
+  /** Why the project cannot be saved, if it cannot. */
+  let failure: string | undefined;
   const send: FakeApp["send"] = (event, payload) => {
     for (const listener of [...(listeners.get(event) ?? [])]) listener(payload as never);
   };
@@ -89,7 +94,9 @@ export function createFakeApp({
     ],
   ]);
   type Step = { label: string; before: Document; after: Document };
-  let open: { folder: string; now: Document; done: Step[]; undone: Step[] } | undefined;
+  let open:
+    | { folder: string; now: Document; done: Step[]; undone: Step[]; copied: Set<string> }
+    | undefined;
   let revision = 0;
 
   const opened = () => {
@@ -97,10 +104,19 @@ export function createFakeApp({
     return open;
   };
   const state = (): ProjectState => {
-    const { folder, now, done, undone } = opened();
+    const { folder, now, done, undone, copied } = opened();
     const undo = done.at(-1)?.label ?? null;
     const redo = undone.at(-1)?.label ?? null;
-    return structuredClone({ revision, folder, ...now, problems: findProblems(now), undo, redo });
+    const { project } = now;
+    const clips = project.tracks.flatMap((track) => track.clips);
+    const listed = new Set([
+      ...copied,
+      ...clips.map(({ source }) => (source.type === "graphic" ? source.graphicId : undefined)),
+      ...clips.map(({ transitionIn }) => transitionIn?.matte),
+    ]);
+    const graphics = now.graphics.filter(({ id }) => listed.has(id));
+    const problems = findProblems(now);
+    return structuredClone({ revision, folder, project, graphics, problems, undo, redo });
   };
   /** Tells the window what the project is now. */
   const changed = () => {
@@ -113,7 +129,14 @@ export function createFakeApp({
     send("saveChanged", { state: "saving" });
     disk.set(folder, { ...now, openedAt: disk.get(folder)?.openedAt ?? Date.now() });
     await step();
-    send("saveChanged", { state: "saved" });
+    if (failure === undefined) send("saveChanged", { state: "saved" });
+    else send("saveChanged", { state: "failed", reason: failure });
+  };
+  /** Closes the project, unless it cannot be saved. */
+  const close = () => {
+    if (open && failure !== undefined) throw new Error(failure);
+    open = undefined;
+    waiting.length = 0;
   };
   const goTo = (document: Document) => {
     opened().now = document;
@@ -129,10 +152,11 @@ export function createFakeApp({
   const openFolder = (folder: string) => {
     const found = disk.get(folder);
     if (!found) throw new Error("There is no project in this folder.");
+    if (open?.folder !== folder) close();
     const { project, graphics } = found;
     disk.delete(folder);
     disk = new Map([[folder, { project, graphics, openedAt: Date.now() }], ...disk]);
-    open = { folder, now: { project, graphics }, done: [], undone: [] };
+    open = { folder, now: { project, graphics }, done: [], undone: [], copied: new Set() };
     waiting.length = 0;
     return changed();
   };
@@ -233,7 +257,13 @@ export function createFakeApp({
   let exported = false;
 
   return {
-    send,
+    send(event, payload) {
+      if (event === "saveChanged") {
+        const status = payload as AppEvents["saveChanged"];
+        failure = status.state === "failed" ? status.reason : undefined;
+      }
+      send(event, payload);
+    },
     onHelperStatusChanged: on("helperStatusChanged"),
     onProjectChanged: on("projectChanged"),
     onSaveChanged: on("saveChanged"),
@@ -243,6 +273,7 @@ export function createFakeApp({
     onExportChanged: on("exportChanged"),
     onSetupChanged: on("setupChanged"),
     onMediaViewChanged: on("mediaViewChanged"),
+    onQuitBlocked: on("quitBlocked"),
     onFilesDropped: on("filesDropped"),
 
     async appStatus() {
@@ -253,6 +284,7 @@ export function createFakeApp({
     },
 
     async createProject(name, shape) {
+      close();
       const folder = freeName(`${HOME}\\${name}`, (path) => disk.has(path));
       disk.set(folder, { project: newProject(name, shape), graphics: [], openedAt: 0 });
       return openFolder(folder);
@@ -263,10 +295,16 @@ export function createFakeApp({
     async chooseProject() {
       return openFolder(`${HOME}\\My launch video`);
     },
-    async closeProject() {
-      open = undefined;
-      waiting.length = 0;
+    async closeProject(discard) {
+      if (discard) failure = undefined;
+      close();
     },
+    /** A page in a browser cannot end itself, so this only closes the project. */
+    async quitWithoutSaving() {
+      failure = undefined;
+      close();
+    },
+    async quitBlockedShown() {},
     async recentProjects() {
       return [...disk].map(([folder, { project, openedAt }]) => ({
         ...{ name: project.name, folder, openedAt, missing: false },
@@ -321,6 +359,7 @@ export function createFakeApp({
     async copyGraphic(graphicId) {
       const { now } = opened();
       const copy = { ...structuredClone(findGraphic(graphicId)), id: crypto.randomUUID() };
+      opened().copied.add(copy.id);
       goTo({ ...now, graphics: [...now.graphics, copy] });
       return copy.id;
     },

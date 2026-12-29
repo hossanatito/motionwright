@@ -13,6 +13,8 @@ fn main() {
         "choose_project",
         "close_project",
         "recent_projects",
+        "quit_without_saving",
+        "quit_blocked_shown",
         "apply_edit",
         "undo",
         "redo",

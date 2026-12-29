@@ -10,6 +10,7 @@ Each group has a file in `apps/desktop/src-tauri/src/commands/`, where the types
 | --- | --- | --- |
 | `app` | How the app and its helper are doing; start the helper again | Phase 0 |
 | `project` | Create, open, close, recent projects | Phase 1 |
+| `quit` | Closing the app when the project cannot be saved | Phase 1 |
 | `edits` | One command that takes any `Edit`, plus undo and redo | Phase 1 |
 | `graphics` | List templates, create, copy. Changing settings is an edit | Phase 1 |
 | `media` | Import, and what the window shows and plays of a file: video, picture, strip, waves, sound | Phase 1 |
@@ -29,8 +30,10 @@ Every command is `async` and can fail with a sentence for the user.
 | `create_project(name, shape)` | `ProjectState`. The shape is `Wide`, `Tall` or `Square` |
 | `open_project(folder)` | `ProjectState` |
 | `choose_project()` | `ProjectState`, or nothing if the user picks no folder |
-| `close_project()` | Nothing |
+| `close_project(discard)` | Nothing. With `discard` it closes without saving |
 | `recent_projects()` | A list of `{ name, folder, opened_at, missing }`, the latest first |
+| `quit_without_saving()` | Nothing. The app ends |
+| `quit_blocked_shown()` | Nothing |
 | `apply_edit(request)`, `undo()`, `redo()` | `ProjectState` |
 | `graphic_templates()` | A list of `{ engine, id, name, seconds }` |
 | `add_graphic(template, track_id, start)` | `ProjectState` |
@@ -48,6 +51,7 @@ Every command is `async` and can fail with a sentence for the user.
 | --- | --- |
 | `ProjectChanged` | The new `ProjectState` |
 | `SaveChanged` | Saved, saving, or failed with a reason |
+| `QuitBlocked` | The user wants to close the app, but the project cannot be saved, and why |
 | `ImportChanged` | An `import_id`, its file, and how it is going: copying, preparing, done, failed or cancelled |
 | `MediaViewChanged` | An item whose `media_view` is worth asking for again |
 | `GraphicRendered`, `GraphicFailed` | A graphic, the `key` it was rendered for, and the video's address or the reason |
@@ -63,6 +67,11 @@ What the types alone do not say:
 
 - **`ProjectState` is all the window needs to draw a project.** `ProjectChanged` brings it after every change and every opening, also when a command has just answered with the same state.
 - **The higher `revision` is the newer state.** It never goes down while the app runs, also not when another project is opened. The window ignores a state with a lower one than it shows.
+- **`graphics` lists what is in use**: the graphics that a clip or a transition uses, and those that `copy_graphic` has made since the project was opened. One that was undone or is no longer used is not listed, though its folder is kept.
+- **A project that cannot be saved is not closed.** `close_project(false)`, `create_project`, `open_project` and `choose_project` are then refused with the reason, and the project stays open. To try again, the window sends the same command once more. `close_project(true)` closes without saving and never waits, also not for a save that hangs. What was not saved stays in the project's journal and comes back when it is opened again, unless the journal could not be written either.
+- **If `create_project` cannot make the new project**, the one that was open is opened again, without its undo steps. `ProjectChanged` tells so.
+- **Closing the app saves first.** While that fails or takes long, the window stays, and `QuitBlocked` comes each time the user tries to close it. The window calls `quit_blocked_shown` as soon as it shows the question, and again for every later `QuitBlocked`, also when the question is already on the screen: otherwise the app ends while the user is reading it. The question says that the latest changes may be lost. Then it offers to try again, with `close_project(false)` and, once that has worked, `quit_without_saving`; to end the app as it is, with `quit_without_saving`; or to go on working, which needs no command. If a save that hung works after all, the app ends as the user had asked.
+- **A window that does not answer traps nobody.** If the user tries to close it a second time and `quit_blocked_shown` does not come within 15 seconds, the app ends without saving, as after a crash.
 - **An imported file is an edit.** It is added with `addMedia`, as an undo step of its own, just before `ImportChanged` says it is done. Imports go on side by side or in turn; `import_id` tells them apart. Closing the project, or opening another, cancels its imports. The last event of each is then that it was cancelled, also for one that had not begun.
 - **`media_view` answers at once** and starts to make whatever is missing, also when the cache was deleted. While `preparing` is true, an empty field may still be filled; when it is false, empty means that the item has none. `MediaViewChanged` says to ask again. It is sent too when nothing more will come, so `preparing` always ends. If it comes while the window still waits for an answer, the window asks once more.
 - **`copy_graphic` is not an undo step.** To change one of two clips that show the same graphic, the window asks for a copy, then sends `setClipGraphic` and the change in one request, so that one undo takes back both.
@@ -83,16 +92,16 @@ The screens call no generated binding directly. They are given an `App`, from `a
 - `onFilesDropped(listener)` is the one event that is not Rust's: Tauri tells the full paths of files dropped on the window. Because Tauri takes such drops, the browser's own drag and drop does not work inside the window on Windows. Drag clips with pointer events.
 - The types come from `real-app.ts` too, under plain names: `Clip`, `Project`, `EditRequest`.
 
-`realApp` is the one over the real commands. `createFakeApp()` in `fake-app.ts` makes one of the same type that keeps everything in memory, over the launch video in `crates/mw-project/tests/fixtures`. With it the screens run in an ordinary browser and in tests. It follows a command added in Rust only when it is written there too; the compiler says so. It also has `send(event, payload)`, to act out what does not happen by itself, such as a save that fails or files dropped on the window. It refuses the same edits as Rust: both have to pass [the same cases](project-format.md#edits). It renders graphics by itself, each to the same small video; `renderPace` sets how long that takes.
+`realApp` is the one over the real commands. `createFakeApp()` in `fake-app.ts` makes one of the same type that keeps everything in memory, over the launch video in `crates/mw-project/tests/fixtures`. With it the screens run in an ordinary browser and in tests. It follows a command added in Rust only when it is written there too; the compiler says so. It also has `send(event, payload)`, to act out what does not happen by itself, such as files dropped on the window. After a save that failed, the project cannot be saved or closed there either, until a save is sent that worked; `quitBlocked` acts out closing the app. It refuses the same edits as Rust: both have to pass [the same cases](project-format.md#edits). It renders graphics by itself, each to the same small video; `renderPace` sets how long that takes.
 
 ## Making a graphic
 
-1. Rust picks the folder name and the id, and makes the folder.
+1. Rust picks the id, and `new_graphic` of the open project makes the folder.
 2. The engine's `create` fills `src/`.
 3. Rust writes `graphic.json` from what `describe` reports.
-4. The clip is added with `addClip`.
+4. The graphic is added to the project, with an `addClip` for its clip in the same step.
 
-If a step fails, or `describe` reports an error, Rust deletes the folder. Copying a graphic makes a new folder and id in the same way; `setClipGraphic` then points a clip at the copy.
+If a step fails, or `describe` reports an error, the new folder is deleted. That happens by itself when `new_graphic`'s answer goes away without having been added. Copying a graphic makes a new folder and id in the same way; its `graphic.json` is written from the open project, because the file in the first folder can be a little older. `setClipGraphic` then points a clip at the copy.
 
 ## The pattern to copy
 
