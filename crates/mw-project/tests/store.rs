@@ -1522,6 +1522,18 @@ fn listed(project: &OpenProject) -> Vec<String> {
     folders
 }
 
+/// So that the project can move to Windows, where these are one folder.
+#[test]
+fn no_two_graphics_folders_differ_only_in_large_and_small_letters() {
+    let (_temporary, folder) = example_folder();
+    let project = open(&folder);
+    let names = ["Title", "title", "TITLE", "Title 2"].map(|name| {
+        let made = project.new_graphic_folder(name).unwrap();
+        made.file_name().unwrap().to_str().unwrap().to_owned()
+    });
+    assert_eq!(names, ["Title", "title 2", "TITLE 3", "Title 2 2"]);
+}
+
 #[test]
 fn a_graphic_that_nothing_uses_is_kept_but_not_listed() {
     let (_temporary, folder) = example_folder();

@@ -50,7 +50,7 @@ pub(crate) fn may_hold_project(folder: &Path) -> bool {
 pub(crate) fn recover(disk: &dyn Disk, folder: &Path) -> Result<Recovered, OpenError> {
     let mut notices = Vec::new();
     let mut files = read_files(folder)?;
-    put_copies_back(disk, folder, &mut files, &mut notices)?;
+    put_copy_back(disk, folder, PROJECT_FILE, &mut files, &mut notices)?;
     let damaged_project = match files.get(PROJECT_FILE) {
         Some(bytes) => match parse_project(&text(bytes)) {
             Err(error @ LoadError::Damaged { .. }) => Some(error),
@@ -61,6 +61,9 @@ pub(crate) fn recover(disk: &dyn Disk, folder: &Path) -> Result<Recovered, OpenE
         },
         None => None,
     };
+    for name in graphic_folders(folder)? {
+        put_copy_back(disk, folder, &graphic_file(&name), &mut files, &mut notices)?;
+    }
 
     let found = Found::read(&folder.join(JOURNAL))?;
     let names: Vec<_> = files.keys().map(String::as_str).collect();
@@ -194,28 +197,24 @@ pub(crate) fn graphic_folder(file: &str) -> Option<&str> {
         .strip_suffix("/graphic.json")
 }
 
-/// Puts the `.new` files that a save had written in the place of files that are missing or
-/// damaged. They are as new as the last save that was tried.
-fn put_copies_back(
+/// Puts the `.new` file that a save had written in the place of a file that is missing or
+/// damaged. It is as new as the last save that was tried.
+fn put_copy_back(
     disk: &dyn Disk,
     folder: &Path,
+    file: &str,
     files: &mut BTreeMap<String, Vec<u8>>,
     notices: &mut Vec<Problem>,
 ) -> io::Result<()> {
-    let graphics = graphic_folders(folder)?.into_iter();
-    let names = graphics.map(|name| graphic_file(&name));
-    for file in std::iter::once(PROJECT_FILE.to_owned()).chain(names) {
-        let damaged = files.get(&file).map(Vec::as_slice);
-        if damaged.is_some_and(|bytes| !is_damaged(&file, bytes)) {
-            continue;
-        }
-        let Some(bytes) = whole_copy(folder, &file)? else {
-            continue;
-        };
-        notices.push(put_back_notice(disk, folder, &file, damaged)?);
-        let path = folder.join(&file);
+    let damaged = files.get(file).map(Vec::as_slice);
+    if damaged.is_some_and(|bytes| !is_damaged(file, bytes)) {
+        return Ok(());
+    }
+    if let Some(bytes) = whole_copy(folder, file)? {
+        notices.push(put_back_notice(disk, folder, file, damaged)?);
+        let path = folder.join(file);
         patiently(|| disk.rename(&new_name(&path), &path))?;
-        files.insert(file, bytes);
+        files.insert(file.to_owned(), bytes);
     }
     Ok(())
 }

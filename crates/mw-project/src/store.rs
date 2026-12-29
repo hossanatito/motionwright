@@ -27,7 +27,7 @@ use crate::validate::is_safe_path;
 use crate::{
     ClipSource, Document, EditError, EditRequest, FORMAT_VERSION, FrameRate, Graphic, GraphicId,
     History, LoadError, OutputSize, Problem, Project, ProjectId, Track, TrackId, TrackKind,
-    parse_graphic, parse_project, safe_name,
+    is_same_file, parse_graphic, parse_project, safe_name,
 };
 
 const LOCK: &str = ".motionwright/open.lock";
@@ -884,11 +884,16 @@ fn new_project(name: &str, size: OutputSize) -> Project {
 
 /// Makes a folder of this name in `parent`, or with the first number from 2 up that is free.
 fn make_free_folder(parent: &Path, name: &str) -> io::Result<PathBuf> {
+    let taken = fs::read_dir(parent)?
+        .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
+        .collect::<io::Result<Vec<_>>>()?;
     let numbered = (2..).map(|number| format!("{name} {number}"));
     for name in std::iter::once(name.to_owned()).chain(numbered) {
+        if taken.iter().any(|taken| is_same_file(taken, &name)) {
+            continue;
+        }
         let folder = parent.join(name);
-        // Making it is also the test whether the name is free, for this disk's idea of when
-        // two names are the same.
+        // Another program may have made it just now.
         match fs::create_dir(&folder) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             made => return made.map(|()| folder),
