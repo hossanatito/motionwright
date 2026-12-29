@@ -6,5 +6,5 @@
     "moduleResolution": "bundler",
     "allowImportingTsExtensions": true
   },
-  "include": ["src", "test"]
+  "include": ["safety", "src", "test"]
 }
