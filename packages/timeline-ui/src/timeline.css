@@ -1,5 +1,9 @@
 /* The timeline. The window that shows it sets the colours, such as --panel. */
 .tl {
+  --video: #34495a;
+  --missing: #4a3a38;
+  --on-clip: #eef0fa;
+
   position: relative;
   min-width: 0;
   min-height: 0;
@@ -102,8 +106,26 @@
   position: absolute;
   top: 0;
 }
-/* Stretching the pictures of hundreds of clips at each step of a zoom takes too long. */
-.is-plain .tl-clip canvas {
+/* While a zoom goes on, one picture stands for hundreds of clips. They stay where they were, out
+   of sight, but with the focus and for screen readers. */
+.tl-plain {
+  position: sticky;
+  z-index: 1;
+  left: 112px;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+.tl-plain canvas {
+  position: absolute;
+  display: block;
+}
+.is-plain .tl-lane {
+  contain: strict;
+  opacity: 0;
+}
+/* Even out of sight, each of them would be a layer of its own for the browser. */
+.is-plain .tl-lane canvas {
   display: none;
 }
 .tl-graphic {
@@ -130,7 +152,7 @@
   line-height: 1.15;
 }
 .tl-video {
-  background: #34495a;
+  background: var(--video);
   color: #fff;
 }
 .tl-video .tl-name {
@@ -147,7 +169,7 @@
   font-size: 11px;
 }
 .tl-missing {
-  background: #4a3a38;
+  background: var(--missing);
 }
 .tl-missing .tl-name {
   position: absolute;

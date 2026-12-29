@@ -107,7 +107,7 @@ const show = (props: Partial<ComponentProps<typeof Timeline>> = {}, start = proj
 const clipNamed = (name: RegExp) => screen.getByRole("gridcell", { name });
 /** Where an element of the timeline stands, in pixels from frame 0, whatever its zoom is. */
 const leftOf = (element: HTMLElement) => {
-  const content = element.closest<HTMLElement>(".tl-content");
+  const content = element.closest<HTMLElement>("[role=grid]");
   const [, frames] = /^calc\(var\(--frame\) \* ([\d.]+)\)$/.exec(element.style.left) ?? [];
   return Number(frames) * Number.parseFloat(content?.style.getPropertyValue("--frame") ?? "");
 };
@@ -384,7 +384,7 @@ const scrollInWholePixels = () => {
 };
 const frameWidth = () =>
   Number.parseFloat(
-    document.querySelector<HTMLElement>(".tl-content")?.style.getPropertyValue("--frame") ?? "",
+    document.querySelector<HTMLElement>("[role=grid]")?.style.getPropertyValue("--frame") ?? "",
   );
 const pinch = (x: number, deltaY: number) =>
   fireEvent.wheel(scroller(), { ctrlKey: true, clientX: 112 + x, deltaY });
@@ -529,4 +529,41 @@ test("the focus goes to the next track when one is removed with its button", () 
   screen.getByRole("button", { name: "Footage, more" }).focus();
   act(() => replace({ ...now, tracks: now.tracks.filter(({ id }) => id !== "footage") }));
   expect(document.activeElement?.textContent).toBe("Music, more");
+});
+
+test("while many clips are in view, a zoom leaves them alone until it rests", () => {
+  vi.useFakeTimers();
+  const start = project();
+  const clips = Array.from({ length: 300 }, (_, n) => clip(`c${n}`, n * 5, 5, film));
+  const many = {
+    ...start,
+    tracks: start.tracks.map((one) => (one.id === "footage" ? { ...one, clips } : one)),
+  };
+  show({}, many);
+  const target = document.querySelector<HTMLElement>("[data-clip=c6]");
+  if (!target) throw new Error("the clip is not there");
+  act(() => timeline.current?.focus("c6"));
+  act(() => void vi.advanceTimersByTime(250));
+  const before = leftOf(target);
+  const observer = new MutationObserver(() => {});
+  observer.observe(screen.getByRole("grid"), { subtree: true, childList: true, attributes: true });
+  for (let n = 0; n < 3; n++) act(() => timeline.current?.zoom("in"));
+  expect(document.querySelector(".tl-plain canvas")).not.toBeNull();
+  expect(observer.takeRecords()).toEqual([]);
+  expect(document.activeElement).toBe(target);
+  act(() => void vi.advanceTimersByTime(250));
+  expect(document.querySelector(".tl-plain")).toBeNull();
+  expect(leftOf(target)).toBeCloseTo(before * 1.5 ** 3);
+
+  // What the user presses is looked for only when the clips are in their places.
+  act(() => timeline.current?.zoom("in"));
+  const placedAt: number[] = [];
+  document.elementFromPoint = () => {
+    placedAt.push(leftOf(target));
+    return target;
+  };
+  fireEvent.pointerDown(scroller(), { button: 0, clientX: 300, clientY: 100 });
+  expect(placedAt[0]).toBeCloseTo(before * 1.5 ** 4);
+  expect(selection).toEqual(["c6"]);
+  Reflect.deleteProperty(document, "elementFromPoint");
 });

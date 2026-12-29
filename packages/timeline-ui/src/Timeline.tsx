@@ -11,6 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 import { ClipView, detailOf, faceOf, type Note } from "./clip-view.tsx";
 import {
   closeGap,
@@ -27,6 +28,7 @@ import {
   trimEnd,
   trimStart,
 } from "./edits.ts";
+import { drawPlain, type PlainRow } from "./plain.ts";
 import { preview } from "./preview.ts";
 import { ticks, timecode } from "./time.ts";
 import type {
@@ -119,9 +121,9 @@ const DRAG_FROM = 3;
 const [EDGE_ZONE, EDGE_SPEED] = [36, 14];
 const QUIET = 400;
 /** The user has stopped zooming when the zoom has stayed the same for this many milliseconds. */
-const ZOOM_REST = 120;
-/** With more clips than this in view, they are plain while the user zooms. */
-const MOST_STRETCHED = 40;
+const ZOOM_REST = 200;
+/** With more clips than this in view, one plain picture stands for them while the user zooms. */
+const MOST_PLACED = 40;
 
 /** A change that is shown before it is sent. */
 interface Held {
@@ -237,6 +239,8 @@ export function Timeline(props: TimelineProps) {
 
   /** Where the timeline has to be scrolled to once it is drawn at its new zoom. */
   const scrollAfter = useRef<number>(undefined);
+  /** Draws the picture that stands for the clips, while there is one. */
+  const paintPlain = useRef<() => void>(undefined);
   const look = useCallback(() => {
     const element = scroller.current;
     // What is scrolled to is about to change together with the zoom.
@@ -250,6 +254,7 @@ export function Timeline(props: TimelineProps) {
       width: Math.max(1, element.clientWidth - HEAD),
     };
     seen.current = next;
+    paintPlain.current?.();
     setWidth((before) => (before === next.width ? before : next.width));
     const from = Math.floor(next.left / STEP) * STEP - STEP;
     const to = Math.ceil((next.left + next.width) / STEP) * STEP + STEP;
@@ -296,6 +301,16 @@ export function Timeline(props: TimelineProps) {
   /** What the pictures and waves are drawn for. It follows once the user has stopped zooming. */
   const [drawn, setDrawn] = useState({ pixelsPerFrame, range });
   const isZooming = drawn.pixelsPerFrame !== pixelsPerFrame;
+  const newestRange = useRef(range);
+  newestRange.current = range;
+  /** Ends the time in which the clips stay behind the zoom, for what needs them in their places. */
+  const catchUp = useCallback(() => {
+    setDrawn((now) =>
+      now.pixelsPerFrame === scale.current
+        ? now
+        : { pixelsPerFrame: scale.current, range: newestRange.current },
+    );
+  }, []);
   useEffect(() => {
     if (!isZooming) {
       setDrawn((now) => (now.range === range ? now : { pixelsPerFrame, range }));
@@ -349,6 +364,7 @@ export function Timeline(props: TimelineProps) {
     (next: Stop, isMore = false) => {
       const name = nameOfStop(next);
       wantsFocus.current = true;
+      catchUp();
       setStop(name);
       const { selection, onSelect } = latest.current;
       const others = isMore ? selection.filter((id) => id !== next.clip) : [];
@@ -362,7 +378,7 @@ export function Timeline(props: TimelineProps) {
         look();
       }
     },
-    [look],
+    [look, catchUp],
   );
   useEffect(() => {
     if (!wantsFocus.current || stop === undefined) return;
@@ -642,7 +658,12 @@ export function Timeline(props: TimelineProps) {
   }, [follow]);
 
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
-    const target = event.target as HTMLElement;
+    let target = event.target as HTMLElement;
+    if (isPlain) {
+      // The clips take their places now, and only then can it be told which one was meant.
+      flushSync(catchUp);
+      target = (document.elementFromPoint?.(event.clientX, event.clientY) as HTMLElement) ?? target;
+    }
     if (event.button !== 0 || target.closest("button, .tl-head, input")) return;
     settle();
     const { clientX: x, clientY: y } = event;
@@ -716,8 +737,22 @@ export function Timeline(props: TimelineProps) {
     () => ticks(rate, pixelsPerFrame, Math.max(0, range.from), Math.min(range.to, contentWidth)),
     [rate, pixelsPerFrame, range, contentWidth],
   );
+  let clipsInView = 0;
+  if (isZooming) {
+    for (const { clips } of rows) {
+      for (const { start, length } of clips) {
+        const isNear =
+          (start + length) * pixelsPerFrame >= range.from && start * pixelsPerFrame <= range.to;
+        if (isNear) clipsInView += 1;
+      }
+    }
+  }
+  const isPlain = isZooming && clipsInView > MOST_PLACED && !held && !ghost;
+  /** The zoom and the part in view that the clips are laid out for. */
+  const placed = isPlain ? drawn : { pixelsPerFrame, range };
   const isInRange = (start: number, end: number) =>
-    end * pixelsPerFrame >= range.from && start * pixelsPerFrame <= range.to;
+    end * placed.pixelsPerFrame >= placed.range.from &&
+    start * placed.pixelsPerFrame <= placed.range.to;
   /** The part of a clip whose pictures and waves are drawn, in pixels from its left edge. */
   const drawnPart = ({ start, length }: { start: number; length: number }) => {
     const [left, size] = [start * drawn.pixelsPerFrame, length * drawn.pixelsPerFrame];
@@ -726,16 +761,158 @@ export function Timeline(props: TimelineProps) {
       to: Math.max(0, Math.min(size, drawn.range.to - left)),
     };
   };
-  let clipsInView = 0;
-  for (const { clips } of rows) {
-    for (const clip of clips) if (isInRange(clip.start, endOf(clip))) clipsInView += 1;
-  }
+
+  const plain = useRef<HTMLCanvasElement>(null);
+  const plainRows = useMemo(
+    (): PlainRow[] | undefined =>
+      isPlain
+        ? rows.map((track) => ({
+            ...{ kind: track.kind, height: ROW[track.kind], isOff: isOff(track) },
+            clips: track.clips.map((clip) => ({
+              ...{ clip, face: faceOf(clip, graphicsById, mediaById), note: notes[clip.id] },
+              isSelected: selected.has(clip.id),
+            })),
+            waiting: waiting.filter(({ trackId }) => trackId === track.id),
+          }))
+        : undefined,
+    [isPlain, rows, graphicsById, mediaById, notes, selected, waiting],
+  );
+  useLayoutEffect(() => {
+    if (!plainRows) return;
+    const paint = () => {
+      if (!plain.current) return;
+      drawPlain(plain.current, plainRows, { ...seen.current, pixelsPerFrame: scale.current });
+    };
+    paint();
+    paintPlain.current = paint;
+    return () => {
+      paintPlain.current = undefined;
+    };
+  }, [plainRows]);
+
+  /**
+   * The tracks with their clips. While a plain picture stands for them, they stay the very same,
+   * unless something else than the zoom changes. So a clip keeps the focus and its name.
+   */
+  const keptRows = useRef<{ props: TimelineProps; stop: string | undefined; made: ReactNode }>(
+    undefined,
+  );
+  const makeRows = () =>
+    rows.map((track, row) => (
+      // biome-ignore lint/a11y/useSemanticElements: as above
+      // biome-ignore lint/a11y/useFocusableInteractive: the clips in it take the focus
+      <div
+        key={track.id}
+        role="row"
+        data-row={row}
+        className={`tl-row tl-row-${track.kind}${isOff(track) ? " is-off" : ""}`}
+        style={{ height: ROW[track.kind] }}
+      >
+        {/* biome-ignore lint/a11y/useSemanticElements: as above */}
+        {/* biome-ignore lint/a11y/useFocusableInteractive: as above */}
+        <div role="rowheader" className="tl-head">
+          <TrackIcon kind={track.kind} />
+          <span className="tl-track-name" title={track.name}>
+            <bdi>{track.name}</bdi>
+          </span>
+          {trackActions?.(track)}
+        </div>
+        <div className="tl-lane" role="presentation">
+          {gapsOf(track.clips).map((gap) => {
+            const name = nameOfStop({ trackId: track.id, ...gap });
+            if (!isInRange(gap.start, gap.end) && name !== tabStop) return null;
+            const size = (gap.end - gap.start) * placed.pixelsPerFrame;
+            const hasRoom = size >= 100;
+            const from = timecode(gap.start, rate);
+            return (
+              // biome-ignore lint/a11y/useSemanticElements: as above
+              // biome-ignore lint/a11y/useFocusableInteractive: the button in it takes the focus
+              <div
+                key={name}
+                role="gridcell"
+                className={`tl-gap${track.kind === "footage" && size >= 32 ? "" : " is-quiet"}`}
+                style={{ left: gap.start * placed.pixelsPerFrame, width: size }}
+              >
+                <button
+                  type="button"
+                  data-gap={name}
+                  tabIndex={name === tabStop ? 0 : -1}
+                  aria-label={`Close gap, ${from} to ${timecode(gap.end, rate)}, ${track.name}`}
+                  title="Close gap"
+                  onFocus={() => setStop(name)}
+                  onClick={() => {
+                    settle();
+                    const next = track.clips.find(({ start }) => start === gap.end);
+                    void props
+                      .onEdit((now) => closeGap(now, track.id, gap.start))
+                      .then((isDone) => isDone && props.onSay("Gap closed"));
+                    if (next)
+                      goTo({
+                        trackId: track.id,
+                        start: gap.start,
+                        end: gap.end,
+                        clip: next.id,
+                      });
+                  }}
+                >
+                  <GapIcon />
+                  {hasRoom && <span>Close gap</span>}
+                </button>
+              </div>
+            );
+          })}
+          {track.clips.map((clip) => {
+            if (!isInRange(clip.start, endOf(clip)) && clip.id !== tabStop) return null;
+            const { source } = clip;
+            const media = source.type === "media" ? source.mediaId : "";
+            return (
+              <ClipView
+                key={clip.id}
+                clip={clip}
+                face={faceOf(clip, graphicsById, mediaById)}
+                trackName={track.name}
+                trackKind={track.kind}
+                height={ROW[track.kind] - ROW_FREE}
+                rate={rate}
+                mediaLength={mediaById.get(media)?.length}
+                view={views[media]}
+                note={notes[clip.id]}
+                detail={detailOf(clip.length * placed.pixelsPerFrame)}
+                pixelsPerFrame={drawn.pixelsPerFrame}
+                {...drawnPart(clip)}
+                isSelected={selected.has(clip.id)}
+                isHeld={heldClips.has(clip.id)}
+                isStop={clip.id === tabStop}
+              />
+            );
+          })}
+          {[...waiting, ...(ghost ? [{ ...ghost, id: "" }] : [])]
+            .filter(({ trackId }) => trackId === track.id)
+            .map(({ id, start, length, name }) => (
+              <div
+                key={id}
+                aria-hidden="true"
+                className={`tl-waiting${id ? "" : " is-ghost"}`}
+                style={{
+                  left: start * placed.pixelsPerFrame,
+                  width: length * placed.pixelsPerFrame - 2,
+                }}
+              >
+                <span>{id ? `Making ${name.charAt(0).toLowerCase()}${name.slice(1)}…` : name}</span>
+              </div>
+            ))}
+        </div>
+      </div>
+    ));
+  const isKept = isPlain && keptRows.current?.props === props && keptRows.current.stop === tabStop;
+  const madeRows = isKept ? keptRows.current?.made : makeRows();
+  keptRows.current = { props, stop: tabStop, made: madeRows };
 
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: every gesture here has keys of its own
     <div
       ref={scroller}
-      className={`tl${held ? " is-dragging" : ""}${isZooming && clipsInView > MOST_STRETCHED ? " is-plain" : ""}`}
+      className={`tl${held ? " is-dragging" : ""}${isPlain ? " is-plain" : ""}`}
       tabIndex={-1}
       onScroll={look}
       onPointerDown={onPointerDown}
@@ -760,10 +937,7 @@ export function Timeline(props: TimelineProps) {
         if (clip?.dataset.clip) props.onOpen(clip.dataset.clip);
       }}
     >
-      <div
-        className="tl-content"
-        style={{ width: HEAD + contentWidth, "--frame": `${pixelsPerFrame}px` } as CSSProperties}
-      >
+      <div className="tl-content" style={{ width: HEAD + contentWidth }}>
         <div className="tl-top" style={{ height: RULER }} aria-hidden="true">
           <div className="tl-head" />
           <div className="tl-ruler">
@@ -774,113 +948,19 @@ export function Timeline(props: TimelineProps) {
             ))}
           </div>
         </div>
+        {isPlain && (
+          <div className="tl-plain" aria-hidden="true">
+            <canvas ref={plain} />
+          </div>
+        )}
         {/* biome-ignore lint/a11y/useSemanticElements: a table cannot be laid out along a time line */}
-        <div role="grid" aria-label="Timeline" aria-multiselectable="true">
-          {rows.map((track, row) => (
-            // biome-ignore lint/a11y/useSemanticElements: as above
-            // biome-ignore lint/a11y/useFocusableInteractive: the clips in it take the focus
-            <div
-              key={track.id}
-              role="row"
-              data-row={row}
-              className={`tl-row tl-row-${track.kind}${track.hidden || (track.kind === "sound" && track.muted) ? " is-off" : ""}`}
-              style={{ height: ROW[track.kind] }}
-            >
-              {/* biome-ignore lint/a11y/useSemanticElements: as above */}
-              {/* biome-ignore lint/a11y/useFocusableInteractive: as above */}
-              <div role="rowheader" className="tl-head">
-                <TrackIcon kind={track.kind} />
-                <span className="tl-track-name" title={track.name}>
-                  <bdi>{track.name}</bdi>
-                </span>
-                {trackActions?.(track)}
-              </div>
-              <div className="tl-lane" role="presentation">
-                {gapsOf(track.clips).map((gap) => {
-                  const name = nameOfStop({ trackId: track.id, ...gap });
-                  if (!isInRange(gap.start, gap.end) && name !== tabStop) return null;
-                  const size = (gap.end - gap.start) * pixelsPerFrame;
-                  const hasRoom = size >= 100;
-                  const from = timecode(gap.start, rate);
-                  return (
-                    // biome-ignore lint/a11y/useSemanticElements: as above
-                    // biome-ignore lint/a11y/useFocusableInteractive: the button in it takes the focus
-                    <div
-                      key={name}
-                      role="gridcell"
-                      className={`tl-gap${track.kind === "footage" && size >= 32 ? "" : " is-quiet"}`}
-                      style={{ left: gap.start * pixelsPerFrame, width: size }}
-                    >
-                      <button
-                        type="button"
-                        data-gap={name}
-                        tabIndex={name === tabStop ? 0 : -1}
-                        aria-label={`Close gap, ${from} to ${timecode(gap.end, rate)}, ${track.name}`}
-                        title="Close gap"
-                        onFocus={() => setStop(name)}
-                        onClick={() => {
-                          settle();
-                          const next = track.clips.find(({ start }) => start === gap.end);
-                          void props
-                            .onEdit((now) => closeGap(now, track.id, gap.start))
-                            .then((isDone) => isDone && props.onSay("Gap closed"));
-                          if (next)
-                            goTo({
-                              trackId: track.id,
-                              start: gap.start,
-                              end: gap.end,
-                              clip: next.id,
-                            });
-                        }}
-                      >
-                        <GapIcon />
-                        {hasRoom && <span>Close gap</span>}
-                      </button>
-                    </div>
-                  );
-                })}
-                {track.clips.map((clip) => {
-                  if (!isInRange(clip.start, endOf(clip)) && clip.id !== tabStop) return null;
-                  const { source } = clip;
-                  const media = source.type === "media" ? source.mediaId : "";
-                  return (
-                    <ClipView
-                      key={clip.id}
-                      clip={clip}
-                      face={faceOf(clip, graphicsById, mediaById)}
-                      trackName={track.name}
-                      trackKind={track.kind}
-                      height={ROW[track.kind] - ROW_FREE}
-                      rate={rate}
-                      mediaLength={mediaById.get(media)?.length}
-                      view={views[media]}
-                      note={notes[clip.id]}
-                      detail={detailOf(clip.length * pixelsPerFrame)}
-                      pixelsPerFrame={drawn.pixelsPerFrame}
-                      {...drawnPart(clip)}
-                      isSelected={selected.has(clip.id)}
-                      isHeld={heldClips.has(clip.id)}
-                      isStop={clip.id === tabStop}
-                    />
-                  );
-                })}
-                {[...waiting, ...(ghost ? [{ ...ghost, id: "" }] : [])]
-                  .filter(({ trackId }) => trackId === track.id)
-                  .map(({ id, start, length, name }) => (
-                    <div
-                      key={id}
-                      aria-hidden="true"
-                      className={`tl-waiting${id ? "" : " is-ghost"}`}
-                      style={{ left: start * pixelsPerFrame, width: length * pixelsPerFrame - 2 }}
-                    >
-                      <span>
-                        {id ? `Making ${name.charAt(0).toLowerCase()}${name.slice(1)}…` : name}
-                      </span>
-                    </div>
-                  ))}
-              </div>
-            </div>
-          ))}
+        <div
+          role="grid"
+          aria-label="Timeline"
+          aria-multiselectable="true"
+          style={{ "--frame": `${placed.pixelsPerFrame}px` } as CSSProperties}
+        >
+          {madeRows}
         </div>
         <div className="tl-rest" aria-hidden="true">
           <div className="tl-head" />
@@ -895,6 +975,8 @@ export function Timeline(props: TimelineProps) {
     </div>
   );
 }
+
+const isOff = (track: Track) => track.hidden || (track.kind === "sound" && track.muted);
 
 const rowOf = (element: Element) =>
   Number(element.closest<HTMLElement>("[data-row]")?.dataset.row ?? 0);
