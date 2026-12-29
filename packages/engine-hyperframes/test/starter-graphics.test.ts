@@ -454,6 +454,40 @@ test("80 of the widest letters in the widest font still fit", async () => {
   );
 });
 
+test.each([
+  ["opening-title", "Figtree"],
+  ["name-label", "Fredoka"],
+  ["call-out", "Gloock"],
+  ["end-card", "Caveat"],
+] as const)("%s in %s draws loose accents as whole letters", async (id, font) => {
+  // Czech, Turkish, Romanian, Vietnamese, and Yoruba, of which some letters are never whole.
+  const typed = "Příští loď, İğneada, Știință, Tiếng Việt, Ẹ́ ọ̀";
+  const drawings: { fonts: string[][]; picture: string }[] = [];
+  for (const form of ["NFC", "NFD"]) {
+    const words = typed.normalize(form);
+    const values = { font, ...Object.fromEntries(textsOf(id).map((text) => [text.id, words])) };
+    await stage.withStarter({ id, shape: "wide", values }, async ({ page, show, picture }) => {
+      await show(STILL);
+      const settings = await page.evaluate(() => {
+        const { __hyperframes } = window as unknown as {
+          __hyperframes: { getVariables(): Record<string, unknown> };
+        };
+        return __hyperframes.getVariables();
+      });
+      expect(settings, "the settings stay as they were typed").toMatchObject(values);
+      drawings.push({
+        fonts: (await fontsOfEach(page, "[data-var-text]")).map(({ fonts }) =>
+          fonts.map((f) => `${f.familyName}: ${f.glyphCount}`).sort(),
+        ),
+        picture: Buffer.from(await picture()).toString("base64"),
+      });
+    });
+  }
+  const [whole, loose] = drawings;
+  expect(loose?.fonts).toEqual(whole?.fonts);
+  expect(loose?.picture === whole?.picture, "the pictures are the same").toBe(true);
+});
+
 test.each(FONTS)("lines with marks above and below do not touch in %s", async (font) => {
   const languages = {
     Vietnamese: "Chuyến phà gỗ đầy ắp Ấm Ế Ỗ gửi quý khách, Ắt Ể Ễ ngày gặp Ấ Ề mùa hạ Ẩ gỡ",

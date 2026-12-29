@@ -230,6 +230,11 @@
       let fitted = "";
       // This runs for each frame that is drawn. Fonts and words may come later than this script.
       const beforeFrame = () => {
+        // A letter and its accent may be typed as two signs. Fonts have more of the whole letters.
+        for (const words of everyFit) {
+          const whole = words.textContent.normalize("NFC");
+          if (whole !== words.textContent) words.textContent = whole;
+        }
         const fonts = [...document.fonts].filter(({ status }) => status === "loaded").length;
         const words = [...everyFit].map((e) => e.style.getPropertyValue("--most") + e.textContent);
         const state = [fonts, innerWidth, innerHeight, ...words];
