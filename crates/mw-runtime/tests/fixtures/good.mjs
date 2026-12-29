@@ -11,6 +11,8 @@ const line = (message) => `${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`;
 const send = (message) => process.stdout.write(line(message));
 const cancelled = [];
 let held;
+let working;
+let stopped = false;
 
 const input = createInterface({ input: process.stdin });
 input.on("close", () => {
@@ -27,6 +29,13 @@ input.on("line", (text) => {
     send({ id, result: { protocol: 1, helperVersion: "9.8.7", nodeVersion: process.version } });
   } else if (method === "job/cancel") {
     cancelled.push(params.requestId);
+    // "work" takes a moment to stop, and only then answers.
+    if (params.requestId === working) {
+      setTimeout(() => {
+        stopped = true;
+        send({ id: working, error: { code: -32001, message: "cancelled" } });
+      }, 300);
+    }
   } else if (method === "cancelled-so-far") {
     send({ id, result: cancelled });
   } else if (method === "echo") {
@@ -50,6 +59,17 @@ input.on("line", (text) => {
     send({ method: "job/progress", params: { requestId: id, done: 1, total: 2 } });
     send({ id: 999999, result: "nobody asked" });
     send({ id, result: "heard" });
+  } else if (method === "count") {
+    for (let done = 1; done <= params; done++) {
+      send({ method: "job/progress", params: { requestId: id, done, total: params } });
+    }
+    send({ id, result: "counted" });
+  } else if (method === "work") {
+    working = id;
+    const message = "drawing";
+    send({ method: "job/progress", params: { requestId: id, done: 1, total: 9, message } });
+  } else if (method === "has-stopped") {
+    send({ id, result: stopped });
   } else if (method === "refuse") {
     send({ id, error: { code: -32601, message: "unknown method: refuse" } });
   } else if (method === "give-up") {

@@ -48,8 +48,27 @@ pub(crate) struct Incoming {
     pub id: Option<u64>,
     pub method: Option<String>,
     #[serde(default)]
+    pub params: Value,
+    #[serde(default)]
     pub result: Value,
     pub error: Option<RemoteError>,
+}
+
+/// How far a job is, such as 12 of 90 frames.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Progress {
+    pub done: u64,
+    pub total: u64,
+    pub message: Option<String>,
+}
+
+/// The params of `job/progress`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct JobProgress {
+    pub request_id: u64,
+    #[serde(flatten)]
+    pub progress: Progress,
 }
 
 #[derive(Deserialize)]
