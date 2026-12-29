@@ -1719,17 +1719,21 @@ dependencies = [
 name = "motionwright-desktop"
 version = "0.1.0"
 dependencies = [
+ "log",
  "mw-project",
  "mw-runtime",
  "serde",
  "serde_json",
+ "sha2",
  "specta",
  "specta-typescript",
  "tauri",
  "tauri-build",
  "tauri-specta",
  "tempfile",
+ "time",
  "tokio",
+ "zip",
 ]
 
 [[package]]
