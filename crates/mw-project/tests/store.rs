@@ -921,6 +921,17 @@ fn a_new_graphic_and_its_clip_are_one_step_and_its_folder_outlasts_undo() {
     let end_card = folder.join("graphics").join("end-card");
     assert_eq!(project.graphic_folder(added).as_ref(), Some(&end_card));
 
+    // A crash just after it loses neither.
+    drop(project);
+    let project = open(&folder);
+    assert_eq!(project.document(), after);
+    drop(project);
+
+    let (_temporary, folder) = example_folder();
+    let project = open(&folder);
+    write_graphic(&folder, "end-card", id);
+    project.add_graphic_folder("end-card", Some(&add)).unwrap();
+    let after = project.document();
     project.undo().unwrap();
     assert_eq!(*project.document(), example());
     assert_eq!(project.view().undo, None);
