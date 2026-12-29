@@ -1,15 +1,16 @@
 //! The MotionWright project folder: its format, timeline and edits.
 //!
-//! This crate says what the files look like, checks them and lists the edits.
-//! It does not apply edits or write files. The files are described in
-//! `docs/agreements/project-format.md`.
+//! This crate says what the files look like, checks them and applies edits to
+//! them. The files are described in `docs/agreements/project-format.md`.
 
+mod apply;
 mod edit;
 mod graphic;
 mod load;
 mod project;
 mod validate;
 
+pub use apply::{Document, EditError, apply};
 pub use edit::{Edit, EditRequest};
 pub use graphic::{
     ChoiceOption, EngineRef, Graphic, Setting, SettingGroup, SettingKind, SettingValue,
