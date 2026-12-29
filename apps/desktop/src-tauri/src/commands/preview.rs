@@ -710,14 +710,9 @@ fn keep_whole(part: &Path, file: &Path) -> io::Result<()> {
 }
 
 /// The address of a rendered graphic, which the scheme of the media commands serves.
-// The media crate has an `address_of` for this, once it is merged.
 fn address_of(project: ProjectId, key: &str) -> String {
-    let base = if cfg!(any(windows, target_os = "android")) {
-        "http://mwmedia.localhost"
-    } else {
-        "mwmedia://localhost"
-    };
-    format!("{base}/{}/{}/{key}.webm", project.0, CACHE.join("/"))
+    // The name holds the key, so it changes with the look.
+    mw_media::address_of(project, &format!("{}/{key}.webm", CACHE.join("/")), None)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
