@@ -69,7 +69,9 @@ async function verdicts(
 ): Promise<Record<string, string>> {
   const folder = await mkdtemp(join(tmpdir(), "mw-broken-"));
   // Starting a Chrome for each picture took much of the time. It is started here and not by the
-  // suite, which would take it for a program that the engine has left running.
+  // suite, which would take it for a program that the engine has left running. Out of time, it is
+  // ended, so that the rest of the suite soon fails and still closes what it opened. Ending the
+  // second Vitest instead would leave the suite's own Chrome running.
   const chrome = await launchChrome(testContext().chromePath, { signal });
   try {
     const report = join(folder, "report.json");
@@ -80,7 +82,7 @@ async function verdicts(
         ...["--testNamePattern", `(${Object.values(TESTS).join("|")})$`],
         ...["--reporter", "json", "--outputFile", report],
       ],
-      { env: { ...process.env, MW_SHARED_CHROME: chrome.wsEndpoint() }, signal },
+      { env: { ...process.env, MW_SHARED_CHROME: chrome.wsEndpoint() } },
     );
     const text = await readFile(report, "utf8").catch(() => {
       throw new Error(`The run against the broken engine made no report:\n${log}`);
