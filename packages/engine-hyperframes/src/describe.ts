@@ -21,7 +21,7 @@ export async function describe(
     try {
       const root = join(job.folder, "page");
       await buildPage(ctx, root, target);
-      const found = await withGraphic(ctx, job, root, target, (page) => {
+      const found = await withGraphic(ctx, job, root, target, async (page, faults) => {
         const answers = page.evaluate(async () => {
           const { motionwright } = globalThis as unknown as GraphicPage;
           const { problems, length, variables, transition } = motionwright;
@@ -33,7 +33,9 @@ export async function describe(
           };
         });
         const late = "The graphic stopped answering. One of its scripts may never end.";
-        return inTime(answers, 15_000, () => late);
+        const said = await inTime(answers, 15_000, () => late);
+        const failed = await inTime(faults.all(), 15_000, () => late);
+        return { ...said, problems: [...failed.map(({ problem }) => problem), ...said.problems] };
       });
       const { settings, problems } = readSettings(found.variables);
       problems.push(...(await toGraphicProblems(found.problems, folder)));

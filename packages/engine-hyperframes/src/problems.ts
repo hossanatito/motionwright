@@ -55,8 +55,11 @@ export class GraphicFault extends PlainError {
 
   /** `file` is where in the graphic's folder it is, if the page did not say. */
   constructor(problem: PageProblem, file?: string) {
-    super(problem.message);
-    this.problem = { ...toGraphicProblem(problem), ...(file ? { file } : {}) };
+    const found = toGraphicProblem(problem);
+    const line = found.line ? `, line ${found.line}` : "";
+    // The message goes to the user by itself.
+    super(found.file ? `${found.message} (${found.file}${line})` : found.message);
+    this.problem = file ? { ...found, file } : found;
   }
 }
 

@@ -56,16 +56,27 @@
     }
   };
 
-  /** What went wrong in the page: `{ kind, message, url, line }`, by kind of trouble. */
+  // The export asks Chrome itself which scripts fail: see faults.ts. What the page can tell is for
+  // the preview, where nobody else does, and says why a graphic never gets ready.
+
+  /** What is wrong besides scripts: `{ kind, message, url, line }`, by kind of trouble. */
   const problems = [];
+  /** The scripts that have thrown, in the same form, and `during`: what the page was doing. */
+  const faults = [];
+  /** The same for each promise that was rejected and that nothing has caught yet. */
+  const rejected = new Map();
+  const UNKNOWN = "It is in a file, but the browser does not say which.";
+  let during = "One of the graphic's scripts failed as it started.";
   window.addEventListener(
     "error",
     (event) => {
       if (event instanceof ErrorEvent) {
-        const { message, filename: url, lineno: line } = event;
+        const { message, filename: url, lineno: line, error } = event;
         // Not a failure: it only means that there is more to lay out on the next frame.
         if (message.startsWith("ResizeObserver loop")) return;
-        problems.push({ kind: "script", message, url, line });
+        const place = isOwn(url) ? { url, line } : placeIn(error?.stack);
+        const said = message === "Script error." ? UNKNOWN : message.replace(/^Uncaught /, "");
+        faults.push({ kind: "script", message: said, ...place, during });
         return;
       }
       const { currentSrc, src, href } = event.target;
@@ -74,8 +85,35 @@
     },
     true,
   );
-  window.addEventListener("unhandledrejection", ({ reason }) => {
-    problems.push({ kind: "script", message: String(reason?.message ?? reason) });
+  window.addEventListener("unhandledrejection", ({ promise, reason }) => {
+    const message = String(reason);
+    // The same as `isStop` in faults.ts.
+    if (/^AbortError: (.*play\(\).*pause\(\)|The user aborted a request)/.test(message)) return;
+    rejected.set(promise, { kind: "script", message, ...placeIn(reason?.stack), during });
+  });
+  window.addEventListener("rejectionhandled", ({ promise }) => rejected.delete(promise));
+
+  const folder = new URL(".", location.href).href;
+  const added = new URL(".", document.currentScript.src).href;
+  /** Whether a file is the graphic's own, rather than one that the plugin adds to its page. */
+  const isOwn = (url) => url.startsWith(folder) && !url.startsWith(added);
+  /** The first line of the graphic's own in an error's stack, if there is one. */
+  const placeIn = (stack) => {
+    for (const [, url, line] of String(stack).matchAll(/([a-z][\w+.-]*:\/\/.*?):(\d+):\d+/gi)) {
+      if (isOwn(url)) return { url, line: Number(line) };
+    }
+    return {};
+  };
+
+  // Scripts that a script adds are marked as `withOpenScripts` in page.ts marks the page's own.
+  const { prototype } = HTMLScriptElement;
+  const source = Object.getOwnPropertyDescriptor(prototype, "src");
+  Object.defineProperty(prototype, "src", {
+    ...source,
+    set(url) {
+      this.crossOrigin ??= "anonymous";
+      source.set.call(this, url);
+    },
   });
 
   /** The whole address that a part of the page names, or just what it says if that is not one. */
@@ -84,14 +122,12 @@
 
   // A timer that repeats is nearly always there to move something, and it keeps real time.
   // HyperFrames calls this too.
-  const added = new URL(".", document.currentScript.src).href;
   const startInterval = window.setInterval.bind(window);
   window.setInterval = (...given) => {
     // The first line is the error's own, and the second this function's.
     const caller = new Error().stack?.split("\n")[2] ?? "";
     if (!caller.includes(added) && !problems.some(({ kind }) => kind === "timer")) {
-      const [, url, line] = caller.match(/(https?:.*?):(\d+):\d+/) ?? [];
-      problems.push({ kind: "timer", message: NO_INTERVALS, url, line: line && Number(line) });
+      problems.push({ kind: "timer", message: NO_INTERVALS, ...placeIn(caller) });
     }
     return startInterval(...given);
   };
@@ -99,14 +135,6 @@
     "This calls setInterval, which keeps real time. Frames are drawn one by one and in any order, " +
     "so what it changes does not look the same each time. Use a CSS animation, or a " +
     "requestAnimationFrame loop that works everything out from performance.now().";
-
-  /** The first script to have failed since this was last asked, if one has. */
-  const newFault = () => {
-    const fault = problems.slice(reported).find(({ kind }) => kind === "script");
-    reported = problems.length;
-    return fault;
-  };
-  let reported = 0;
 
   // HyperFrames reads the values when the graphic first asks for them.
   window.__hfVariables = values;
@@ -270,7 +298,6 @@
 
   /** What the graphic's source or its settings call a picture. */
   const nameOf = (url) => {
-    const folder = new URL(".", location.href).href;
     if (!url.startsWith(folder)) return "inside the page";
     const path = url.slice(folder.length);
     const name = pictureNames[path] ?? path.replace(/(%[0-9a-f]{2})+/gi, decodeRun);
@@ -286,15 +313,17 @@
   };
 
   const asProblem = (error) =>
-    error?.kind ? error : { kind: "script", message: String(error?.message ?? error) };
+    error?.kind ? error : { kind: "script", message: String(error), ...placeIn(error?.stack) };
 
   window.motionwright = {
     problems,
+    faults,
+    rejected,
     browser,
 
     /**
      * Waits until any frame can be drawn. Answers with what stopped that, or nothing. A script may
-     * have failed all the same: see `startFault`.
+     * have failed all the same.
      */
     async ready(limit) {
       const began = browser.now();
@@ -303,7 +332,7 @@
         const problem = obstacle();
         if (problem) return problem;
         if (document.readyState === "complete" && isReady()) break;
-        const cause = problems.find(({ kind }) => kind === "script");
+        const cause = faults[0] ?? [...rejected.values()][0];
         if (spent() > (cause ? AFTER_A_FAULT : limit)) {
           const message = "The graphic did not get ready to be drawn in time.";
           return cause ?? { kind: "graphic", message };
@@ -321,32 +350,20 @@
       return undefined;
     },
 
-    /** The first script to have failed before `show` was first called, if one has. */
-    startFault() {
-      const fault = newFault();
-      if (!fault) return undefined;
-      const message = `One of the graphic's scripts failed as it started. ${fault.message}`;
-      return { ...fault, message };
-    },
-
     /** In frames. HyperFrames gives seconds, and 0 if it cannot tell. */
     length: () => Math.round(window.__player.getDuration() * framesPerSecond),
 
     /** Draws a frame. Answers with what stopped that, or nothing. */
     async show(frame) {
-      let problem;
+      during = `Frame ${frame} could not be drawn.`;
       try {
         await draw(frame, FRAME_LIMIT);
-        problem = newFault();
+        return undefined;
       } catch (error) {
-        problem = asProblem(error);
+        const problem = asProblem(error);
+        return { ...problem, message: `${during} ${problem.message}` };
       }
-      if (!problem) return undefined;
-      return { ...problem, message: `Frame ${frame} could not be drawn. ${problem.message}` };
     },
-
-    /** Answers with a script that has failed since the last frame was drawn, if one has. */
-    newFault,
 
     variables: () => document.documentElement.getAttribute(VARIABLES),
 
