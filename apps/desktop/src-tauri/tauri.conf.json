@@ -13,7 +13,6 @@
     "windows": [
       {
         "label": "main",
-        "create": false,
         "title": "MotionWright",
         "width": 1280,
         "height": 800,
