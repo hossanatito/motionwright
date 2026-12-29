@@ -406,6 +406,8 @@ The screens send edits in a request whose edits are undone and redone together. 
 }
 ```
 
+`docs/agreements/fixtures/edits.json` holds requests and whether each is accepted. Whatever applies edits is tested against it: Rust, and the stand-in for Rust that the screens are built with. `start` names the project that every case starts from. Each case has a `name`, a `request`, and `accepted`. A refused request changes nothing. Some are refused because Rust cannot even read them, such as one with a fraction of a frame.
+
 ### renameProject
 
 Gives the project a new name.
@@ -427,7 +429,7 @@ Replaces the whole list of sizes.
 
 ### addTrack
 
-Puts a track at position `index` in the list; 0 is the back.
+Puts a track at position `index` in the list; 0 is the back. An index past the end of the list is refused.
 
 ```json edit
 {
@@ -454,7 +456,7 @@ Removes a track and its clips.
 
 ### moveTrack
 
-Moves a track so that it ends up at position `index`.
+Moves a track so that it ends up at position `index`. An index with no track is refused.
 
 ```json edit
 { "type": "moveTrack", "trackId": "00000000-0000-4000-8000-0000000000a1", "index": 2 }
@@ -627,7 +629,7 @@ Records a value the user chose by hand: it goes into `values` and the setting's 
 
 ### resetGraphicValue
 
-Goes back to the default: removes the setting from `values` and from `editedByHand`.
+Goes back to the default: removes the setting from `values` and from `editedByHand`. A setting the graphic does not have is refused.
 
 ```json edit
 { "type": "resetGraphicValue", "graphicId": "00000000-0000-4000-8000-0000000000d1", "settingId": "headline" }

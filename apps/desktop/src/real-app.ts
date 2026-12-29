@@ -71,22 +71,41 @@ export type App = { [Name in keyof Commands]: Method<Commands[Name]> } & {
   ) => Promise<() => void>;
 };
 
+/** What the user reads when a call failed in a way that only a mistake in the app explains. */
+export const NOT_MADE = "That change could not be made.";
+
 /** The app behind the window. */
 export const realApp = Object.fromEntries([
-  ...Object.entries(commands).map(([name, command]) => [name, method(command)]),
+  ...Object.entries(commands).map(([name, command]) => [name, method(name, command)]),
   ...Object.entries(events).map(([name, event]) => [
     `on${name.charAt(0).toUpperCase()}${name.slice(1)}`,
-    (listener: (payload: unknown) => void) => event.listen(({ payload }) => listener(payload)),
+    async (listener: (payload: unknown) => void) => {
+      try {
+        return await event.listen(({ payload }) => listener(payload));
+      } catch (error) {
+        throw hidden(error);
+      }
+    },
   ]),
 ]) as App;
 
-function method(command: Commands[keyof Commands]) {
+function method(name: string, command: Commands[keyof Commands]) {
+  const rustName = name.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
+  // Tauri answers in the same way as our commands do, but always names the command.
+  const byTauri = new RegExp(`(^|Command |\`)${rustName}(\`| not )`);
   return async (...args: unknown[]) => {
     try {
       return await (command as (...args: unknown[]) => Promise<unknown>)(...args);
     } catch (error) {
+      if (typeof error !== "string" || byTauri.test(error)) throw hidden(error);
       // Rust's answer is the bare sentence.
-      throw error instanceof Error ? error : new Error(String(error));
+      throw new Error(error);
     }
   };
+}
+
+/** Logs what went wrong, and gives back what to tell the user. */
+function hidden(error: unknown): Error {
+  console.error(error);
+  return new Error(NOT_MADE);
 }

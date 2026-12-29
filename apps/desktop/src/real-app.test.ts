@@ -39,6 +39,32 @@ test("a refusal is an error with the sentence for the user", async () => {
   await expect(realApp.undo()).rejects.toEqual(new Error("This part is not built yet."));
 });
 
+test("what Tauri itself says is logged, and not shown to the user", async () => {
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  const edits = [{ type: "splitClip" as const, clipId: "a", at: 1.5, newClipId: "b" }];
+  for (const own of [
+    "invalid args `request` for command `apply_edit`: invalid type: floating point `1.5`, expected u32",
+    "state not managed for field `project` on command `apply_edit`. You must call `.manage()` before using this command",
+    "Command apply_edit not found",
+    "Command apply_edit not allowed by ACL",
+    "apply_edit not allowed. Command not found",
+    new TypeError("window.__TAURI_INTERNALS__ is undefined"),
+  ]) {
+    mockIPC(() => Promise.reject(own));
+    const refused = realApp.applyEdit({ label: "Split", edits });
+    await expect(refused).rejects.toEqual(new Error("That change could not be made."));
+    expect(logged).toHaveBeenLastCalledWith(own);
+  }
+
+  // A sentence of our own may hold the name of a command that is an ordinary word.
+  mockIPC(() => Promise.reject("There is nothing to undo here."));
+  await expect(realApp.undo()).rejects.toThrow("There is nothing to undo here.");
+
+  mockIPC(() => Promise.reject("event.listen not allowed. Permissions: core:event:allow-listen"));
+  await expect(realApp.onSaveChanged(() => {})).rejects.toThrow("That change could not be made.");
+  logged.mockRestore();
+});
+
 test("tells a listener what an event says, until it stops listening", async () => {
   mockIPC(() => {}, { shouldMockEvents: true });
   const listener = vi.fn();

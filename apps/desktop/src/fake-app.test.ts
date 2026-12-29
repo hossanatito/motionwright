@@ -89,7 +89,8 @@ test("edits, undoes and redoes, with a higher revision each time", async () => {
 
 test("a refused edit changes nothing and says why", async () => {
   const opened = await app.openProject(LAUNCH);
-  const lost = app.applyEdit({ label: "Delete", edits: [{ type: "removeClip", clipId: "x" }] });
+  const clipId = crypto.randomUUID();
+  const lost = app.applyEdit({ label: "Delete", edits: [{ type: "removeClip", clipId }] });
   await expect(lost).rejects.toThrow("no longer there");
   expect((await app.undo()).project).toEqual(opened.project);
 });
