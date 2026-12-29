@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Engine } from "@motionwright/engine-api";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
@@ -42,6 +42,27 @@ test("the built plugin works with nothing else around it", async () => {
   const preview = await hyperframes.preparePreview(ctx, { ...target, folder: made });
   const added = await readdir(join(preview.root, "motionwright"));
   expect(added).toEqual(expect.arrayContaining(["follow-page.js", "hyperframes.js", "preview.js"]));
+});
+
+// Its licence forbids what MotionWright is. HyperFrames' own file names it often, as it works with a
+// page's GSAP, so this looks for what is only in GSAP itself: its notice, its address and its words.
+test("no shipped file contains GSAP", async () => {
+  const files = (await readdir(folder, { recursive: true, withFileTypes: true }))
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name));
+  expect(files.length).toBeGreaterThan(5);
+  const found = [];
+  for (const file of files) {
+    const text = await readFile(file, "utf8");
+    const own = text.match(/GreenSock|gsap\.com|TweenLite|Missing plugin\? gsap/i);
+    if (own || /gsap/i.test(basename(file))) found.push(`${file}: ${own}`);
+  }
+  expect(found).toEqual([]);
+
+  const { dependencies, devDependencies } = JSON.parse(
+    await readFile(new URL("../package.json", import.meta.url), "utf8"),
+  );
+  expect({ ...dependencies, ...devDependencies }).not.toHaveProperty("gsap");
 });
 
 test("the built plugin holds no program, and no path that Windows would find too long", async () => {

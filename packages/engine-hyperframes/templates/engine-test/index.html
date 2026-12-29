@@ -26,7 +26,6 @@
   <head>
     <meta charset="utf-8" />
     <title>Engine test</title>
-    <script src="gsap.min.js"></script>
     <style>
       html,
       body {
@@ -53,6 +52,12 @@
         color: var(--text-colour);
         overflow: hidden;
         white-space: nowrap;
+        animation: travel __SECONDS__s linear both;
+      }
+      @keyframes travel {
+        to {
+          transform: translateX(calc(var(--travel) * 1vw));
+        }
       }
       #card.right {
         left: 25vw;
@@ -77,14 +82,10 @@
       </div>
     </div>
     <script>
-      const { side, travel, underline } = window.__hyperframes.getVariables();
+      const { side, underline } = window.__hyperframes.getVariables();
       const card = document.querySelector("#card");
       card.classList.toggle("right", side === "right");
       card.classList.toggle("plain", !underline);
-
-      const timeline = gsap.timeline({ paused: true });
-      timeline.to(card, { x: `${travel}vw`, duration: __SECONDS__, ease: "none" }, 0);
-      window.__timelines = { graphic: timeline };
     </script>
   </body>
 </html>

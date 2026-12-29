@@ -7,7 +7,7 @@ import type {
 import { type GraphicPage, withGraphic } from "./browser.ts";
 import { runJob } from "./job.ts";
 import { buildPage } from "./page.ts";
-import { GraphicFault, toGraphicProblem } from "./problems.ts";
+import { GraphicFault, toGraphicProblems } from "./problems.ts";
 import { readSettings } from "./settings.ts";
 
 /** Opens the graphic in Chrome and asks it, as only running its scripts tells how long it is. */
@@ -27,9 +27,10 @@ export async function describe(
         }),
       );
       const { settings, problems } = readSettings(found.variables);
-      problems.push(...found.problems.map(toGraphicProblem));
+      problems.push(...(await toGraphicProblems(found.problems, folder)));
       if (found.length >= 1) return { length: found.length, settings, problems };
-      const message = "The graphic does not say how long it is. Does its timeline move anything?";
+      const message =
+        "The graphic does not say how long it is. Give the element with data-composition-id a data-duration, in seconds.";
       return { settings, problems: [...problems, inPage(message)] };
     } catch (failure) {
       if (failure instanceof GraphicFault) return { settings: [], problems: [failure.problem] };

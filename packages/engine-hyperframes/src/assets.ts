@@ -5,7 +5,6 @@ import { createRequire, stripTypeScriptTypes } from "node:module";
 /** The files a page needs besides the graphic's own, and where the source tree has them. */
 export const ASSETS = {
   "hyperframes.js": () => fromPackage("@hyperframes/core/runtime"),
-  "gsap.min.js": () => fromPackage("gsap/dist/gsap.min.js"),
   "start.js": () => readFile(new URL("../page/start.js", import.meta.url), "utf8"),
   "preview.js": () => readFile(new URL("../page/preview.js", import.meta.url), "utf8"),
   // Written so that dropping its types leaves plain browser JavaScript.

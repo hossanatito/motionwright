@@ -254,8 +254,8 @@ describe("describing a graphic with a fault", () => {
   test("names the line a script fails on", async () => {
     let line = 0;
     const { length, problems } = await describeChanged("script", (source) => {
-      line = source.slice(0, source.indexOf("const timeline")).split("\n").length;
-      return source.replace("const timeline", "nothing.here(); const timeline");
+      line = source.slice(0, source.indexOf("const { side,")).split("\n").length;
+      return source.replace("const { side,", "nothing.here(); const { side,");
     });
     expect(problems).toEqual([
       {
@@ -274,8 +274,8 @@ describe("describing a graphic with a fault", () => {
     const began = performance.now();
     const { problems } = await describeChanged("unready", (source) =>
       source.replace(
-        "const timeline",
-        "window.__hfTimelinesBuilding = true; nothing.here(); const timeline",
+        "const { side,",
+        "window.__hfTimelinesBuilding = true; nothing.here(); const { side,",
       ),
     );
     expect(problems[0]?.message).toContain("nothing is not defined");
@@ -297,7 +297,7 @@ describe("describing a graphic with a fault", () => {
 
   test("gives up on a script that never ends", async () => {
     const found = await describeChanged("endless", (source) =>
-      source.replace("const timeline", "for (;;); const timeline"),
+      source.replace("const { side,", "for (;;); const { side,"),
     );
     expect(found).toEqual({
       settings: [],
@@ -312,6 +312,32 @@ describe("describing a graphic with a fault", () => {
       settings: [],
       problems: [{ severity: "error", message: expect.stringContaining("src/index.html") }],
     });
+  });
+
+  test.each([
+    ["a copy that is not there", '<script src="gsap.min.js"></script>'],
+    ["a copy on the internet", '<script src="https://cdn.example/npm/gsap@3/gsap.js"></script>'],
+    ["no copy", ""],
+  ])("says that there is no GSAP, and what to use: %s", async (_case, tag) => {
+    let line = 0;
+    const { problems } = await describeChanged(`gsap ${tag.length}`, (source) => {
+      const changed = source
+        .replace("<style>", `${tag}<style>`)
+        .replace("</script>\n  </body>", 'gsap.to("#card", { x: 9 });\n</script></body>');
+      line = changed.slice(0, changed.indexOf("gsap.to")).split("\n").length;
+      return changed;
+    });
+    expect(problems).toEqual([
+      {
+        severity: "error",
+        message: expect.stringMatching(/GSAP.*does not have.*CSS animation.*element\.animate/),
+        file: "src/index.html",
+        line,
+      },
+    ]);
+    const guide = await hyperframes.guide();
+    expect(guide).not.toMatch(/gsap\.(min|timeline|to)/);
+    expect(guide).toMatch(/@keyframes[\s\S]*\.animate\(/);
   });
 
   test("warns of a file that does not load", async () => {

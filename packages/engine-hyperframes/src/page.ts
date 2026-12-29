@@ -46,7 +46,6 @@ export async function buildPage(
   for (const name of ["start.js", "hyperframes.js"] as const) {
     await writeFile(join(added, name), await readAsset(name));
   }
-  await writeFile(join(root, "gsap.min.js"), await readAsset("gsap.min.js"));
 
   if ((await readdir(ctx.fontsDir)).includes("fonts.css")) {
     await cp(ctx.fontsDir, join(added, "fonts"), { recursive: true });
