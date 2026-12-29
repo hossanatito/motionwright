@@ -6,6 +6,7 @@ import type { EngineContext, GraphicTarget } from "@motionwright/engine-api";
 import puppeteer, { type HTTPRequest, type Page } from "puppeteer-core";
 import { type Fault, ScriptFaults } from "./faults.ts";
 import { type Job, throwIfCancelled } from "./job.ts";
+import { Loading } from "./loading.ts";
 import { ENTRY, fileInside } from "./page.ts";
 import { ADDRESS, GraphicFault, type PageProblem, PlainError, pathOf } from "./problems.ts";
 
@@ -89,6 +90,7 @@ export async function withGraphic<T>(
   use: (page: Page, faults: ScriptFaults) => Promise<T>,
 ): Promise<T> {
   throwIfCancelled(job.signal);
+  const loading = new Loading((text) => ctx.logGraphic(text));
   // Chrome is ended by the signal and never asked to close, since on Windows it can agree to and
   // then stay. Nothing is lost, as its profile is thrown away.
   const launching = puppeteer.launch({
@@ -98,6 +100,7 @@ export async function withGraphic<T>(
     // Nothing uses the first page, and a Chrome that ends during this wait is not noticed.
     waitForInitialPage: false,
     args: [...NO_NETWORK, ...SAME_EACH_TIME],
+    logger: loading.logger,
   });
   const browser = await launching.catch((error) => {
     if (!job.signal.aborted) {
@@ -127,25 +130,46 @@ export async function withGraphic<T>(
       // A page that is going away can no longer be answered, which is no trouble.
       await answer(root, request).catch(() => request.abort().catch(() => {}));
       unanswered.delete(request);
+      loading.answered++;
     });
     const late = () => {
+      // It may well be why the page is stuck, and says more than that it is.
+      const [fault] = faults.known;
+      if (fault) return fault.problem;
       const [request] = unanswered;
       return request
         ? `The file "${pathOf(request.url())}" took too long to load.`
         : "The graphic did not finish loading. One of its scripts may never end.";
     };
-    await inTime(page.goto(ADDRESS + ENTRY, { timeout: 0 }), LOAD_LIMIT, late);
-    const problem = await inTime(
+    const inLoadTime = async <S>(step: Promise<S>, limit: number, during: string): Promise<S> => {
+      let isLate = false;
+      const why = () => {
+        isLate = true;
+        return late();
+      };
+      try {
+        return await inTime(step, limit, why);
+      } finally {
+        if (isLate) {
+          ctx.log(await loading.report(page, during, faults.known.length));
+          loading.end();
+        }
+      }
+    };
+    await inLoadTime(page.goto(ADDRESS + ENTRY, { timeout: 0 }), LOAD_LIMIT, "opening its page");
+    const problem = await inLoadTime(
       page.evaluate(
         (limit) => (globalThis as unknown as GraphicPage).motionwright.ready(limit),
         LOAD_LIMIT,
       ),
       // The page's own answer says more.
       LOAD_LIMIT + 1000,
-      late,
+      "getting ready to be drawn",
     );
     // Of a script that failed, Chrome knows more than the page does.
-    const [fault] = problem?.kind === "script" ? await inTime(faults.all(), LOAD_LIMIT, late) : [];
+    const asking = () => inLoadTime(faults.all(), LOAD_LIMIT, "telling which script failed");
+    const [fault] = problem?.kind === "script" ? await asking() : [];
+    loading.end();
     if (problem) throw new GraphicFault(fault?.problem ?? problem);
     return use(page, faults);
   };
@@ -214,10 +238,19 @@ export async function drawFrame(
 }
 
 /** Gives up on a page that is stuck, as in a loop that never ends. */
-export async function inTime<T>(step: Promise<T>, limit: number, why: () => string): Promise<T> {
+export async function inTime<T>(
+  step: Promise<T>,
+  limit: number,
+  why: () => string | PageProblem,
+): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new GraphicFault({ kind: "graphic", message: why() })), limit);
+    timer = setTimeout(() => {
+      const said = why();
+      reject(
+        new GraphicFault(typeof said === "string" ? { kind: "graphic", message: said } : said),
+      );
+    }, limit);
   });
   return Promise.race([step, late]).finally(() => clearTimeout(timer));
 }
