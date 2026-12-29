@@ -65,6 +65,44 @@ test("no shipped file contains GSAP", async () => {
   expect({ ...dependencies, ...devDependencies }).not.toHaveProperty("gsap");
 });
 
+// The app shows this list to people, as the licences ask for.
+test("lists every package that is in the built plugin, with its licence", async () => {
+  const list: Record<string, string>[] = JSON.parse(
+    await readFile(join(folder, "licences.json"), "utf8"),
+  );
+  for (const { name, version, license, text } of list) {
+    expect({ name, version, license, text }, name).toEqual({
+      name: expect.stringMatching(/^[@a-z]/),
+      version: expect.stringMatching(/^(as in \S+ )?\d+\.\d+\.\d+/),
+      license: expect.stringMatching(/^(MIT|ISC|Apache-2\.0|BSD-[23]-Clause)$/),
+      text: expect.stringMatching(/copyright[\s\S]{200}/i),
+    });
+  }
+  const listed = list.map(({ name, version }) => `${name} ${version}`);
+
+  // The bundler notes the file that each part of the bundle comes from.
+  const bundle = await readFile(join(folder, "lib/index.js"), "utf8");
+  const places = bundle.matchAll(
+    /^\/\/ .*\.pnpm\/[^/]+?@(\d[^/_]*)[^/]*\/node_modules\/((?:@[^/]+\/)?[^/]+)\//gm,
+  );
+  const bundled = new Set([...places].map(([, version, name]) => `${name} ${version}`));
+  expect(bundled.size).toBeGreaterThan(15);
+  expect([...bundled].filter((entry) => !listed.includes(entry))).toEqual([]);
+
+  // Two files come with others' code already in them.
+  const inside = (outer: string) =>
+    list.filter((entry) => entry.inside === outer).map(({ name }) => name);
+  expect(listed).toContain("@hyperframes/core 0.10.80");
+  expect(inside("@hyperframes/core").sort()).toEqual(
+    ["@chenglou/pretext", "nanoid", "picocolors", "postcss"].sort(),
+  );
+  const vendored = [...bundle.matchAll(/^\/\/ .*\/third_party\/([^/]+)\//gm)].map(
+    ([, name]) => name,
+  );
+  expect(inside("puppeteer-core").sort()).toEqual([...new Set(vendored)].sort());
+  expect(vendored).toContain("rxjs");
+});
+
 test("the built plugin holds no program, and no path that Windows would find too long", async () => {
   const files = (await readdir(folder, { recursive: true, withFileTypes: true }))
     .filter((entry) => !entry.isDirectory())

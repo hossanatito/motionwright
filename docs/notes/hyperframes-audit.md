@@ -8,7 +8,7 @@ They come down to nine faults in two small packages, `css-what` and `domutils`. 
 
 The plugin takes one file from HyperFrames: `@hyperframes/core/dist/hyperframe.runtime.iife.js`, which runs inside the graphic's page in Chrome. It does not import HyperFrames' code for Node, where both packages are used to read HTML. It does not install `@hyperframes/producer` or `@hyperframes/engine` at all, and never reads a graphic's HTML in Node: Chrome does that.
 
-What is shipped was searched, not only what is declared. `prepare-runtime.mjs` bundles the plugin into one file. Its packages are `puppeteer-core` and what that needs; neither `css-what` nor `domutils` is among them, and no text from either is in the bundle or in the runtime file.
+What is shipped was searched, not only what is declared. `prepare-runtime.mjs` bundles the plugin into one file. Its packages are `puppeteer-core` and what that needs; `licences.json` beside the bundle lists them all, with what is inside HyperFrames' own file. Neither `css-what` nor `domutils` is among them, and no text from either is in the bundle or in the runtime file.
 
 All nine faults also need a hostile or broken page, and at worst make a program slow, stop it, or let a selector say more than was meant. In the app that page would be a graphic of the user's own, in a sandboxed page or in a Chrome with no network.
 
