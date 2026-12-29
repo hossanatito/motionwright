@@ -18,8 +18,6 @@ const PATIENCE: Duration = Duration::from_secs(15);
 /// How long the window has to say that it is ready to close.
 const ANSWER_TIME: Duration = Duration::from_secs(3);
 
-const STILL_SAVING: &str = "The project is still being saved.";
-
 /// The user closes the app while a project is open, and nothing is saved yet. The window sends the
 /// changes that it still holds back, and then calls `ready_to_close`.
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
@@ -30,10 +28,23 @@ pub struct Closing {
 
 /// The user wants to close the app, but the project cannot be saved. The window stays. It calls
 /// `quit_blocked_shown` at once, and asks the user what to do.
-#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type, Event)]
+#[serde(rename_all = "camelCase")]
 pub struct QuitBlocked {
     /// Written for the user.
     pub reason: String,
+    /// The only reason is that the project is still being saved. The app ends once that has
+    /// worked, so the window may not offer to go on working.
+    pub still_saving: bool,
+}
+
+impl QuitBlocked {
+    fn still_saving() -> Self {
+        Self {
+            reason: "The project is still being saved.".into(),
+            still_saving: true,
+        }
+    }
 }
 
 /// What closing the app needs from the rest of it.
@@ -43,7 +54,7 @@ trait Ending: Clone + Send + 'static {
     fn ask_window(&self, attempt: u32);
     /// Saves and closes the project. This can take long.
     fn close(&self) -> Result<(), String>;
-    fn blocked(&self, reason: String);
+    fn blocked(&self, why: QuitBlocked);
     /// Ends the app, without waiting for it.
     fn end(&self);
 }
@@ -62,9 +73,9 @@ impl Ending for AppHandle {
         self.state::<Arc<CurrentProject>>().close()
     }
 
-    fn blocked(&self, reason: String) {
+    fn blocked(&self, why: QuitBlocked) {
         // This fails only when the window is gone. Then nobody answers, and the app ends.
-        let _ = QuitBlocked { reason }.emit(self);
+        let _ = why.emit(self);
     }
 
     fn end(&self) {
@@ -147,7 +158,7 @@ impl Quit {
                 let _telling = quit.telling();
                 // If the first attempt has failed meanwhile, the window hears why, and not this.
                 if quit.progress().is_closing {
-                    app.blocked(STILL_SAVING.into());
+                    app.blocked(QuitBlocked::still_saving());
                 }
                 return;
             }
@@ -160,7 +171,10 @@ impl Quit {
             quit.progress().is_closing = false;
             match closed {
                 Ok(()) => quit.end(&app),
-                Err(reason) if !quit.progress().is_ending => app.blocked(reason),
+                Err(reason) if !quit.progress().is_ending => app.blocked(QuitBlocked {
+                    reason,
+                    still_saving: false,
+                }),
                 Err(_) => {}
             }
         });
@@ -294,8 +308,18 @@ mod tests {
     enum Did {
         Ask(u32),
         Close,
-        Block(String),
+        Block(QuitBlocked),
         End,
+    }
+
+    /// What the window hears with a real reason.
+    impl From<&str> for QuitBlocked {
+        fn from(reason: &str) -> Self {
+            Self {
+                reason: reason.into(),
+                still_saving: false,
+            }
+        }
     }
 
     /// An app that writes down what it is told to do. Closing waits for an answer from the test.
@@ -323,9 +347,9 @@ mod tests {
             closed.unwrap_or_else(|_| Err("The test is over.".into()))
         }
 
-        fn blocked(&self, reason: String) {
-            let _held = (reason == STILL_SAVING).then(|| self.still_saving.lock().unwrap());
-            let _ = self.did.send(Did::Block(reason));
+        fn blocked(&self, why: QuitBlocked) {
+            let _held = why.still_saving.then(|| self.still_saving.lock().unwrap());
+            let _ = self.did.send(Did::Block(why));
         }
 
         fn end(&self) {
@@ -458,7 +482,7 @@ mod tests {
         test.ask_a_ready_window();
         // The save is not started twice, but the user hears why nothing happens.
         assert!(!test.ask());
-        assert_eq!(test.next(), Did::Block(STILL_SAVING.into()));
+        assert_eq!(test.next(), Did::Block(QuitBlocked::still_saving()));
         assert_eq!(test.next(), Did::End);
         // Its end changes nothing any more.
         test.close.send(Err(REASON.into())).unwrap();
@@ -472,6 +496,21 @@ mod tests {
         test.does_nothing_for(Duration::from_millis(200));
         test.quit.ready(attempt, None);
         assert_eq!(test.next(), Did::Close);
+    }
+
+    /// The window tells the two apart by the field, so no sentence may stand for it.
+    #[test]
+    fn only_a_save_under_way_is_told_as_one() {
+        let test = start(LONG);
+        let attempt = test.try_to_close();
+        assert!(!test.ask());
+        let Did::Block(told) = test.next() else {
+            panic!("the window has to hear why nothing happens");
+        };
+        assert!(told.still_saving);
+        test.quit.ready(attempt, Some(told.reason.clone()));
+        let real = QuitBlocked::from(&*told.reason);
+        assert_eq!(test.next(), Did::Block(real));
     }
 
     #[test]
@@ -537,7 +576,7 @@ mod tests {
         let attempt = test.try_to_close();
         assert!(!test.ask());
         // As while it is being saved: the window can say that the user will wait.
-        assert_eq!(test.next(), Did::Block(STILL_SAVING.into()));
+        assert_eq!(test.next(), Did::Block(QuitBlocked::still_saving()));
         test.quit.answered();
         test.quit.ready(attempt, None);
         assert_eq!(test.next(), Did::Close);
@@ -554,7 +593,7 @@ mod tests {
         let mut next = [test.next(), test.next()];
         // The save begins by itself, before or after the user hears of it.
         next.sort_by_key(|did| *did != Did::Close);
-        assert_eq!(next, [Did::Close, Did::Block(STILL_SAVING.into())]);
+        assert_eq!(next, [Did::Close, Did::Block(QuitBlocked::still_saving())]);
         assert_eq!(test.next(), Did::End);
     }
 
@@ -587,7 +626,7 @@ mod tests {
         test.quit.ready(attempt, Some(REASON.into()));
         test.does_nothing_for(Duration::from_millis(200));
         drop(held);
-        assert_eq!(test.next(), Did::Block(STILL_SAVING.into()));
+        assert_eq!(test.next(), Did::Block(QuitBlocked::still_saving()));
         assert_eq!(test.next(), Did::Block(REASON.into()));
         test.does_nothing_for(Duration::from_millis(100));
     }
