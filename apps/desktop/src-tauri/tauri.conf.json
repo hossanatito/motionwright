@@ -17,7 +17,7 @@
         "width": 1280,
         "height": 800,
         "minWidth": 800,
-        "minHeight": 450,
+        "minHeight": 400,
         "preventOverflow": true,
         "center": true,
         "theme": "Dark",
