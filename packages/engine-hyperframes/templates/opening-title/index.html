@@ -105,15 +105,15 @@
       }
       #headline {
         --near: rgb(from var(--glow) r g b / 0.9);
-        --far: rgb(from var(--glow) r g b / 0.4);
+        --far: rgb(from var(--glow) r g b / 0.5);
         text-shadow:
           0 0 0.02em var(--near),
           0 0 0.05em var(--near),
           0 0 0.05em var(--near),
           0 0 0.1em var(--near),
-          0 0 0.16em var(--near),
-          0 0 0.3em var(--far),
-          0 0 0.7em var(--far);
+          0 0 0.16em var(--near);
+        /* A text-shadow as wide as this is drawn in squares that do not quite meet. A filter is not. */
+        filter: drop-shadow(0 0 0.2em var(--far));
       }
       #second {
         margin-top: 5vmin;
