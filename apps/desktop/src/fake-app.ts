@@ -6,19 +6,21 @@ import graphicWipe from "../../../crates/mw-project/tests/fixtures/launch-video/
 import launchVideo from "../../../crates/mw-project/tests/fixtures/launch-video/motionwright.json";
 import { applyEdits, type Document, findProblems } from "./fake-edits.ts";
 import { drawGraphic, makeSound, renderedUrl, viewOf } from "./fake-files.ts";
-import type {
-  App,
-  AppStatus,
-  ExportState,
-  Graphic,
-  ImportState,
-  MediaItem,
-  Project,
-  ProjectState,
-  Setting,
-  SetupState,
-  Shape,
-  Track,
+import {
+  type App,
+  type AppStatus,
+  type Edit,
+  type ExportState,
+  type Graphic,
+  type ImportState,
+  type MediaItem,
+  NOT_MADE,
+  type Project,
+  type ProjectState,
+  type Setting,
+  type SetupState,
+  type Shape,
+  type Track,
 } from "./real-app.ts";
 
 export type { App } from "./real-app.ts";
@@ -36,6 +38,8 @@ export type FakeApp = App & {
   /**
    * Sends an event as Rust would, such as files dropped on the window. After a save that failed,
    * the project cannot be saved, nor closed without `discard`, until one is sent that worked.
+   * After `closing`, the app waits for `readyToClose` with the same `attempt`, and for as long as
+   * that takes.
    */
   send<Name extends keyof AppEvents>(event: Name, payload: AppEvents[Name]): void;
 };
@@ -69,6 +73,8 @@ export function createFakeApp({
   const listeners = new Map<string, Set<(payload: never) => void>>();
   /** Why the project cannot be saved, if it cannot. */
   let failure: string | undefined;
+  /** The attempt to close the app for which the window has not said yet that it is ready. */
+  let closing: number | undefined;
   const send: FakeApp["send"] = (event, payload) => {
     for (const listener of [...(listeners.get(event) ?? [])]) listener(payload as never);
   };
@@ -262,6 +268,7 @@ export function createFakeApp({
         const status = payload as AppEvents["saveChanged"];
         failure = status.state === "failed" ? status.reason : undefined;
       }
+      if (event === "closing") closing = (payload as AppEvents["closing"]).attempt;
       send(event, payload);
     },
     onHelperStatusChanged: on("helperStatusChanged"),
@@ -273,6 +280,7 @@ export function createFakeApp({
     onExportChanged: on("exportChanged"),
     onSetupChanged: on("setupChanged"),
     onMediaViewChanged: on("mediaViewChanged"),
+    onClosing: on("closing"),
     onQuitBlocked: on("quitBlocked"),
     onFilesDropped: on("filesDropped"),
 
@@ -305,6 +313,13 @@ export function createFakeApp({
       close();
     },
     async quitBlockedShown() {},
+    async readyToClose(attempt, problem) {
+      if (closing !== attempt) return;
+      closing = undefined;
+      const reason = problem ?? failure;
+      if (reason === undefined) close();
+      else send("quitBlocked", { reason });
+    },
     async recentProjects() {
       return [...disk].map(([folder, { project, openedAt }]) => ({
         ...{ name: project.name, folder, openedAt, missing: false },
@@ -334,10 +349,11 @@ export function createFakeApp({
         ...{ engine: "hyperframes", id, name, seconds },
       }));
     },
-    async addGraphic(template, trackId, start) {
+    async addGraphic(template, trackId, start, newTrack) {
       const { now } = opened();
       const from = TEMPLATES.find(({ id }) => id === template);
       if (!from) throw new Error("There is no such graphic to start from.");
+      if (newTrack && newTrack.track.id !== trackId) throw new Error(NOT_MADE);
       const { num, den } = now.project.frameRate;
       const length = Math.round((from.seconds * num) / den);
       const graphic: Graphic = {
@@ -351,10 +367,9 @@ export function createFakeApp({
       const clip = { id: crypto.randomUUID(), source, start, length, fadeOut: 12 };
       const label = `Add ${from.name.toLowerCase()}`;
       const withIt = { ...now, graphics: [...now.graphics, graphic] };
-      return take(
-        label,
-        applyEdits(withIt, { label, edits: [{ type: "addClip", trackId, clip }] }),
-      );
+      const edits: Edit[] = [{ type: "addClip", trackId, clip }];
+      if (newTrack) edits.unshift({ type: "addTrack", ...newTrack });
+      return take(label, applyEdits(withIt, { label, edits }));
     },
     async copyGraphic(graphicId) {
       const { now } = opened();

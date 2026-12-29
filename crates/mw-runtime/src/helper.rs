@@ -58,15 +58,16 @@ pub struct HelperConfig {
 }
 
 impl HelperConfig {
-    /// The usual settings for a helper.
+    /// The usual settings for a helper. A virus scanner can keep a disk busy for 40 seconds, and
+    /// that is no reason to give up a helper that is well.
     pub fn new(node: PathBuf, script: PathBuf) -> HelperConfig {
         HelperConfig {
             node,
             script,
             env: Vec::new(),
-            start_timeout: Duration::from_secs(15),
+            start_timeout: Duration::from_secs(60),
             ping_every: Duration::from_secs(10),
-            ping_limit: Duration::from_secs(30),
+            ping_limit: Duration::from_secs(60),
         }
     }
 }

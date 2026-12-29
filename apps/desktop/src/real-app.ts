@@ -33,6 +33,7 @@ export type {
   MediaKind,
   MediaView_Serialize as MediaView,
   MediaViewChanged,
+  NewTrack_Deserialize as NewTrack,
   OutputSize,
   Problem,
   Project_Serialize as Project,
