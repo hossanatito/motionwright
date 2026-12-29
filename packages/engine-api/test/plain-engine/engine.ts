@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { Page } from "puppeteer-core";
+import type { Browser, Page } from "puppeteer-core";
 import { browserScript, launchChrome } from "../../src/conformance.js";
 import {
   type Engine,
@@ -181,7 +181,7 @@ function startFfmpeg(ctx: EngineContext, job: Job, args: string[]) {
 }
 
 /** A piece of work that uses other programs. */
-interface Job {
+export interface Job {
   /** For its temporary files, Chrome's profile among them. Deleted when the job ends. */
   folder: string;
   /** Aborted on a cancel, and when the work is over. Ends the job's programs. */
@@ -313,22 +313,38 @@ async function buildPage(parent: string, target: GraphicTarget): Promise<string>
   return root;
 }
 
-/** Opens a page in a Chrome of its own, which is ended with the job. */
-async function withPage<T>(
-  ctx: EngineContext,
-  job: Job,
-  file: string,
-  { size, scale = 1 }: Pick<GraphicTarget, "size" | "scale">,
-  use: (page: Page) => Promise<T>,
-): Promise<T> {
-  throwIfCancelled(job.signal);
+/** Where a job opens its pages. `ended` settles once that is gone, which is soon after the job. */
+export interface JobBrowser {
+  browser: Pick<Browser, "newPage">;
+  ended: Promise<unknown>;
+}
+
+/** The context, with something to open pages in when each job is not to start its own Chrome. */
+export interface PlainContext extends EngineContext {
+  openBrowser?(job: Job): Promise<JobBrowser>;
+}
+
+/** Starts a Chrome of the job's own. */
+async function startChrome(ctx: EngineContext, job: Job): Promise<JobBrowser> {
   // Chrome is ended by the signal and never asked to close, since on Windows it can agree to and
   // then stay. Nothing is lost, as its profile is thrown away.
   const browser = await launchChrome(ctx.chromePath, {
     signal: job.signal,
     profile: join(job.folder, "chrome"),
   });
-  const ended = programEnd(browser.process() as ChildProcess);
+  return { browser, ended: programEnd(browser.process() as ChildProcess) };
+}
+
+/** Opens a page in a browser that is ended with the job: a Chrome of its own, unless `ctx` has one. */
+async function withPage<T>(
+  ctx: PlainContext,
+  job: Job,
+  file: string,
+  { size, scale = 1 }: Pick<GraphicTarget, "size" | "scale">,
+  use: (page: Page) => Promise<T>,
+): Promise<T> {
+  throwIfCancelled(job.signal);
+  const { browser, ended } = await (ctx.openBrowser?.(job) ?? startChrome(ctx, job));
   job.programs.push(ended);
   const work = async () => {
     const page = await browser.newPage();
