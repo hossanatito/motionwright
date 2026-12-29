@@ -101,15 +101,57 @@ pub(crate) fn needs_copy((width, height): (u32, u32), bytes: u64) -> bool {
     width.max(height) > LONGEST_SIDE || bytes > LARGEST_FILE
 }
 
-/// Whether the file can say how the camera was held, and the window would not heed it: Chrome
-/// shows a WebP as it lies in the file. A copy stands upright.
+/// Whether the file can say how the camera was held in a way that FFmpeg heeds and the window does
+/// not, so that it would show the picture as it lies in the file. A copy stands upright.
+///
+/// It reads a few bytes for each part of the file. Ask `needs_copy` first: then the file has at
+/// most `LARGEST_FILE` bytes.
 pub(crate) fn can_lie_wrong(file: &Path, format: PictureFormat) -> bool {
-    let has_exif = |file: &mut File| -> io::Result<bool> {
-        let [flags] = bytes(file, 20)?;
-        Ok(&bytes::<4>(file, 12)? == b"VP8X" && flags & 8 != 0)
-    };
-    format == PictureFormat::Webp
-        && File::open(file).is_ok_and(|mut file| has_exif(&mut file).unwrap_or(false))
+    // A file that ends too early, or cannot be read, has told all that it can.
+    File::open(file).is_ok_and(|mut file| has_unheeded_turn(&mut file, format).unwrap_or(false))
+}
+
+/// A sound picture has far fewer parts than this. One with more gets a copy without more reading.
+const MOST_PARTS: usize = 20_000;
+/// The text in which ImageMagick keeps the EXIF data of a PNG.
+const EXIF_TEXT: &[u8; 22] = b"Raw profile type exif\0";
+
+/// What FFmpeg 9.0.2 heeds and Chrome 159 does not. The lengths in the file only say where the
+/// next part is looked for, and each step goes ahead, so a wrong one leads past the end at worst.
+fn has_unheeded_turn(file: &mut (impl Read + Seek), format: PictureFormat) -> io::Result<bool> {
+    match format {
+        PictureFormat::Png => {
+            let (mut place, mut is_picture_read) = (8, false);
+            for _ in 0..MOST_PARTS {
+                let [a, b, c, d, name @ ..] = bytes::<8>(file, place)?;
+                match &name {
+                    // Chrome heeds it only before the picture.
+                    b"eXIf" if is_picture_read => return Ok(true),
+                    b"tEXt" | b"zTXt" if &bytes(file, place + 8)? == EXIF_TEXT => return Ok(true),
+                    b"IDAT" => is_picture_read = true,
+                    b"IEND" => return Ok(false),
+                    _ => {}
+                }
+                // The length, the name and the checksum have 4 bytes each.
+                place += 12 + u64::from(u32::from_be_bytes([a, b, c, d]));
+            }
+        }
+        PictureFormat::Webp => {
+            // FFmpeg goes on to the end of the file, whatever its beginning says.
+            let mut place = 12;
+            for _ in 0..MOST_PARTS {
+                let [name @ .., a, b, c, d] = bytes::<8>(file, place)?;
+                if &name == b"EXIF" {
+                    return Ok(true);
+                }
+                // One byte more makes an odd length even.
+                let length = u64::from(u32::from_le_bytes([a, b, c, d]));
+                place += 8 + length + length % 2;
+            }
+        }
+        PictureFormat::Jpeg | PictureFormat::Bmp => return Ok(false),
+    }
+    Ok(true)
 }
 
 /// Parts of a name in the cache, of a copy that is see-through and of one that is not. The
@@ -196,5 +238,87 @@ mod tests {
         assert_eq!(read(jpeg, PictureFormat::Jpeg).unwrap(), (300, 200));
         assert!(read(&jpeg[..12], PictureFormat::Jpeg).is_err());
         assert!(read(b"\xff\xd8\xff\xe1\0\x02nonsense", PictureFormat::Jpeg).is_err());
+    }
+
+    /// Counts what is read.
+    struct Counted(Cursor<Vec<u8>>, usize);
+
+    impl Read for Counted {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let read = self.0.read(buffer)?;
+            self.1 += read;
+            Ok(read)
+        }
+    }
+
+    impl Seek for Counted {
+        fn seek(&mut self, place: SeekFrom) -> io::Result<u64> {
+            self.0.seek(place)
+        }
+    }
+
+    /// Whether a turn is found, or `None` if the file ends too early, and how much was read.
+    fn look_for_turn(content: Vec<u8>, format: PictureFormat) -> (Option<bool>, usize) {
+        let mut file = Counted(Cursor::new(content), 0);
+        let found = has_unheeded_turn(&mut file, format).ok();
+        (found, file.1)
+    }
+
+    #[test]
+    fn a_turn_that_the_window_would_miss_is_found_without_reading_the_picture() {
+        let part = |name: &[u8], content: &[u8]| {
+            let length = (content.len() as u32).to_be_bytes();
+            [&length[..], name, content, b"\0\0\0\0"].concat()
+        };
+        let png = |parts: &[&[u8]]| [b"\x89PNG\r\n\x1a\n", &parts.concat()[..]].concat();
+        let picture = part(b"IDAT", &vec![7; 5_000_000]);
+        let (turn, end) = (part(b"eXIf", b"MM"), part(b"IEND", b""));
+        let text = |name: &[u8]| part(name, b"Raw profile type exif\0\0and more");
+        let other = part(b"tEXt", b"Title\0Raw profile type exif");
+        for (parts, expected) in [
+            (vec![&picture, &turn, &end], true),
+            (vec![&text(b"tEXt"), &picture, &end], true),
+            (vec![&picture, &picture, &text(b"zTXt"), &end], true),
+            // The window turns this one itself.
+            (vec![&turn, &other, &picture, &end], false),
+            // FFmpeg reads no further than the end either.
+            (vec![&picture, &end, &turn], false),
+        ] {
+            let parts: Vec<_> = parts.into_iter().map(|part| &part[..]).collect();
+            let (found, read) = look_for_turn(png(&parts), PictureFormat::Png);
+            assert_eq!(found, Some(expected));
+            assert!(read < 200, "{read}");
+        }
+
+        let part = |name: &[u8], content: &[u8]| {
+            let length = (content.len() as u32).to_le_bytes();
+            [name, &length, content].concat()
+        };
+        // Of an odd length, so a byte follows that says nothing.
+        let picture = [part(b"VP8 ", &vec![7; 4_999_999]), vec![0]].concat();
+        let webp = [&b"RIFF\0\0\0\0WEBP"[..], &picture, &part(b"EXIF", b"MM")].concat();
+        let (found, read) = look_for_turn(webp, PictureFormat::Webp);
+        assert_eq!(found, Some(true));
+        assert!(read < 200, "{read}");
+    }
+
+    #[test]
+    fn a_damaged_file_does_not_hold_up_the_look_for_a_turn() {
+        let png = |rest: &[u8]| [b"\x89PNG\r\n\x1a\n", rest].concat();
+        let webp = |rest: &[u8]| [b"RIFF\0\0\0\0WEBP", rest].concat();
+        for (content, format) in [
+            (png(b"\xff\xff\xff\xffIDATabc"), PictureFormat::Png),
+            (png(b"\0\0\0\x02tEXtab"), PictureFormat::Png),
+            (png(b""), PictureFormat::Png),
+            (webp(b"VP8 \xff\xff\xff\xffabc"), PictureFormat::Webp),
+            (webp(b"VP8"), PictureFormat::Webp),
+        ] {
+            assert_eq!(look_for_turn(content, format).0, None);
+        }
+        // Nothing but empty parts: it gets a copy, and is not read as a whole.
+        for format in [PictureFormat::Png, PictureFormat::Webp] {
+            let (found, read) = look_for_turn(vec![0; 5_000_000], format);
+            assert_eq!((found, read), (Some(true), 8 * MOST_PARTS));
+        }
     }
 }

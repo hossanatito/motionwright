@@ -205,3 +205,55 @@ test("a slow app ends where a fast one does", async () => {
     expect(ends[1], `seed ${seed}`).toEqual(ends[0]);
   }
 });
+
+test("whatever is done until the project closes is in it", async () => {
+  let changedMeanwhile = 0;
+  for (let seed = 200; seed < 240; seed++) {
+    const next = numbers(seed);
+    const app = createFakeApp({ pace: 0, renderPace: 0 });
+    const editor = new Editor(app);
+    await editor.start();
+    await editor.openProject(LAUNCH);
+    makeSlow(app, next, 700);
+    // Like the timeline, this keeps a nudge to itself until it rests or is asked for it.
+    let nudged: { clip: string; by: number; timer: ReturnType<typeof setTimeout> } | undefined;
+    const send = () => {
+      if (!nudged) return;
+      const { clip, by, timer } = nudged;
+      clearTimeout(timer);
+      nudged = undefined;
+      void editor.edit(({ project }) => moveClips(project, [clip], by));
+    };
+    editor.onSettle(send);
+    const nudge = () => {
+      const clip = clipsOf(editor.state.open).at(-1)?.id ?? "";
+      clearTimeout(nudged?.timer);
+      nudged = { clip, by: (nudged?.by ?? 0) + 1, timer: setTimeout(send, 400) };
+    };
+    const at = `seed ${seed}`;
+    const closed = vi.fn(async (..._: unknown[]) => {
+      // If it takes too long, the app is told what is missing, and stays open.
+      if (closed.mock.lastCall?.[1]) return;
+      expect({ nudged, isWaiting: editor.state.isWaiting }, at).toEqual({ isWaiting: false });
+      const { project } = await app.openProject(LAUNCH);
+      expect(editor.state.open?.project, at).toEqual(project);
+    });
+    Object.assign(app, { closeProject: closed, readyToClose: closed });
+
+    const asked: Asked = { edits: [], words: new Map() };
+    act(editor, next, asked, 7);
+    if (seed % 2 === 0) void editor.leave();
+    else app.send("closing", { attempt: 1 });
+    await vi.advanceTimersByTimeAsync(0);
+    for (let n = 0; n < 4 && closed.mock.calls.length === 0; n++) {
+      changedMeanwhile += 1;
+      if (next() < 0.6) nudge();
+      else act(editor, next, asked, 7);
+      await vi.advanceTimersByTimeAsync(next() * 400);
+    }
+    await vi.advanceTimersByTimeAsync(4000);
+    if (!editor.state.question) expect(closed, at).toHaveBeenCalledOnce();
+    editor.stop();
+  }
+  expect(changedMeanwhile).toBeGreaterThan(20);
+});

@@ -341,6 +341,18 @@ async fn an_item_is_tried_again_once_there_is_room() {
 /// One entry: the orientation, a short number, 6. That is a quarter turn with the clock.
 const TURN: &[u8] = b"\x49\x49\x2a\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x00";
 
+/// The checksum of a part of a PNG.
+fn crc(content: &[u8]) -> u32 {
+    let mut crc = u32::MAX;
+    for byte in content {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = crc >> 1 ^ if crc & 1 == 1 { 0xedb8_8320 } else { 0 };
+        }
+    }
+    !crc
+}
+
 /// FFmpeg turns such pictures since version 8 or 9, which the app has, and 6.1 does not.
 /// Whatever it does, the size, the window's picture and the export have to say the same.
 #[tokio::test]
@@ -354,11 +366,28 @@ async fn a_png_and_a_webp_that_were_held_upright_are_shown_as_the_export_shows_t
         let length = (content.len() as u32).to_le_bytes();
         [name, &length, content].concat()
     };
-    for (name, width, has_copy) in [
-        ("large.png", 4000, true),
-        ("large.webp", 4000, true),
-        // The window's own reader of WebP leaves the turn out.
-        ("small.webp", 400, true),
+    let part = |name: &[u8], content: &[u8]| {
+        let length = (content.len() as u32).to_be_bytes();
+        let named = [name, content].concat();
+        [&length[..], &named, &crc(&named).to_be_bytes()].concat()
+    };
+    // As ImageMagick writes it: the number of bytes, and each of them as two digits.
+    let bytes = [b"Exif\0\0", TURN].concat();
+    let digits: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    let text = format!(
+        "Raw profile type exif\0\nexif\n{:8}\n{digits}\n",
+        bytes.len()
+    );
+    for (name, width) in [
+        ("large.png", 4000),
+        ("large.webp", 4000),
+        // Chrome leaves the turn out of these, so the window gets a copy however small they are.
+        ("small.webp", 400),
+        ("no flag.webp", 400),
+        ("simple.webp", 400),
+        ("late.png", 400),
+        ("text.png", 400),
+        ("late text.png", 400),
     ] {
         let height = width / 2;
         let file = place.path().join(name);
@@ -367,14 +396,24 @@ async fn a_png_and_a_webp_that_were_held_upright_are_shown_as_the_export_shows_t
         common::ffmpeg_with(&["-f", "lavfi", "-i", &half, "-frames:v", "1"], &file);
         let flat = std::fs::read(&file).unwrap();
         let turned = if name.ends_with("png") {
-            let length = (TURN.len() as u32).to_be_bytes();
-            // The last four are the checksum.
-            let part = [&length[..], b"eXIf", TURN, b"\xb7\x48\x11\x29"].concat();
-            [&flat[..33], &part, &flat[33..]].concat()
+            let part = if name.contains("text") {
+                part(b"tEXt", text.as_bytes())
+            } else {
+                part(b"eXIf", TURN)
+            };
+            // Behind the first part, or before the last one.
+            let is_late = name.contains("late");
+            let place = if is_late { flat.len() - 12 } else { 33 };
+            [&flat[..place], &part, &flat[place..]].concat()
         } else {
-            let start = [&[8, 0, 0, 0], &*sizes(width, height)].concat();
+            let flags = if name.starts_with("no flag") { 0 } else { 8 };
+            let start = [&[flags, 0, 0, 0], &*sizes(width, height)].concat();
+            let start = match name {
+                "simple.webp" => vec![],
+                _ => chunk(b"VP8X", &start),
+            };
             // The picture's own part comes after `RIFF`, a length and `WEBP`.
-            let parts = [&chunk(b"VP8X", &start), &flat[12..], &chunk(b"EXIF", TURN)].concat();
+            let parts = [&start, &flat[12..], &chunk(b"EXIF", TURN)].concat();
             chunk(b"RIFF", &[&b"WEBP"[..], &parts].concat())
         };
         std::fs::write(&file, turned).unwrap();
@@ -384,7 +423,7 @@ async fn a_png_and_a_webp_that_were_held_upright_are_shown_as_the_export_shows_t
         let is_turned = size == (height, width);
         assert!(is_turned || size == (width, height), "{name}: {size:?}");
         let shown = film.view(item.id).await.picture.unwrap();
-        assert_eq!(shown.contains("/cache/media/"), has_copy, "{name}: {shown}");
+        assert!(shown.contains("/cache/media/"), "{name}: {shown}");
         let shown = file_at(&film, &shown);
         let about = common::asked(&shown, "stream=width,height");
         let share = 3840.0 / f64::from(width.max(3840));
