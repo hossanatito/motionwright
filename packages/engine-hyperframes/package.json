@@ -8,6 +8,7 @@
     ".": "./src/index.ts"
   },
   "scripts": {
+    "build": "node --disable-warning=ExperimentalWarning build.mjs",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run"
   },
