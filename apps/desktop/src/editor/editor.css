@@ -224,6 +224,12 @@
     grid-template-rows: 34px minmax(0, 1fr);
   }
 }
+/* Room for the ruler and two tracks, and all the rest for the picture. */
+@media (max-height: 440px) {
+  .editor {
+    --timeline-height: 178px;
+  }
+}
 @media (forced-colors: active) {
   .top-bar {
     border-bottom: 1px solid CanvasText;

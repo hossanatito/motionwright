@@ -138,21 +138,61 @@ test("a graphic that takes long to make shows its place, and work goes on", asyn
   await expect(page.getByText("Making call-out…")).toHaveCount(0);
 });
 
+/** Stops the clock of the page, so that nothing can be sent merely because time goes by. */
+async function stopClock(page: Page) {
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+}
+
 test("the keys do nothing to the timeline while the user types", async ({ page, open }) => {
+  await page.clock.install();
   await open();
   await openFirst(page);
   await clip(page, /^Morning crossing/).click();
   const headline = page.getByRole("textbox", { name: "Headline" });
+  await stopClock(page);
   await headline.fill("");
   await page.keyboard.type("s q w m");
   for (const key of ["Home", "Delete", "ArrowRight", "Backspace", "Space"]) {
     await page.keyboard.press(key);
   }
   await expect(headline).toHaveValue(" q w m");
+  expect(await callsOf(page, "applyEdit")).toHaveLength(0);
   await page.keyboard.press("Tab");
   await expect(page.locator("[data-clip]")).toHaveCount(10);
   // All that typing is one change.
   await expect(clip(page, /^\s*q w m, Opening title/)).toHaveCount(1);
+  expect(await callsOf(page, "applyEdit")).toHaveLength(1);
+});
+
+test("words that were just typed are kept when the user leaves the project", async ({
+  page,
+  open,
+}) => {
+  await page.clock.install();
+  await open();
+  await openFirst(page);
+  await clip(page, /^Morning crossing/).click();
+  await stopClock(page);
+  await page.getByRole("textbox", { name: "Headline" }).fill("Kept after all");
+  await expect(page.getByText("Saved", { exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: /^Project / }).click();
+  await page.getByRole("menuitem", { name: "All projects" }).click();
+  await page.clock.resume();
+  await expect(page.getByRole("button", { name: "Make project" })).toBeVisible();
+  await openFirst(page);
+  await expect(clip(page, /^Kept after all/)).toBeVisible();
+});
+
+test("closing the app sends the words that were just typed first", async ({ page, open }) => {
+  await page.clock.install();
+  await open();
+  await openFirst(page);
+  await clip(page, /^Morning crossing/).click();
+  await stopClock(page);
+  await page.getByRole("textbox", { name: "Headline" }).fill("Kept after all");
+  await page.evaluate(() => window.app.send("closing", { attempt: 1 }));
+  await page.clock.resume();
+  await expect.poll(() => callsOf(page, "readyToClose")).toEqual([[1, null]]);
   expect(await callsOf(page, "applyEdit")).toHaveLength(1);
 });
 
@@ -200,6 +240,8 @@ for (const [width, height] of [
   [1280, 720],
   // 1280 × 720 at 150% scaling.
   [853, 480],
+  // The least that the window can be.
+  [800, 400],
 ] as const) {
   for (const sample of ["ferry", "tall", "square"]) {
     test(`the editor is usable at ${width} × ${height}, with the ${sample} sample`, async ({
@@ -219,7 +261,7 @@ for (const [width, height] of [
       await expect(clip(page, /^All aboard at last/)).toBeInViewport();
       const picture = await page.locator(".stage").boundingBox();
       expect(picture?.height).toBeGreaterThan(height / 5);
-      expect(picture?.width).toBeGreaterThan(80);
+      expect(picture?.width).toBeGreaterThanOrEqual(height / 6);
       await expect(page.getByRole("button", { name: "Play" })).toBeInViewport({ ratio: 1 });
       await expect(page.getByRole("button", { name: "Export" })).toBeInViewport({ ratio: 1 });
       // The timeline shows the graphics and the footage at once.
