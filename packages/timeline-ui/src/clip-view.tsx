@@ -87,7 +87,7 @@ export function detailOf(size: number): Detail {
 }
 
 /** A number of frames as a width, which follows the zoom without being worked out again. */
-const inFrames = (frames: number) => `calc(var(--frame) * ${frames})`;
+export const inFrames = (frames: number) => `calc(var(--frame) * ${frames})`;
 
 export const ClipView = memo(
   function ClipView(props: ClipViewProps) {
