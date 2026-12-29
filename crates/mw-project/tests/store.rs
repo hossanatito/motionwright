@@ -98,6 +98,35 @@ fn next(told: &Receiver<SaveStatus>) -> SaveStatus {
     told.recv_timeout(SLOW).unwrap()
 }
 
+/// Whether `work` comes to its end while something else hangs, such as the disk. If it does not,
+/// `go_on` has to free it, so that the test can end.
+fn ends_meanwhile(work: impl FnOnce() + Send, go_on: impl FnOnce()) -> bool {
+    std::thread::scope(|threads| {
+        let (tell, done) = channel();
+        threads.spawn(move || {
+            work();
+            let _ = tell.send(());
+        });
+        let ended = done.recv_timeout(SLOW).is_ok();
+        if !ended {
+            go_on();
+        }
+        ended
+    })
+}
+
+/// Closes a project that may be impossible to save. A store that took a failed save for a success
+/// would try for ever, and no test would be named.
+fn close(project: &OpenProject) -> Result<(), SaveError> {
+    let mut closed = None;
+    let ended = ends_meanwhile(
+        || closed = Some(project.close()),
+        || project.close_without_saving(),
+    );
+    assert!(ended, "closing neither worked nor failed");
+    closed.unwrap()
+}
+
 fn read(folder: &Path, file: &str) -> String {
     fs::read_to_string(folder.join(file)).unwrap()
 }
@@ -326,28 +355,26 @@ fn a_project_is_open_once_at_a_time() {
 
 #[test]
 fn an_edit_is_saved_within_two_seconds_and_touches_only_its_files() {
-    let (_temporary, folder) = example_folder();
-    let (project, told) = open_and_listen(&folder);
-    let (title, wipe) = (read(&folder, TITLE_FILE), read(&folder, WIPE_FILE));
-
-    // The computer may be busy with something else for a while, so one edit in time is enough.
+    // The computer may be busy with something else for a while, so one project in time is
+    // enough. Each is opened anew, because the first save after that has to be in time too.
     let start = Instant::now();
-    let mut name = String::from("Renamed");
-    loop {
+    let (_temporary, folder, project, told, title, wipe) = loop {
+        let (temporary, folder) = example_folder();
+        let (project, told) = open_and_listen(&folder);
+        let (title, wipe) = (read(&folder, TITLE_FILE), read(&folder, WIPE_FILE));
         let edited = Instant::now();
-        project.apply(&rename(&name)).unwrap();
+        project.apply(&rename("Renamed")).unwrap();
         assert!(matches!(next(&told), SaveStatus::Saving));
         assert!(matches!(next(&told), SaveStatus::Saved));
         let took = edited.elapsed();
         if took < Duration::from_secs(2) {
-            break;
+            break (temporary, folder, project, told, title, wipe);
         }
-        assert!(start.elapsed() < SLOW, "no edit in time, the last {took:?}");
-        name.push_str(" again");
-    }
+        assert!(start.elapsed() < SLOW, "no save in time, the last {took:?}");
+    };
     let saved = parse_project(&read(&folder, PROJECT)).unwrap();
     assert_eq!(saved, project.document().project);
-    assert_eq!(saved.name, name);
+    assert_eq!(saved.name, "Renamed");
     // Byte for byte: it was not written again in another form.
     assert_eq!(read(&folder, TITLE_FILE), title);
     assert_eq!(read(&folder, JOURNAL), "", "all of it is saved");
@@ -366,14 +393,15 @@ fn an_edit_is_saved_within_two_seconds_and_touches_only_its_files() {
     assert_eq!(left_over(&folder), Vec::<PathBuf>::new());
 }
 
-/// Tells the text of each file that a save puts in place.
-struct ToldSwaps(Sender<String>);
+/// Tells when a save puts a file in place, and its text.
+struct ToldSwaps(Sender<(Instant, String)>);
 
 impl Disk for ToldSwaps {
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         fs::rename(from, to)?;
+        let swapped = Instant::now();
         // The test may have stopped listening.
-        let _ = self.0.send(fs::read_to_string(to)?);
+        let _ = self.0.send((swapped, fs::read_to_string(to)?));
         Ok(())
     }
 }
@@ -390,27 +418,37 @@ fn a_long_row_of_edits_is_saved_on_the_way() {
     let disk = Arc::new(ToldSwaps(tell_swap));
     let project = OpenProject::open_on(disk, &folder, on_save).unwrap();
     let start = Instant::now();
-    let mut number = 0;
-    let mut saved = Vec::new();
-    // The row goes on until two saves have come in the middle of it.
-    while saved.len() < 2 {
+    // When each edit was made. Its number is its name, and the first is 1.
+    let mut edits = Vec::new();
+    let mut last_saved = 0;
+    let mut waits = Vec::new();
+    let in_time = |waits: &[Duration]| {
+        let short = waits.iter().filter(|&&wait| wait < Duration::from_secs(2));
+        short.count()
+    };
+    // The row goes on until two saves have come in time in the middle of it. The computer may
+    // be too busy for others.
+    while in_time(&waits) < 2 {
         assert!(
             start.elapsed() < SLOW,
-            "{number} edits, and only these were saved on the way: {saved:?}"
+            "{} edits, and the oldest in each save had waited for {waits:?}",
+            edits.len()
         );
-        number += 1;
-        project.apply(&rename(&number.to_string())).unwrap();
+        edits.push(Instant::now());
+        project.apply(&rename(&edits.len().to_string())).unwrap();
         std::thread::sleep(Duration::from_millis(20));
-        saved.extend(swapped.try_iter().map(|text| {
+        for (swapped, text) in swapped.try_iter() {
             let name = parse_project(&text).unwrap().name;
-            name.parse::<u32>().unwrap()
-        }));
+            let saved: usize = name.parse().unwrap();
+            assert!(saved > last_saved, "{saved} after {last_saved}");
+            waits.push(swapped - edits[last_saved]);
+            last_saved = saved;
+        }
     }
-    assert!(saved.is_sorted_by(|a, b| a < b), "{saved:?}");
     project.close().unwrap();
     assert!(matches!(told.try_iter().last(), Some(SaveStatus::Saved)));
     let saved = parse_project(&read(&folder, PROJECT)).unwrap().name;
-    assert_eq!(saved, number.to_string());
+    assert_eq!(saved, edits.len().to_string());
 }
 
 #[test]
@@ -786,7 +824,7 @@ fn a_failed_save_leaves_the_last_whole_copy_when_its_file_is_gone() {
     fs::rename(folder.join(PROJECT), folder.join("motionwright.json.new")).unwrap();
     disk.fill(0);
     project.apply(&rename("New")).unwrap();
-    project.close().unwrap_err();
+    close(&project).unwrap_err();
     assert_eq!(read(&folder, "motionwright.json.new"), whole);
     disk.full.store(false, Ordering::SeqCst);
     project.close().unwrap();
@@ -1164,7 +1202,7 @@ fn a_project_that_cannot_be_saved_stays_open() {
     let project = OpenProject::open_on(disk.clone(), &folder, on_save).unwrap();
     disk.fill(0);
     project.apply(&rename("New")).unwrap();
-    let refused = project.close().unwrap_err().to_string();
+    let refused = close(&project).unwrap_err().to_string();
     assert_eq!(refused, disk_full("motionwright.json"));
     let mut statuses = vec![next(&told)];
     while !matches!(statuses.last(), Some(SaveStatus::Failed(_))) {
@@ -1202,7 +1240,7 @@ fn a_file_that_cannot_be_written_keeps_no_other_from_being_saved() {
         for name in ["First", "Second"] {
             project.apply(&rename_and_set_headline(name)).unwrap();
             assert_eq!(
-                project.close().unwrap_err().to_string(),
+                close(&project).unwrap_err().to_string(),
                 format!(
                     "The project could not be saved. MotionWright may not change this folder, \
                      or another program is using it. Not saved: {held}."
@@ -1276,7 +1314,7 @@ fn what_another_program_changed_is_kept_once_and_never_lost_on_a_full_disk() {
     // Room for the line in the journal, but not to keep the copy, so the file stays as it is.
     disk.fill(1);
     project.apply(&rename("Mine")).unwrap();
-    project.close().unwrap_err();
+    close(&project).unwrap_err();
     assert_eq!(read(&folder, PROJECT), theirs);
     // The saver may just be trying again, and then deletes its half copy in a moment.
     let start = Instant::now();
@@ -1287,7 +1325,7 @@ fn what_another_program_changed_is_kept_once_and_never_lost_on_a_full_disk() {
     // Room for the copy, but not for the save.
     for _ in 0..3 {
         disk.fill(2);
-        project.close().unwrap_err();
+        close(&project).unwrap_err();
         assert_eq!(read(&folder, PROJECT), theirs);
     }
     disk.full.store(false, Ordering::SeqCst);
@@ -1348,7 +1386,7 @@ fn closing_never_says_that_an_edit_is_saved_which_is_not() {
     assert!(matches!(next(&told), SaveStatus::Saving));
     let closing = std::thread::spawn({
         let project = project.clone();
-        move || project.close()
+        move || close(&project)
     });
     // By then the saver wants to save as well.
     std::thread::sleep(Duration::from_millis(1200));
@@ -1363,23 +1401,6 @@ fn closing_never_says_that_an_edit_is_saved_which_is_not() {
     assert_eq!(refused.to_string(), disk_full("motionwright.json"));
     // It is still open.
     project.apply(&rename("Third")).unwrap();
-}
-
-/// Whether `work` comes to its end while the disk hangs. If it does not, `go_on` has to let the
-/// disk go on, so that the test can end.
-fn ends_meanwhile(work: impl FnOnce() + Send, go_on: impl FnOnce()) -> bool {
-    std::thread::scope(|threads| {
-        let (tell, done) = channel();
-        threads.spawn(move || {
-            work();
-            let _ = tell.send(());
-        });
-        let ended = done.recv_timeout(SLOW).is_ok();
-        if !ended {
-            go_on();
-        }
-        ended
-    })
 }
 
 #[derive(PartialEq, Debug)]
@@ -1448,7 +1469,7 @@ fn a_project_that_cannot_be_saved_can_be_closed_as_it_is() {
     // Room for the line in the journal only.
     disk.fill(1);
     project.apply(&rename("New")).unwrap();
-    project.close().unwrap_err();
+    close(&project).unwrap_err();
     let journal = read(&folder, JOURNAL);
     project.close_without_saving();
     assert_eq!(project.apply(&rename("Late")), Err(EditError::Closed));
@@ -1933,17 +1954,18 @@ mod windows {
             .unwrap()
     }
 
-    /// A file that a virus scanner lets go of once so many tries to replace it were refused.
+    /// A file that a virus scanner lets go of when a try to replace it is refused 0.3 seconds
+    /// or more after the first was.
     #[derive(Default)]
-    struct Scanned(Mutex<Option<(File, u32)>>);
+    struct Scanned(Mutex<Option<(File, Option<Instant>)>>);
 
     impl Disk for Scanned {
         fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
             let renamed = fs::rename(from, to);
             let mut held = self.0.lock().unwrap();
-            if let (Err(_), Some((_, tries))) = (&renamed, &mut *held) {
-                *tries -= 1;
-                if *tries == 0 {
+            if let (Err(_), Some((_, first))) = (&renamed, &mut *held) {
+                let first = first.get_or_insert_with(Instant::now);
+                if first.elapsed() >= Duration::from_millis(300) {
                     *held = None;
                 }
             }
@@ -1960,8 +1982,7 @@ mod windows {
         };
         let disk = Arc::new(Scanned::default());
         let project = OpenProject::open_on(disk.clone(), &folder, on_save).unwrap();
-        // The sixth try comes a third of a second after the first.
-        *disk.0.lock().unwrap() = Some((hold(&folder.join(PROJECT)), 6));
+        *disk.0.lock().unwrap() = Some((hold(&folder.join(PROJECT)), None));
         project.apply(&rename("New")).unwrap();
         assert!(matches!(next(&told), SaveStatus::Saving));
         assert!(matches!(next(&told), SaveStatus::Saved));
@@ -1977,7 +1998,7 @@ mod windows {
         let held = hold(&folder.join(PROJECT));
         project.apply(&rename("New")).unwrap();
         assert_eq!(
-            project.close().unwrap_err().to_string(),
+            close(&project).unwrap_err().to_string(),
             "The project could not be saved. MotionWright may not change this folder, or \
              another program is using it. Not saved: motionwright.json."
         );
@@ -1986,7 +2007,7 @@ mod windows {
         assert_eq!(read(&folder, PROJECT), old);
         assert_eq!(left_over(&folder), Vec::<PathBuf>::new());
         let project = open(&folder);
-        project.close().unwrap_err();
+        close(&project).unwrap_err();
         drop(held);
         project.close().unwrap();
         assert_eq!(open(&folder).document().project.name, "New");
