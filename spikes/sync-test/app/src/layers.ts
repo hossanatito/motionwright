@@ -217,7 +217,7 @@ export class VideoLayer implements Layer {
         this.steering.sought(performance.now());
         video.onseeked = null;
       };
-      const to = position + this.steering.aimSeconds;
+      const to = this.steering.target(position, video.duration);
       this.note(`jump asked, to ${to.toFixed(2)}, ${this.steering.jumpedBecause}`);
       video.playbackRate = 1;
       video.currentTime = to;

@@ -13,6 +13,9 @@ const STALLED_AFTER_MS = 3 * FRAME_MS;
 /** Without enough frames for this long after a seek, they will not come by themselves. */
 const FLOWING_AFTER_MS = 3000;
 
+/** A jump goes no further ahead of the clock than this. One that takes longer lands behind, and near enough to try again from. */
+const FURTHEST_AIM_SECONDS = 1;
+
 /** How a video was kept on time during a run. Frames ahead of the clock are positive. */
 export interface SteeringNumbers {
   averageOffsetFrames: number;
@@ -45,8 +48,10 @@ export class Steering {
   #average: number | null = null;
   /** Since a seek: not enough frames have come yet to tell where it led. */
   #judging = false;
+  /** A seek was asked for and has not ended. */
+  #seeking = false;
   /** How far ahead of the clock the next seek should go, because the clock moves on until frames flow again. */
-  aimSeconds = 0.1;
+  #aimSeconds = 0.1;
   /** Why the last seek was asked for, for the report. */
   jumpedBecause: "no new frames" | "no frames after the last jump" | "too far off" = "too far off";
   #others: Steering[] = [];
@@ -70,11 +75,18 @@ export class Steering {
   begin(now: number): void {
     this.#forget(now);
     this.#judging = false;
+    this.#seeking = false;
   }
 
   /** The seek that `decide` asked for has ended. */
   sought(now: number): void {
     this.#forget(now);
+    this.#seeking = false;
+  }
+
+  /** Where the seek that `decide` asked for should go, in a clip of `length`, all in seconds. Never to the very end, where a video stops. */
+  target(position: number, length: number): number {
+    return Math.min(position + this.#aimSeconds, length - 0.5 / FRAME_RATE);
   }
 
   #forget(now: number): void {
@@ -110,6 +122,7 @@ export class Steering {
       this.#counted.seeks++;
       this.#forget(now);
       this.#judging = true;
+      this.#seeking = true;
     } else if (next !== rate) {
       this.#counted.rateChanges++;
       this.#since = now;
@@ -120,6 +133,7 @@ export class Steering {
 
   #next(now: number, claimed: number, rate: number, position: number, aheadOf: (shown: { frame: number; at: number }) => number): number | "seek" {
     this.#average = null;
+    if (this.#seeking) return rate;
     if (this.#judging) {
       // A seek empties the decoder, so its first frame can stand alone for a while. Another seek now
       // would only do the same again, and could go on for ever.
@@ -127,7 +141,7 @@ export class Steering {
       if (this.#recent.length < FRAMES_NEEDED) return now - this.#since > FLOWING_AFTER_MS ? "seek" : rate;
       this.#judging = false;
       // As far as it missed by, the next one has to go further, or less far.
-      this.aimSeconds = Math.max(0, this.aimSeconds - this.#mean(aheadOf) / FRAME_RATE);
+      this.#aimSeconds = Math.min(FURTHEST_AIM_SECONDS, Math.max(0, this.#aimSeconds - this.#mean(aheadOf) / FRAME_RATE));
     }
     // After a pause of the page the newest frame is old too, but then the next one is waiting to be shown.
     if (this.#newest !== null && now - this.#newest.at > STALLED_AFTER_MS && this.#coming.length === 0) {
