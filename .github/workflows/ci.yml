@@ -38,10 +38,16 @@ jobs:
           if (-not $real) { throw "ffmpeg.exe not found" }
           "MW_FFMPEG_PATH=$($real.FullName)" >> $env:GITHUB_ENV
 
-      # Chrome is there already.
+      # Chrome is there already. Homebrew's plain ffmpeg has neither WebP nor zscale, which the
+      # FFmpeg that the app brings along has.
       - name: Install FFmpeg on macOS
         if: runner.os == 'macOS'
-        run: brew install ffmpeg
+        run: |
+          brew install ffmpeg-full
+          bin="$(brew --prefix ffmpeg-full)/bin"
+          "$bin/ffmpeg" -hide_banner -h filter=zscale | grep "Filter zscale"
+          "$bin/ffmpeg" -hide_banner -h encoder=libwebp | grep "Encoder libwebp"
+          echo "$bin" >> "$GITHUB_PATH"
 
       # With no toolchain named, rustup installs what rust-toolchain.toml asks for.
       - name: Install Rust
