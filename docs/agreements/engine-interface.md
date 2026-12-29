@@ -44,7 +44,7 @@ The app keeps a small log file, which must hold no text from a user's project. S
 - `ctx.log(text)` is for the engine's own words: what failed, which program, exit codes, times, file names.
 - `ctx.logGraphic(text)` is for everything else: what a page writes to its console, script errors with their messages, setting values, and the output of Chrome, FFmpeg or the engine inside, which can quote paths and titles. Beside a tool's output goes one `ctx.log` of the engine's own that says what happened, with the exit code.
 
-What `render`, `still` and `preparePreview` reject with is shown to the user, so its message is a plain sentence. Paths and a tool's own words go to the log.
+Whatever an engine rejects with is shown to the user, so its message is a plain sentence, also when the disk is full. Paths and a tool's own words go to the log.
 
 ### Templates
 

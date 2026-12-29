@@ -34,7 +34,7 @@ export async function runJob<T>(
 ): Promise<T> {
   if (signal) throwIfCancelled(signal);
   retryLeftovers();
-  const folder = await mkdtemp(join(ctx.workDir, "job-"));
+  const folder = await newFolder(ctx, "job-");
   const stop = new AbortController();
   const programs: Promise<unknown>[] = [];
   let toldAt = 0;
@@ -133,6 +133,15 @@ export async function runJob<T>(
     return outcome.result;
   } finally {
     signal?.removeEventListener("abort", cancel);
+  }
+}
+
+/** Makes a folder in the app's folder for temporary files. */
+export async function newFolder(ctx: EngineContext, start: string): Promise<string> {
+  try {
+    return await mkdtemp(join(ctx.workDir, start));
+  } catch (error) {
+    throw inPlainWords(ctx, error);
   }
 }
 

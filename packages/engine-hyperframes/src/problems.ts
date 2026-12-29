@@ -30,15 +30,23 @@ export interface PageProblem {
 /** A failure whose message is a sentence for the user. Its details are already in the log. */
 export class PlainError extends Error {}
 
-/** Any other failure is what a tool or the disk said, which is for the log and not for the user. */
-export function inPlainWords(ctx: EngineContext, error: unknown): Error {
+/**
+ * Any other failure is what a tool or the disk said, which is for the log and not for the user.
+ * `failed` is the sentence for one that the user can do nothing about.
+ */
+export function inPlainWords(
+  ctx: EngineContext,
+  error: unknown,
+  failed = "The graphic could not be drawn. The log says more.",
+): Error {
   if (error instanceof PlainError) return error;
   const { code, stack } = Object(error) as NodeJS.ErrnoException;
   // Not even the error's name, as one that comes from a page has the name the page gave it.
   const isPlainCode = typeof code === "string" && /^[A-Z][A-Z0-9_]*$/.test(code);
   ctx.log(`The work failed: ${isPlainCode ? code : "an error without a code"}`);
   ctx.logGraphic(stack ?? String(error));
-  return new PlainError("The graphic could not be drawn. The log says more.");
+  const isFull = code === "ENOSPC" || code === "EDQUOT";
+  return new PlainError(isFull ? "The disk is full. Make some room on it." : failed);
 }
 
 /** The graphic itself is what stopped the work, rather than Chrome or the machine. */

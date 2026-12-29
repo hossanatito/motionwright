@@ -26,22 +26,32 @@ const { chrome, disk, ffmpeg } = vi.hoisted(() => ({
   },
   /**
    * While `busy`, nothing can be deleted. The file `slow` takes a moment to begin to be written.
-   * One whose name ends in `silent` is never read.
+   * One whose name ends in `silent` is never read. `full` names what fails for lack of room.
    */
-  disk: { busy: false, slow: "", begun: () => {}, silent: "" },
+  disk: { busy: false, slow: "", begun: () => {}, silent: "", full: "" },
   /** An FFmpeg that is `stuck` never says that it has ended. */
   ffmpeg: { stuck: false },
 }));
 
 vi.mock("node:fs/promises", async (original) => {
   const real = await original<typeof import("node:fs/promises")>();
+  const makeRoom = (step: string) => {
+    if (disk.full !== step) return;
+    const message = "ENOSPC: no space left on device";
+    throw Object.assign(new Error(message), { code: "ENOSPC" });
+  };
   return {
     ...real,
+    mkdtemp: async (prefix: string) => {
+      makeRoom("mkdtemp");
+      return real.mkdtemp(prefix);
+    },
     rm: (...args: Parameters<typeof real.rm>) =>
       disk.busy
         ? Promise.reject(Object.assign(new Error("the file is busy"), { code: "EBUSY" }))
         : real.rm(...args),
     writeFile: async (...args: Parameters<typeof real.writeFile>) => {
+      makeRoom("writeFile");
       if (args[0] === disk.slow) {
         disk.begun();
         await new Promise((done) => setTimeout(done, 500));
@@ -119,6 +129,7 @@ afterEach(() => {
   disk.busy = false;
   disk.slow = "";
   disk.silent = "";
+  disk.full = "";
   ffmpeg.stuck = false;
   project.logged.length = 0;
   project.graphicLogged.length = 0;
@@ -169,6 +180,26 @@ test("what a tool or the disk complains of goes to the log, and not to the user"
     expect(project.graphicLogged.join("\n")).toContain("no such folder");
     expect(project.logged.join("\n")).toMatch(/exit code \d+|ENOENT/);
     expect(project.logged.join("\n")).not.toContain("no such folder");
+  }
+});
+
+// Node's own words for it would be "ENOSPC: no space left on device, write".
+test.each(["writeFile", "mkdtemp"])("a full disk is told in plain words: %s", async (step) => {
+  const { folder, frameRate } = request;
+  const works = [
+    () => hyperframes.describe(ctx, { folder, frameRate }),
+    () => hyperframes.preparePreview(ctx, request),
+    () => hyperframes.still(ctx, { ...request, frame: 0, output }, neverCancelled()),
+  ];
+  const output = join(project.root, "full.png");
+  // Creating a graphic makes no temporary folder.
+  const create = () => hyperframes.create(ctx, { folder: `${folder} 2`, length: 30, frameRate });
+  if (step === "writeFile") works.unshift(create);
+  disk.full = step;
+  for (const work of works) {
+    project.logged.length = 0;
+    await expect(work()).rejects.toThrow(new Error("The disk is full. Make some room on it."));
+    expect(project.logged.join("\n")).toContain("ENOSPC");
   }
 });
 
