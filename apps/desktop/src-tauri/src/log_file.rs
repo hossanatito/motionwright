@@ -91,7 +91,7 @@ struct LogFile {
 impl LogFile {
     fn new(folder: &Path, limit: u64) -> LogFile {
         let path = folder.join("MotionWright.log");
-        let open = fs::create_dir_all(folder).and_then(|()| append_to(&path));
+        let open = append_to(&path);
         if let Err(error) = &open {
             eprintln!("There is no log file: {error}");
         }
@@ -107,6 +107,10 @@ impl LogFile {
         // Nothing is left half-changed if a thread panics.
         let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
         let length = line.len() as u64;
+        if open.is_none() {
+            // What was in the way may have gone.
+            *open = append_to(&self.path).ok();
+        }
         if open
             .as_ref()
             .is_some_and(|(_, size)| *size > 0 && size + length > self.limit)
@@ -129,6 +133,9 @@ impl LogFile {
 }
 
 fn append_to(path: &Path) -> io::Result<(File, u64)> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
     let file = OpenOptions::new().create(true).append(true).open(path)?;
     let size = file.metadata()?.len();
     Ok((file, size))
@@ -237,6 +244,42 @@ mod tests {
         let text = line(&"é".repeat(100_000));
         assert!(text.len() < MESSAGE_LIMIT + 100, "{}", text.len());
         assert!(text.ends_with("é…\n"));
+    }
+
+    #[test]
+    fn tries_again_after_the_file_could_not_be_opened() {
+        let folder = tempfile::tempdir().unwrap();
+        // Folders of these names keep files from getting them.
+        let names =
+            ["MotionWright.log", "MotionWright.old.log"].map(|name| folder.path().join(name));
+        let block = || {
+            for name in &names {
+                fs::create_dir_all(name.join("inside")).unwrap();
+            }
+        };
+        let unblock = || {
+            for name in &names {
+                fs::remove_dir_all(name).unwrap();
+            }
+        };
+        block();
+        let log = LogFile::new(folder.path(), 100);
+        log.write(&line("lost"));
+        unblock();
+        log.write(&line("back at the first start"));
+        assert!(read(folder.path(), "MotionWright.log").contains("back at the first start"));
+
+        // The same when it goes wrong because the file is full.
+        *log.open.lock().unwrap() = None;
+        fs::remove_file(&names[0]).unwrap();
+        block();
+        log.write(&line("lost"));
+        unblock();
+        fs::write(&names[0], [b'x'; 100]).unwrap();
+        log.write(&line("back after it was full"));
+        assert!(read(folder.path(), "MotionWright.old.log").starts_with("xxx"));
+        let text = read(folder.path(), "MotionWright.log");
+        assert!(text.contains("back after it was full") && !text.contains('x'));
     }
 
     #[test]
