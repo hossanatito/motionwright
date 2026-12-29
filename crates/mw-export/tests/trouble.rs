@@ -1,0 +1,388 @@
+//! What an export does when it is cancelled, or when something is in its way.
+
+mod common;
+
+use std::fs;
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use common::*;
+use mw_export::{ExportError, Progress};
+use mw_project::*;
+use serde_json::json;
+use tokio_util::sync::CancellationToken;
+
+const RATE: FrameRate = FrameRate { num: 30, den: 1 };
+const X264: &str = "-c:v libx264 -preset ultrafast -crf 10";
+const LIMIT: Duration = Duration::from_secs(7);
+
+/// A film that takes a while: it has a sound, a graphic and enough picture to be caught in it.
+fn long_film() -> Film {
+    let mut film = Film::new();
+    let size = &mut film.document.project.sizes[0];
+    (size.width, size.height) = (640, 360);
+    let source = film.numbered("a.mp4", 30, RATE, X264);
+    let sound = film.file("a.wav", MediaKind::Audio, |to| {
+        write_wav(to, &vec![1000; 48_000]);
+    });
+    film.document.project.media.last_mut().unwrap().has_audio = true;
+    let title = film.drawn(json!({ "kind": "number", "band": 2 }), 10);
+    let clips = (0..20).map(|n| clip(source, n * 30, 30));
+    film.track(TrackKind::Footage, clips.collect());
+    film.track(TrackKind::Graphics, vec![clip(title, 0, 30)]);
+    film.track(TrackKind::Sound, vec![clip(sound, 0, 30)]);
+    film
+}
+
+/// Only what is worth keeping may be there: whole graphics.
+#[track_caller]
+fn assert_clean(film: &mut Film, saved: &[&str]) {
+    let left = film.leftovers();
+    let mut own = Vec::from_iter(left.iter().filter_map(|name| name.strip_prefix("saved/")));
+    own.sort_unstable();
+    assert_eq!(own, saved, "{left:?}");
+    let cache = left
+        .iter()
+        .filter_map(|n| n.strip_prefix(".motionwright/cache/export/"));
+    for name in cache {
+        let is_whole = name.len() == 68 && name.ends_with(".mov");
+        assert!(is_whole, "{left:?}");
+    }
+}
+
+fn is_running(process: u32) -> bool {
+    let found = if cfg!(windows) {
+        let filter = format!("PID eq {process}");
+        std::process::Command::new("tasklist")
+            .args(["/NH", "/FI", &filter])
+            .output()
+    } else {
+        std::process::Command::new("ps")
+            .args(["-o", "stat=,pid=", "-p", &process.to_string()])
+            .output()
+    };
+    let found = String::from_utf8(found.unwrap().stdout).unwrap();
+    found.contains(&process.to_string()) && !found.trim_start().starts_with('Z')
+}
+
+/// Cancels when `at` says so, and gives back how long the answer took.
+async fn cancelled(
+    film: &mut Film,
+    helper: &mw_runtime::Helper,
+    at: fn(Progress) -> bool,
+) -> Duration {
+    let cancel = CancellationToken::new();
+    let mut asked = None;
+    let answer = film
+        .export_as(1, helper, cancel.clone(), |now| {
+            if asked.is_none() && at(now) {
+                asked = Some(Instant::now());
+                cancel.cancel();
+            }
+        })
+        .await;
+    let asked = asked.expect("it should come to that stage");
+    assert!(matches!(answer, Err(ExportError::Cancelled)), "{answer:?}");
+    asked.elapsed()
+}
+
+#[tokio::test]
+async fn a_cancel_at_any_stage_leaves_nothing() {
+    let mut film = long_film();
+    let helper = helper(&[]).await;
+    // Somebody's earlier film has the name. It has to stay as it is.
+    let target = film.target();
+    fs::write(&target, "an earlier film").unwrap();
+    let stages: [(&str, fn(Progress) -> bool); 6] = [
+        ("the beginning", |now| now == Progress::Rendering(0.0)),
+        ("a rendered graphic", |now| now == Progress::Rendering(1.0)),
+        ("the sound", |now| now == Progress::Combining(0.0)),
+        (
+            "the picture",
+            |now| matches!(now, Progress::Combining(share) if share > 0.05),
+        ),
+        (
+            "late in the picture",
+            |now| matches!(now, Progress::Combining(share) if share > 0.5),
+        ),
+        (
+            "the joining",
+            |now| matches!(now, Progress::Combining(share) if share >= 0.97),
+        ),
+    ];
+    for (stage, at) in stages {
+        let took = cancelled(&mut film, &helper, at).await;
+        assert!(took < LIMIT, "{stage}: {took:?}");
+        assert_clean(&mut film, &["My film.mp4"]);
+        assert_eq!(fs::read(&target).unwrap(), b"an earlier film", "{stage}");
+    }
+    // The same can be exported afterwards.
+    let cancel = CancellationToken::new();
+    film.export_as(1, &helper, cancel, |_| {}).await.unwrap();
+    assert_clean(&mut film, &["My film.mp4"]);
+    assert_eq!(Pictures::of(&target).count(), 600);
+}
+
+#[tokio::test]
+async fn a_cancelled_render_has_ended() {
+    // The first stops when it is asked to. The second does not, and has to be ended.
+    for (kind, stays) in [("waits", true), ("stuck", false)] {
+        let mut film = Film::new();
+        let graphic = film.drawn(json!({ "kind": kind }), 30);
+        film.track(TrackKind::Graphics, vec![clip(graphic, 0, 30)]);
+        let folder = film.folder();
+        let child = folder.join("child");
+        let helper = helper(&[("CHILD", &child)]).await;
+        let started = |now: Progress| matches!(now, Progress::Rendering(share) if share > 0.0);
+        let took = cancelled(&mut film, &helper, started).await;
+        assert!(took < LIMIT, "{kind}: {took:?}");
+        assert_clean(&mut film, &[]);
+        let child = fs::read_to_string(&child).unwrap().parse().unwrap();
+        assert!(!is_running(child), "{kind}");
+        assert_eq!(!helper.has_stopped(), stays, "{kind}");
+    }
+}
+
+#[tokio::test]
+async fn an_export_that_is_dropped_leaves_nothing() {
+    let mut film = long_film();
+    let helper = helper(&[]).await;
+    let (tell, mut told) = tokio::sync::mpsc::unbounded_channel();
+    let export = film.export_as(1, &helper, CancellationToken::new(), move |now| {
+        let _ = tell.send(now);
+    });
+    let is_drawing = async {
+        while let Some(now) = told.recv().await {
+            if matches!(now, Progress::Combining(share) if share > 0.1) {
+                return;
+            }
+        }
+        panic!("it should come to the picture");
+    };
+    tokio::select! {
+        done = export => panic!("{done:?}"),
+        () = is_drawing => {}
+    }
+    // What Windows could not delete at once goes with the next export.
+    let mut film = film;
+    if cfg!(windows) {
+        film.document.project.tracks.truncate(1);
+        film.document.project.tracks[0].clips.truncate(1);
+        let made = film.export_with(&helper).await.unwrap();
+        fs::remove_file(made).unwrap();
+    }
+    assert_clean(&mut film, &[]);
+}
+
+/// As after a power cut.
+#[tokio::test]
+async fn leftovers_of_a_crash_are_cleared_the_next_time() {
+    let mut film = Film::new();
+    let source = film.numbered("a.mp4", 5, RATE, X264);
+    film.track(TrackKind::Footage, vec![clip(source, 0, 5)]);
+    let folder = film.folder();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let part = elsewhere.path().join(format!("~motionwright-{id}.part"));
+    let foreign = elsewhere.path().join("~motionwright-mine.part");
+    fs::write(&part, "half a film").unwrap();
+    fs::write(&foreign, "not ours").unwrap();
+    let cache = folder.join(".motionwright/cache/export");
+    let work = cache.join(format!("work-{id}"));
+    fs::create_dir_all(work.join("deep")).unwrap();
+    fs::write(work.join("deep/0.mp4"), "half a film").unwrap();
+    fs::write(work.join("unfinished.txt"), part.to_str().unwrap()).unwrap();
+
+    let helper = helper(&[]).await;
+    film.export_with(&helper).await.unwrap();
+    assert_clean(&mut film, &["My film.mp4"]);
+    assert!(!part.exists() && foreign.exists());
+}
+
+#[tokio::test]
+async fn what_cannot_be_exported_is_said_in_plain_words() {
+    let helper = helper(&[]).await;
+    let mut film = Film::new();
+    let source = film.numbered("holiday.mp4", 5, RATE, X264);
+    let refusal = async |film: &mut Film, scale| {
+        let cancel = CancellationToken::new();
+        let answer = film.export_as(scale, &helper, cancel, |_| {}).await;
+        assert_clean(film, &[]);
+        answer.unwrap_err().to_string()
+    };
+    assert_eq!(
+        refusal(&mut film, 1).await,
+        "There is nothing to export yet. Put something on the timeline first."
+    );
+    film.track(TrackKind::Footage, vec![clip(source, 0, 5)]);
+    for scale in [0, 3, 4] {
+        let said = refusal(&mut film, scale).await;
+        assert_eq!(said, "This size cannot be exported.");
+    }
+
+    let broken = film.drawn(json!({ "kind": "broken" }), 5);
+    film.track(TrackKind::Graphics, vec![clip(broken, 0, 5)]);
+    assert_eq!(
+        refusal(&mut film, 1).await,
+        "The graphic “Title” could not be rendered. The headline has no room."
+    );
+    film.document.project.tracks.pop();
+
+    let file = film.folder().join("media/holiday.mp4");
+    fs::write(&file, "no video at all").unwrap();
+    assert_eq!(
+        refusal(&mut film, 1).await,
+        "“holiday.mp4” could not be used. MotionWright cannot read this kind of file."
+    );
+    fs::remove_file(&file).unwrap();
+    assert_eq!(
+        refusal(&mut film, 1).await,
+        "“holiday.mp4” is not in the project's folder any more. Put it back, or remove its clips."
+    );
+}
+
+#[tokio::test]
+async fn the_mp4_goes_only_where_it_can_be() {
+    let mut film = Film::new();
+    let source = film.numbered("a.mp4", 5, RATE, X264);
+    film.track(TrackKind::Footage, vec![clip(source, 0, 5)]);
+    let folder = film.folder();
+    fs::create_dir(folder.join("a folder")).unwrap();
+    let helper = helper(&[]).await;
+    let mut refusal = async |to: PathBuf| {
+        let mut places = film.places();
+        places.to = to;
+        let plan = mw_export::plan(&film.document, 1);
+        let tools = tools();
+        let cancel = CancellationToken::new();
+        mw_export::export(plan, places, &tools, &helper, cancel, |_| {})
+            .await
+            .unwrap_err()
+    };
+    for own in ["media/new.mp4", "media/a.mp4"] {
+        let error = refusal(folder.join(own)).await;
+        assert!(matches!(error, ExportError::TargetInProject), "{error:?}");
+    }
+    for wrong in ["not there/new.mp4", "a folder"] {
+        let error = refusal(folder.join(wrong)).await;
+        assert!(matches!(error, ExportError::TargetFolder(_)), "{error:?}");
+    }
+}
+
+/// Windows does not let a file be replaced while a player has it open.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_file_that_is_open_in_a_player_is_named_and_left_alone() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let mut film = long_film();
+    let target = film.target();
+    fs::write(&target, "an earlier film").unwrap();
+    let helper = helper(&[]).await;
+    let play = || {
+        // Others may read along, as players allow.
+        let mut options = fs::OpenOptions::new();
+        options.read(true).share_mode(1).open(&target).unwrap()
+    };
+    let expected = "“My film.mp4” is in use by another program, such as a video player. Close it \
+                    there, and export again.";
+
+    // It is open from the start, which is told before any work is done.
+    let playing = play();
+    let mut told = 0;
+    let cancel = CancellationToken::new();
+    let error = film
+        .export_as(1, &helper, cancel, |_| told += 1)
+        .await
+        .unwrap_err();
+    assert_eq!((error.to_string().as_str(), told), (expected, 0));
+    drop(playing);
+
+    // It is opened during the export.
+    let mut playing = None;
+    let cancel = CancellationToken::new();
+    let error = film
+        .export_as(1, &helper, cancel, |now| {
+            if matches!(now, Progress::Combining(_)) {
+                playing.get_or_insert_with(&play);
+            }
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), expected);
+    drop(playing);
+    assert_eq!(fs::read(&target).unwrap(), b"an earlier film");
+    assert_clean(&mut film, &["My film.mp4"]);
+}
+
+/// A program that says what FFmpeg says when the disk is full, once it is asked to write a file
+/// whose name has this in it. Anything else is left to FFmpeg.
+#[cfg(unix)]
+fn ffmpeg_on_a_full_disk(folder: &Path, name: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let program = folder.join("ffmpeg-on-a-full-disk");
+    let script = format!(
+        "#!/bin/sh\nfor last; do :; done\ncase \"$last\" in *{name}*)\n\
+         echo half > \"${{last#file:}}\"\n\
+         echo \"Error writing trailer of $last: No space left on device\" >&2; exit 228;;\nesac\n\
+         exec \"{}\" \"$@\"\n",
+        tools().ffmpeg.display()
+    );
+    fs::write(&program, script).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    program
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_full_disk_is_told_apart_and_leaves_nothing() {
+    let mut film = Film::new();
+    let source = film.numbered("a.mp4", 40, RATE, X264);
+    film.track(TrackKind::Footage, vec![clip(source, 0, 40)]);
+    let target = film.target();
+    fs::write(&target, "an earlier film").unwrap();
+    let programs = tempfile::tempdir().unwrap();
+    let helper = helper(&[]).await;
+    for (name, expected) in [
+        ("0.mp4", "The disk that holds the project is full."),
+        (".part", "The disk you are saving to is full."),
+    ] {
+        let mut tools = tools();
+        tools.ffmpeg = ffmpeg_on_a_full_disk(programs.path(), name);
+        let plan = mw_export::plan(&film.document, 1);
+        let cancel = CancellationToken::new();
+        let export = mw_export::export(plan, film.places(), &tools, &helper, cancel, |_| {});
+        let error = export.await.unwrap_err();
+        assert!(error.to_string().starts_with(expected), "{error}");
+        assert_clean(&mut film, &["My film.mp4"]);
+        assert_eq!(fs::read(&target).unwrap(), b"an earlier film");
+    }
+}
+
+/// Two exports, of which one would clear away what the other is working on, are refused by the
+/// app. What is there before is replaced by the finished file only.
+#[tokio::test]
+async fn an_earlier_file_is_there_until_the_new_one_is_whole() {
+    let mut film = long_film();
+    film.document.project.tracks[0].clips.truncate(4);
+    let target = film.target();
+    fs::write(&target, "an earlier film").unwrap();
+    let helper = helper(&[]).await;
+    let mut seen = 0;
+    let path = target.clone();
+    let cancel = CancellationToken::new();
+    let made = film
+        .export_as(1, &helper, cancel, |now| {
+            if now != Progress::Combining(1.0) {
+                assert_eq!(fs::read(&path).unwrap(), b"an earlier film");
+                seen += 1;
+            }
+        })
+        .await
+        .unwrap();
+    assert!(seen > 2);
+    assert_eq!(Pictures::of(&made).count(), 120);
+}

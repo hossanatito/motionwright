@@ -1,0 +1,225 @@
+//! Graphics are rendered again only if they look different.
+
+mod common;
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use common::*;
+use mw_project::*;
+use mw_runtime::Helper;
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+
+struct Studio {
+    film: Film,
+    helper: Helper,
+    /// The file where the stand-in for the engine writes down each render.
+    log: PathBuf,
+    seen: usize,
+}
+
+impl Studio {
+    async fn new(film: Film) -> Studio {
+        let mut film = film;
+        let log = film.folder().join("renders");
+        Studio {
+            helper: helper(&[("RENDERS", &log)]).await,
+            film,
+            log,
+            seen: 0,
+        }
+    }
+
+    /// Exports, and tells what was rendered for it.
+    async fn renders(&mut self, scale: u32) -> Vec<Value> {
+        let cancel = CancellationToken::new();
+        let export = self.film.export_as(scale, &self.helper, cancel, |_| {});
+        export.await.unwrap();
+        let log = fs::read_to_string(&self.log).unwrap();
+        let all = log.lines().map(|line| serde_json::from_str(line).unwrap());
+        let new = Vec::from_iter(all.skip(self.seen));
+        self.seen += new.len();
+        new
+    }
+}
+
+fn number(band: usize) -> Value {
+    json!({ "kind": "number", "band": band })
+}
+
+fn id_of(source: ClipSource) -> GraphicId {
+    match source {
+        ClipSource::Graphic { graphic_id } => graphic_id,
+        ClipSource::Media { .. } => panic!("it should be a graphic"),
+    }
+}
+
+/// Gives a graphic the settings of a headline and a logo.
+fn with_settings(film: &mut Film, id: GraphicId) {
+    let graphic = film.document.graphics.get_mut(&id).unwrap();
+    let setting = |id: &str, group, kind| Setting {
+        id: id.into(),
+        label: id.into(),
+        group,
+        kind,
+    };
+    graphic.settings = vec![
+        setting(
+            "headline",
+            SettingGroup::Text,
+            SettingKind::Text {
+                default: "Hello".into(),
+                max_length: None,
+            },
+        ),
+        setting(
+            "logo",
+            SettingGroup::Other,
+            SettingKind::Image {
+                default: Some("media/logo.png".into()),
+            },
+        ),
+    ];
+}
+
+#[tokio::test]
+async fn a_second_export_renders_nothing_and_a_new_headline_renders_one() {
+    let mut film = Film::new();
+    let titles = [0, 1, 2].map(|band| film.drawn(number(band), 12));
+    let clips = titles.map(|title| clip(title, 0, 12));
+    let ids = titles.map(id_of);
+    for id in ids {
+        with_settings(&mut film, id);
+    }
+    // One is used twice, once trimmed, and one is not seen.
+    let trimmed = Clip {
+        trim_start: 4,
+        ..clip(titles[0], 12, 8)
+    };
+    let hidden = film.drawn(number(3), 12);
+    let [first, second, third] = clips;
+    film.track(TrackKind::Graphics, vec![first, trimmed]);
+    film.track(TrackKind::Graphics, vec![second]);
+    film.track(TrackKind::Graphics, vec![third]);
+    film.track(TrackKind::Graphics, vec![clip(hidden, 0, 12)]);
+    film.document.project.tracks[3].hidden = true;
+    fs::write(film.folder().join("media/logo.png"), "a logo").unwrap();
+    let mut studio = Studio::new(film).await;
+
+    let first = studio.renders(1).await;
+    let folders = first.iter().map(|request| {
+        let folder = Path::new(request["folder"].as_str().unwrap());
+        folder.file_name().unwrap().to_str().unwrap().to_owned()
+    });
+    let expected = BTreeSet::from_iter(ids.map(|id| id.0.to_string()));
+    assert_eq!(first.len(), 3);
+    assert_eq!(BTreeSet::from_iter(folders), expected);
+    for request in &first {
+        // The whole of it, and nothing past its end.
+        assert_eq!((&request["from"], &request["to"]), (&json!(0), &json!(12)));
+        assert_eq!(request["scale"], 1);
+        assert_eq!(request["format"], "prores4444");
+    }
+
+    assert_eq!(studio.renders(1).await, Vec::<Value>::new());
+
+    // What does not change how a graphic looks.
+    let project = &mut studio.film.document.project;
+    project.name = "Another name".into();
+    project.tracks[0].clips[1].trim_start = 2;
+    project.tracks[1].clips[0].fade_in = 5;
+    let graphic = studio.film.document.graphics.get_mut(&ids[1]).unwrap();
+    graphic.name = "Another title".into();
+    graphic.edited_by_hand.insert("headline".into());
+    assert_eq!(studio.renders(1).await, Vec::<Value>::new());
+
+    let graphic = studio.film.document.graphics.get_mut(&ids[1]).unwrap();
+    let headline = SettingValue::Text("Goodbye".into());
+    graphic.values.insert("headline".into(), headline);
+    let changed = studio.renders(1).await;
+    assert_eq!(changed.len(), 1);
+    assert_eq!(changed[0]["values"], json!({ "headline": "Goodbye" }));
+    // The first headline is still there.
+    let graphic = studio.film.document.graphics.get_mut(&ids[1]).unwrap();
+    graphic.values.clear();
+    assert_eq!(studio.renders(1).await.len(), 0);
+}
+
+#[tokio::test]
+async fn whatever_changes_the_look_renders_again() {
+    let mut film = Film::new();
+    let title = film.drawn(number(1), 10);
+    let id = id_of(title);
+    with_settings(&mut film, id);
+    film.track(TrackKind::Graphics, vec![clip(title, 0, 10)]);
+    let folder = film.folder();
+    fs::write(folder.join("media/logo.png"), "a logo").unwrap();
+    let src = film.graphic_folder(id).join("src");
+    let mut studio = Studio::new(film).await;
+    assert_eq!(studio.renders(1).await.len(), 1);
+
+    fs::write(src.join("look.json"), number(2).to_string()).unwrap();
+    assert_eq!(studio.renders(1).await.len(), 1, "its source");
+    let pictures = Pictures::of(&studio.film.target());
+    assert_eq!(pictures.number(7, 2), 7);
+
+    fs::write(src.join("style.css"), "").unwrap();
+    assert_eq!(studio.renders(1).await.len(), 1, "a new file");
+    fs::rename(src.join("style.css"), src.join("other.css")).unwrap();
+    assert_eq!(studio.renders(1).await.len(), 1, "a file's name");
+    fs::write(folder.join("media/logo.png"), "another logo").unwrap();
+    assert_eq!(studio.renders(1).await.len(), 1, "a picture");
+
+    let twice = studio.renders(2).await;
+    assert_eq!((twice.len(), &twice[0]["scale"]), (1, &json!(2)), "scale");
+    let size = &mut studio.film.document.project.sizes[0];
+    size.width = 200;
+    assert_eq!(studio.renders(1).await.len(), 1, "size");
+    studio.film.document.project.frame_rate = FrameRate { num: 25, den: 1 };
+    assert_eq!(studio.renders(1).await.len(), 1, "frame rate");
+    studio.film.document.graphics.get_mut(&id).unwrap().length = 9;
+    assert_eq!(studio.renders(1).await.len(), 1, "length");
+
+    let version = Path::new("2");
+    let env = [("RENDERS", &*studio.log), ("ENGINE_VERSION", version)];
+    studio.helper = helper(&env).await;
+    assert_eq!(studio.renders(1).await.len(), 1, "the engine's version");
+    assert_eq!(studio.renders(1).await.len(), 0, "nothing");
+}
+
+#[tokio::test]
+async fn half_a_render_never_counts_and_a_change_during_the_export_is_not_seen() {
+    let mut film = Film::new();
+    let title = film.drawn(number(1), 10);
+    let id = id_of(title);
+    film.track(TrackKind::Graphics, vec![clip(title, 0, 10)]);
+    let src = film.graphic_folder(id).join("src");
+    let mut studio = Studio::new(film).await;
+
+    // It is replaced as soon as the export has begun to put things together or to render.
+    let cancel = CancellationToken::new();
+    let look = src.join("look.json");
+    let mut calls = 0;
+    let export = studio.film.export_as(1, &studio.helper, cancel, |now| {
+        calls += 1;
+        if now == mw_export::Progress::Rendering(1.0) {
+            fs::write(&look, number(3).to_string()).unwrap();
+        }
+    });
+    let made = export.await.unwrap();
+    assert!(calls > 1);
+    assert_eq!(Pictures::of(&made).number(6, 1), 6);
+    studio.renders(1).await;
+    assert_eq!(Pictures::of(&made).number(6, 3), 6);
+
+    // A crash in the middle of a render leaves such a file.
+    let cache = studio.film.folder().join(".motionwright/cache/export");
+    fs::write(src.join("look.json"), number(0).to_string()).unwrap();
+    let work = cache.join("work-0");
+    fs::create_dir(&work).unwrap();
+    fs::write(work.join(format!("{}.mov", id.0)), "half").unwrap();
+    assert_eq!(studio.renders(1).await.len(), 1);
+    assert_eq!(Pictures::of(&made).number(6, 0), 6);
+}

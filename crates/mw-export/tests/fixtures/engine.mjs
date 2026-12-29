@@ -73,8 +73,13 @@ function render(id, { engine, ctx, request }) {
     writeFileSync(request.output, "half a film");
     const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
     if (process.env.CHILD) writeFileSync(process.env.CHILD, String(child.pid));
-    send({ method: "job/progress", params: { requestId: id, done: 1, total } });
+    let done = 0;
+    const work = setInterval(() => {
+      done = Math.min(done + 1, total - 1);
+      send({ method: "job/progress", params: { requestId: id, done, total } });
+    }, 50);
     jobs.set(id, () => {
+      clearInterval(work);
       if (look.kind === "stuck") return fail(-32002, "The work may still be running.");
       child.kill();
       rmSync(request.output);
