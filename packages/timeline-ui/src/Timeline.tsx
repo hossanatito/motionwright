@@ -1,4 +1,5 @@
 import {
+  type CSSProperties,
   type PointerEvent,
   type ReactNode,
   type Ref,
@@ -10,7 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { ClipView, faceOf, type Note } from "./clip-view.tsx";
+import { ClipView, detailOf, faceOf, type Note } from "./clip-view.tsx";
 import {
   closeGap,
   endOf,
@@ -20,13 +21,13 @@ import {
   moveClips,
   nearestStart,
   planMove,
-  preview,
   snap,
   snapPoints,
   type Taken,
   trimEnd,
   trimStart,
 } from "./edits.ts";
+import { preview } from "./preview.ts";
 import { ticks, timecode } from "./time.ts";
 import type {
   ClipId,
@@ -48,6 +49,7 @@ export interface TimelineClock {
 }
 
 export interface TimelineProps {
+  /** The project as the user sees it: a change is in it as soon as it has been sent. */
   state: ProjectState;
   views: Readonly<Record<MediaId, MediaView>>;
   notes: Readonly<Record<ClipId, Note>>;
@@ -56,8 +58,10 @@ export interface TimelineProps {
   /** Clips that are still being made, and the places that are kept for them. */
   waiting: readonly (Taken & { id: string; name: string })[];
   clock: TimelineClock;
-  /** Sends a change. The answer comes once the project has it, or has refused it. */
-  onEdit(make: (project: Project) => EditRequest | undefined): Promise<unknown>;
+  /** Sends a change. The answer says whether it was made. */
+  onEdit(make: (project: Project) => EditRequest | undefined): Promise<boolean>;
+  /** Tells whether a change is held back that has not been sent. */
+  onHold(isHolding: boolean): void;
   /** The user wants to change what a clip is like. */
   onOpen(clip: ClipId): void;
   /** Lets a screen reader say what has happened. */
@@ -116,13 +120,19 @@ const SECONDS_AT_FIRST = 25;
 const DRAG_FROM = 3;
 const [EDGE_ZONE, EDGE_SPEED] = [36, 14];
 const QUIET = 400;
+/** The user has stopped zooming when the zoom has stayed the same for this many milliseconds. */
+const ZOOM_REST = 120;
+/** With more clips than this in view, they are plain while the user zooms. */
+const MOST_STRETCHED = 40;
 
-/** A change that is shown before the project has it. */
+/** A change that is shown before it is sent. */
 interface Held {
   make(project: Project): EditRequest | undefined;
   clips: readonly ClipId[];
   /** Where a line is drawn, because an edge snaps there. */
   guide?: number | undefined;
+  /** It is in the project that the timeline is given, so it must not be shown on top of that. */
+  isSent?: boolean;
 }
 
 type Gesture =
@@ -202,7 +212,7 @@ export function Timeline(props: TimelineProps) {
   }
 
   const shown = useMemo(() => {
-    const request = held?.make(project);
+    const request = held?.isSent ? undefined : held?.make(project);
     return request ? preview(project, request.edits) : project;
   }, [project, held]);
   const rows = useMemo(() => shown.tracks.toReversed(), [shown]);
@@ -227,10 +237,20 @@ export function Timeline(props: TimelineProps) {
 
   // ---- Scrolling and zooming ----
 
+  /** Where the timeline has to be scrolled to once it is drawn at its new zoom. */
+  const scrollAfter = useRef<number>(undefined);
   const look = useCallback(() => {
     const element = scroller.current;
-    if (!element) return;
-    const next = { left: element.scrollLeft, width: Math.max(1, element.clientWidth - HEAD) };
+    // What is scrolled to is about to change together with the zoom.
+    if (!element || scrollAfter.current !== undefined) return;
+    // A browser scrolls to whole pixels. What it leaves out is kept, because the rests of many
+    // small steps would add up.
+    const { left } = seen.current;
+    const isThere = Math.abs(element.scrollLeft - left) < 1;
+    const next = {
+      left: isThere ? left : element.scrollLeft,
+      width: Math.max(1, element.clientWidth - HEAD),
+    };
     seen.current = next;
     setWidth((before) => (before === next.width ? before : next.width));
     const from = Math.floor(next.left / STEP) * STEP - STEP;
@@ -245,8 +265,6 @@ export function Timeline(props: TimelineProps) {
     return () => observer.disconnect();
   }, [look]);
 
-  /** Where the timeline has to be scrolled to once it is drawn at its new zoom. */
-  const scrollAfter = useRef<number>(undefined);
   const zoomTo = useCallback((next: number | undefined, anchor?: number) => {
     const { left, width } = seen.current;
     const before = scale.current;
@@ -276,6 +294,18 @@ export function Timeline(props: TimelineProps) {
     }
     look();
   }, [pixelsPerFrame, contentWidth, look]);
+
+  /** What the pictures and waves are drawn for. It follows once the user has stopped zooming. */
+  const [drawn, setDrawn] = useState({ pixelsPerFrame, range });
+  const isZooming = drawn.pixelsPerFrame !== pixelsPerFrame;
+  useEffect(() => {
+    if (!isZooming) {
+      setDrawn((now) => (now.range === range ? now : { pixelsPerFrame, range }));
+      return;
+    }
+    const timer = setTimeout(() => setDrawn({ pixelsPerFrame, range }), ZOOM_REST);
+    return () => clearTimeout(timer);
+  }, [isZooming, pixelsPerFrame, range]);
 
   useEffect(() => {
     const element = scroller.current;
@@ -347,20 +377,15 @@ export function Timeline(props: TimelineProps) {
     target.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   });
 
-  /** Sends a change, and shows it until the project has it. */
   const send = useCallback(
     async (change: Held) => {
       const { state, onEdit, onSay } = latest.current;
       const { project } = state;
       const request = change.make(project);
-      if (!request) {
-        setHeld(undefined);
-        return;
-      }
-      const now = { ...change, guide: undefined };
-      setHeld(now);
-      await onEdit(change.make);
-      if (newest.current === now) setHeld(undefined);
+      change.isSent = true;
+      setHeld(undefined);
+      // What is refused is told by whoever refuses it.
+      if (!request || !(await onEdit(change.make))) return;
       const moved = findClip(latest.current.state.project, change.clips[0] ?? "");
       if (moved) {
         const from = timecode(moved.clip.start, project.frameRate);
@@ -379,9 +404,17 @@ export function Timeline(props: TimelineProps) {
     if (!nudge) return;
     clearTimeout(nudge.timer);
     nudged.current = undefined;
-    const { clips, by, up } = nudge;
-    void send({ clips, make: (now) => moveClips(now, clips, by, up) });
+    if (newest.current) void send(newest.current);
+    latest.current.onHold(false);
   }, [send]);
+  useEffect(
+    () => () => {
+      if (!nudged.current) return;
+      clearTimeout(nudged.current.timer);
+      latest.current.onHold(false);
+    },
+    [],
+  );
 
   useImperativeHandle(props.ref, (): TimelineHandle => {
     const now = () => latest.current.state.project;
@@ -440,6 +473,7 @@ export function Timeline(props: TimelineProps) {
         };
         const { by: whole, up: tracks } = nudged.current;
         setHeld({ clips: selection, make: (now) => moveClips(now, selection, whole, tracks) });
+        if (!before) latest.current.onHold(true);
         setStop(first.clip.id);
         if (tracksUp !== 0) wantsFocus.current = true;
       },
@@ -649,12 +683,24 @@ export function Timeline(props: TimelineProps) {
   );
   const isInRange = (start: number, end: number) =>
     end * pixelsPerFrame >= range.from && start * pixelsPerFrame <= range.to;
+  /** The part of a clip whose pictures and waves are drawn, in pixels from its left edge. */
+  const drawnPart = ({ start, length }: { start: number; length: number }) => {
+    const [left, size] = [start * drawn.pixelsPerFrame, length * drawn.pixelsPerFrame];
+    return {
+      from: Math.min(size, Math.max(0, drawn.range.from - left)),
+      to: Math.max(0, Math.min(size, drawn.range.to - left)),
+    };
+  };
+  let clipsInView = 0;
+  for (const { clips } of rows) {
+    for (const clip of clips) if (isInRange(clip.start, endOf(clip))) clipsInView += 1;
+  }
 
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: every gesture here has keys of its own
     <div
       ref={scroller}
-      className={`tl${held ? " is-dragging" : ""}`}
+      className={`tl${held ? " is-dragging" : ""}${isZooming && clipsInView > MOST_STRETCHED ? " is-plain" : ""}`}
       tabIndex={-1}
       onScroll={look}
       onPointerDown={onPointerDown}
@@ -673,7 +719,10 @@ export function Timeline(props: TimelineProps) {
         if (clip?.dataset.clip) props.onOpen(clip.dataset.clip);
       }}
     >
-      <div className="tl-content" style={{ width: HEAD + contentWidth }}>
+      <div
+        className="tl-content"
+        style={{ width: HEAD + contentWidth, "--frame": `${pixelsPerFrame}px` } as CSSProperties}
+      >
         <div className="tl-top" style={{ height: RULER }} aria-hidden="true">
           <div className="tl-head" />
           <div className="tl-ruler">
@@ -732,7 +781,7 @@ export function Timeline(props: TimelineProps) {
                           const next = track.clips.find(({ start }) => start === gap.end);
                           void props
                             .onEdit((now) => closeGap(now, track.id, gap.start))
-                            .then(() => props.onSay("Gap closed"));
+                            .then((isDone) => isDone && props.onSay("Gap closed"));
                           if (next)
                             goTo({
                               trackId: track.id,
@@ -752,8 +801,6 @@ export function Timeline(props: TimelineProps) {
                   if (!isInRange(clip.start, endOf(clip)) && clip.id !== tabStop) return null;
                   const { source } = clip;
                   const media = source.type === "media" ? source.mediaId : "";
-                  const left = clip.start * pixelsPerFrame;
-                  const size = clip.length * pixelsPerFrame;
                   return (
                     <ClipView
                       key={clip.id}
@@ -766,9 +813,9 @@ export function Timeline(props: TimelineProps) {
                       mediaLength={mediaById.get(media)?.length}
                       view={views[media]}
                       note={notes[clip.id]}
-                      pixelsPerFrame={pixelsPerFrame}
-                      from={Math.min(size, Math.max(0, range.from - left))}
-                      to={Math.max(0, Math.min(size, range.to - left))}
+                      detail={detailOf(clip.length * pixelsPerFrame)}
+                      pixelsPerFrame={drawn.pixelsPerFrame}
+                      {...drawnPart(clip)}
                       isSelected={selected.has(clip.id)}
                       isHeld={heldClips.has(clip.id)}
                       isStop={clip.id === tabStop}

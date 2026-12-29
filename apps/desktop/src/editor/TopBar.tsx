@@ -67,8 +67,10 @@ export function TopBar({
 
 function Saved() {
   const save = useEditorState(({ save }) => save);
+  const isWaiting = useEditorState(({ isWaiting }) => isWaiting);
   if (save.state !== "failed") {
-    return <span className="saved">{save.state === "saving" ? "Saving…" : "Saved"}</span>;
+    const isSaved = save.state === "saved" && !isWaiting;
+    return <span className="saved">{isSaved ? "Saved" : "Saving…"}</span>;
   }
   const text = `Not saved. ${save.reason} MotionWright goes on trying.`;
   return (

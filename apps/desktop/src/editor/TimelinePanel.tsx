@@ -30,7 +30,6 @@ export function TimelinePanel({
   const copying = useEditorState(({ copying }) => copying);
   const selection = useEditorState(({ selection }) => selection);
   const making = useEditorState(({ making }) => making);
-  const hasTyped = useEditorState(({ typed }) => Object.keys(typed).length > 0);
   const [renaming, setRenaming] = useState<Track>();
 
   const notes = useMemo(
@@ -51,7 +50,7 @@ export function TimelinePanel({
           icon="undo"
           keys="Ctrl+Z"
           detail={open.undo}
-          isOff={!open.undo && !hasTyped}
+          isOff={!open.undo}
           onClick={() => void editor.undo()}
         />
         <Tool
@@ -101,6 +100,7 @@ export function TimelinePanel({
         waiting={making}
         clock={editor.playhead}
         onEdit={(make) => editor.edit(({ project }) => make(project))}
+        onHold={(isHolding) => editor.setHolding(isHolding)}
         onOpen={onOpen}
         onSay={(text) => editor.say(text)}
         trackActions={(track) => (

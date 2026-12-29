@@ -157,25 +157,29 @@ function UnderWay({
   state,
   onClose,
 }: {
-  state: Extract<NonNullable<State["export"]>, { state: "choosing" | "rendering" | "combining" }>;
+  state: Exclude<NonNullable<State["export"]>, { state: "done" | "failed" | "cancelled" }>;
   onClose: () => void;
 }) {
   const editor = useEditor();
   const [isStopping, setIsStopping] = useState(false);
   const isChoosing = state.state === "choosing";
+  const isBefore = isChoosing || state.state === "settling";
   const share = shareOf(state);
-  const doing = isStopping ? "Stopping" : DOING[state.state];
+  let doing = isStopping ? "Stopping" : DOING[state.state];
+  if (state.state === "settling" && state.waitingFor) doing = state.waitingFor;
   return (
     <Dialog title="Exporting the video" onClose={onClose}>
       <div className="progress">
         <div>
           <span role="status">{doing}</span>
-          <span className="numbers quiet">{!isChoosing && percent(share)}</span>
+          <span className="numbers quiet">{!isBefore && percent(share)}</span>
         </div>
-        <progress aria-label="Export" max={1} value={isChoosing ? 0 : share} />
+        <progress aria-label="Export" max={1} value={isBefore ? 0 : share} />
       </div>
       <p className="quiet">
-        You can go on working. What you change now is not in this video any more.
+        {state.state === "settling"
+          ? "The export begins as soon as they are made. You can cancel it until then."
+          : "You can go on working. What you change now is not in this video any more."}
       </p>
       <div className="buttons">
         <button
@@ -198,6 +202,7 @@ function UnderWay({
 }
 
 const DOING = {
+  settling: "Making your last changes",
   choosing: "Waiting for you to choose a place",
   rendering: "Drawing the graphics",
   combining: "Putting the video together",

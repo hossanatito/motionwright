@@ -56,8 +56,14 @@ export interface ClipViewProps {
   mediaLength: number | undefined;
   view: MediaView | undefined;
   note: Note | undefined;
+  /** What there is room for. */
+  detail: Detail;
+  /**
+   * The zoom that the pictures and waves are drawn for. While the user zooms it stays behind, and
+   * what is drawn is stretched. The place and width of the clip follow `--frame` at once.
+   */
   pixelsPerFrame: number;
-  /** The part of the clip to draw, in pixels from its left edge. */
+  /** The part of the clip to draw, in pixels from its left edge at that zoom. */
   from: number;
   to: number;
   isSelected: boolean;
@@ -71,11 +77,22 @@ const APART = 2;
 /** What is narrower than this shows neither words nor pictures. */
 const [LEAST_FOR_WORDS, LEAST_FOR_PICTURES] = [26, 8];
 
+export type Detail = "none" | "pictures" | "words";
+
+/** What a clip shows at a width in pixels. It says little, so that zooming seldom changes it. */
+export function detailOf(size: number): Detail {
+  const width = size - APART;
+  if (width < LEAST_FOR_PICTURES) return "none";
+  return width < LEAST_FOR_WORDS ? "pictures" : "words";
+}
+
+/** A number of frames as a width, which follows the zoom without being worked out again. */
+const inFrames = (frames: number) => `calc(var(--frame) * ${frames})`;
+
 export const ClipView = memo(
   function ClipView(props: ClipViewProps) {
-    const { clip, face, note, pixelsPerFrame, rate, trackName, isSelected, isStop } = props;
-    const width = Math.max(2, clip.length * pixelsPerFrame - APART);
-    const hasWords = width >= LEAST_FOR_WORDS;
+    const { clip, face, note, detail, rate, trackName, isSelected, isStop } = props;
+    const hasWords = detail === "words";
     const type = face.type === "image" ? "video" : face.type;
     const name = face.type === "graphic" ? `${face.words}, ${face.name}` : face.name;
     const from = timecode(clip.start, rate);
@@ -91,9 +108,12 @@ export const ClipView = memo(
         data-clip={clip.id}
         data-tone={note?.tone}
         title={note?.text}
-        style={{ left: clip.start * pixelsPerFrame, width }}
+        style={{
+          left: inFrames(clip.start),
+          width: `max(2px, ${inFrames(clip.length)} - ${APART}px)`,
+        }}
       >
-        {width >= LEAST_FOR_PICTURES && <Drawing {...props} width={width} />}
+        {detail !== "none" && <Drawing {...props} />}
         {hasWords && face.type === "graphic" && (
           <>
             <b dir="auto">{face.words}</b>
@@ -137,37 +157,26 @@ const NoteText = ({ note }: { note: Note }) => (
 const [WAVE_TOP, WAVE_BOTTOM] = [19, 3];
 const WAVE_COLOUR = "#9cc4ab";
 const [BAR, BAR_WITH_SPACE] = [1.5, 2.4];
-/** While the user zooms, what is drawn is stretched. After so many milliseconds it is drawn anew. */
-const ZOOM_REST = 120;
 
-function Drawing(props: ClipViewProps & { width: number }) {
-  const { clip, face, height, rate, mediaLength, view, pixelsPerFrame, from, width } = props;
+function Drawing(props: ClipViewProps) {
+  const { clip, face, height, rate, mediaLength, view, pixelsPerFrame, from } = props;
   const canvas = useRef<HTMLCanvasElement>(null);
-  /** How large the frames were in what is drawn, once something is. */
-  const drawnFor = useRef<number>(undefined);
-  const to = Math.min(props.to, width);
+  const to = Math.min(props.to, clip.length * pixelsPerFrame - APART);
   const shown = Math.max(0, to - from);
   const isSound = face.type === "audio" || (face.type === "video" && props.trackKind === "sound");
   const strip = isSound ? null : (view?.strip ?? null);
   const picture = isSound ? null : (view?.pictureUrl ?? null);
   const peaksUrl = isSound ? (view?.peaksUrl ?? null) : null;
+  // Not the objects themselves: what the app answers with is all new, and mostly says the same.
   const { trimStart, speedPercent } = clip;
+  const { num, den } = rate;
 
   useEffect(() => {
     let isWanted = shown > 0;
-    let rest: ReturnType<typeof setTimeout> | undefined;
     const draw = (paint: (context: CanvasRenderingContext2D) => void) => {
-      if (drawnFor.current !== undefined && drawnFor.current !== pixelsPerFrame) {
-        rest = setTimeout(() => {
-          drawnFor.current = pixelsPerFrame;
-          draw(paint);
-        }, ZOOM_REST);
-        return;
-      }
       const element = canvas.current;
       const context = isWanted ? element?.getContext("2d") : null;
       if (!element || !context) return;
-      drawnFor.current = pixelsPerFrame;
       const scale = devicePixelRatio || 1;
       element.width = Math.ceil(shown * scale);
       element.height = Math.ceil(height * scale);
@@ -206,7 +215,15 @@ function Drawing(props: ClipViewProps & { width: number }) {
       }, ignore);
     } else if (peaksUrl) {
       loadPeaks(peaksUrl).then((peaks) => {
-        const bars = waveBars(source, rate, peaks, pixelsPerFrame, BAR_WITH_SPACE, from, to);
+        const bars = waveBars(
+          source,
+          { num, den },
+          peaks,
+          pixelsPerFrame,
+          BAR_WITH_SPACE,
+          from,
+          to,
+        );
         const room = height - WAVE_TOP - WAVE_BOTTOM;
         const first = Math.floor(from / BAR_WITH_SPACE);
         draw((context) => {
@@ -220,7 +237,6 @@ function Drawing(props: ClipViewProps & { width: number }) {
     }
     return () => {
       isWanted = false;
-      clearTimeout(rest);
     };
   }, [
     strip,
@@ -229,7 +245,8 @@ function Drawing(props: ClipViewProps & { width: number }) {
     trimStart,
     speedPercent,
     mediaLength,
-    rate,
+    num,
+    den,
     pixelsPerFrame,
     height,
     from,
@@ -238,5 +255,6 @@ function Drawing(props: ClipViewProps & { width: number }) {
   ]);
 
   if (!strip && !picture && !peaksUrl) return null;
-  return <canvas ref={canvas} style={{ left: from, width: shown, height }} />;
+  const [start, size] = [from / pixelsPerFrame, shown / pixelsPerFrame];
+  return <canvas ref={canvas} style={{ left: inFrames(start), width: inFrames(size), height }} />;
 }

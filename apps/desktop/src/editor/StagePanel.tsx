@@ -23,9 +23,11 @@ export function StagePanel() {
       made.close();
     };
   }, [editor]);
+  // The app draws the graphics, so the stage goes by what the app has.
+  const answered = useEditorState(({ answered }) => answered);
   useEffect(() => {
-    if (stage && open) stage.setProject(open);
-  }, [stage, open]);
+    if (stage && answered) stage.setProject(answered);
+  }, [stage, answered]);
 
   if (!open) return null;
   const { project } = open;

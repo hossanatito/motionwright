@@ -102,6 +102,10 @@
   position: absolute;
   top: 0;
 }
+/* Stretching the pictures of hundreds of clips at each step of a zoom takes too long. */
+.is-plain .tl-clip canvas {
+  display: none;
+}
 .tl-graphic {
   display: flex;
   flex-direction: column;

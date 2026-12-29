@@ -183,7 +183,7 @@ const Trouble = ({ text, children }: { text: string; children?: ReactNode }) => 
   </div>
 );
 
-/** A value of a clip: what is being dragged, or else what the project has. */
+/** A value of a clip. What is typed is shown as it is, also before it is put within its bounds. */
 function useClipValue(
   clip: Clip,
   field: "speedPercent" | "volumePercent" | "fadeIn" | "fadeOut",
@@ -195,12 +195,7 @@ function useClipValue(
   return {
     value,
     onChange: (value: number, isHeld: boolean) =>
-      editor.later(
-        key,
-        value,
-        (last) => editor.edit(({ project }) => make(project, Number(last))),
-        isHeld,
-      ),
+      editor.later(key, value, ({ project }, last) => make(project, Number(last)), isHeld),
     onRelease: () => editor.release(key),
   };
 }

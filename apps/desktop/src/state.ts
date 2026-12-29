@@ -9,10 +9,18 @@ import {
   freePlace,
   hasRoom,
   type Place,
-  type Taken,
   trackKindFor,
 } from "@motionwright/timeline-ui";
 import { createContext, useContext, useSyncExternalStore } from "react";
+import {
+  Changes,
+  editStep,
+  type Make,
+  type Making,
+  PATIENCE,
+  type Seen,
+  type Step,
+} from "./changes.ts";
 import { Playhead } from "./editor/playhead.ts";
 import type {
   App,
@@ -37,21 +45,13 @@ import type {
   Shape,
   Track,
 } from "./real-app.ts";
-import { ANSWER_LIMIT, watchCalls } from "./watch-calls.ts";
+import { watchCalls } from "./watch-calls.ts";
 
-/** How long the user has to pause before what they type or drag is sent. */
-const QUIET = 400;
 /** How long a file that was just imported is marked as new. */
 const NEW_FOR = 6000;
 const MOST_NOTICES = 3;
 
 export type Import = ImportState & { importId: string; name: string };
-
-/** A graphic that is being made, and the place that is kept for it. */
-export interface Making extends Taken {
-  id: string;
-  name: string;
-}
 
 export interface Notice {
   id: string;
@@ -69,13 +69,18 @@ export interface Question {
   isTrying: boolean;
 }
 
-export interface State {
+export interface State extends Seen {
   connection: "starting" | "ready" | "failed";
   appVersion: string;
   helper: HelperStatus;
   setup: SetupState | undefined;
   recent: RecentProject[] | undefined;
+  /** The project as the user sees it, with all that is still on its way to the app. */
   open: ProjectState | undefined;
+  /** The project as the app has it. The preview shows this one, because the app draws it. */
+  answered: ProjectState | undefined;
+  /** Something is typed, held or on its way, so not all is in the project yet. */
+  isWaiting: boolean;
   /** A project is being opened, made or closed. */
   isMoving: boolean;
   save: SaveStatus;
@@ -93,7 +98,12 @@ export interface State {
   clipProblems: Readonly<Record<ClipId, string>>;
   /** What the user has typed or dragged that is not in the project yet. */
   typed: Readonly<Record<string, SettingValue>>;
-  export: ExportState | { state: "choosing" } | undefined;
+  export:
+    | ExportState
+    /** The changes before it have to be in the project first. After a while it says which. */
+    | { state: "settling"; waitingFor: string | undefined }
+    | { state: "choosing" }
+    | undefined;
   question: Question | undefined;
   notices: readonly Notice[];
   /** How many commands have not answered in time. */
@@ -102,21 +112,21 @@ export interface State {
   said: { text: string; times: number };
 }
 
+/** What belongs to one project. What is open, and what waits, is in `Changes`. */
 const NOTHING_OPEN = {
-  ...{ open: undefined, selection: [], imports: [], added: [], making: [], copying: [] },
-  ...{ views: {}, failures: {}, clipProblems: {}, typed: {}, export: undefined },
+  ...{ selection: [], imports: [], added: [] },
+  ...{ views: {}, failures: {}, clipProblems: {}, export: undefined },
   question: undefined,
   save: { state: "saved" },
 } satisfies Partial<State>;
-
-/** Works out a request from the project as it is when its turn comes. */
-type Make = (state: ProjectState) => EditRequest | undefined;
 
 export class Editor {
   readonly app: App;
   readonly playhead = new Playhead();
   state: State = {
     ...NOTHING_OPEN,
+    ...{ open: undefined, answered: undefined, typed: {}, making: [], copying: [] },
+    isWaiting: false,
     ...{ connection: "starting", appVersion: "", helper: { state: "starting" } },
     ...{ setup: undefined, recent: undefined, isMoving: false },
     ...{ notices: [], late: 0, said: { text: "", times: 0 } },
@@ -129,17 +139,14 @@ export class Editor {
   /** The newest state that was shown, also of a project that is closed by now. */
   #revision = -1;
   #eventCount = { helper: 0, setup: 0, export: 0 };
-  /** Edits wait here for the one before them. */
-  #queue: Promise<unknown> = Promise.resolve();
-  /** What is typed but not sent, by what it changes. */
-  readonly #unsent = new Map<
-    string,
-    { timer: ReturnType<typeof setTimeout> | undefined; send: () => void }
-  >();
-  readonly #sending = new Set<Promise<void>>();
-  /** The copies of graphics that are being made, by the clip they are for. */
-  readonly #copies = new Map<ClipId, { id: Promise<GraphicId>; isUnwanted: boolean }>();
+  readonly #changes: Changes;
+  /** A project is being opened, so its first state may come at any time. */
+  #isOpening = false;
+  /** The export that waits for the changes before it. */
+  #exporting: object | undefined;
   readonly #askedViews = new Map<MediaId, { again: boolean }>();
+  /** Files whose view could not be read. They are asked for again when the app says so. */
+  readonly #failedViews = new Set<MediaId>();
   /** The newest question about each graphic's preview, and the key it was answered with. */
   readonly #previews = new Map<GraphicId, { asked: number; answered: number; key?: string }>();
   /** The last failure of each graphic, for a key that is not known yet. */
@@ -148,6 +155,7 @@ export class Editor {
   readonly #toldProblems = new Set<string>();
   /** Other parts of the window that hold a change back for a moment, such as the timeline. */
   readonly #holding = new Set<() => void>();
+  #isHolding = false;
 
   constructor(app: App) {
     const watched = watchCalls(app, (answered) => {
@@ -155,6 +163,24 @@ export class Editor {
       void answered.then(() => this.#set({ late: this.state.late - 1 }));
     });
     this.app = { ...watched, prepareGraphic: (id) => this.#prepareGraphic(watched, id) };
+    this.#changes = new Changes({
+      app: this.app,
+      changed: () => this.#showSeen(),
+      answered: (state) => this.#show(state),
+      messages: () => this.state.notices.flatMap((one) => (one.isAboutEdit ? [one.id] : [])),
+      closeMessages: (ids) => {
+        const notices = this.state.notices.filter(({ id }) => !ids.includes(id));
+        if (notices.length < this.state.notices.length) this.#set({ notices });
+      },
+      refused: (error) => {
+        this.tell(sentence(error), true);
+        return sentence(error);
+      },
+      say: (text) => this.say(text),
+      letGo: () => {
+        for (const send of this.#holding) send();
+      },
+    });
   }
 
   subscribe = (listener: () => void) => {
@@ -200,12 +226,22 @@ export class Editor {
           this.#set({ export: state });
         }),
       ),
-      app.onProjectChanged(hear((state) => this.#show(state))),
+      app.onProjectChanged(
+        hear((state) => {
+          // One that comes late must not open again what the user has left.
+          if (this.state.answered || this.#isOpening) this.#show(state);
+        }),
+      ),
       app.onSaveChanged(hear((save) => this.#set({ save }))),
       app.onQuitBlocked(hear(({ reason }) => this.#ask("app", reason))),
       app.onImportChanged(hear((change) => this.#importChanged(change))),
       app.onFilesDropped(hear((files) => this.#dropped(files))),
-      app.onMediaViewChanged(hear(({ mediaId }) => this.#askView(mediaId))),
+      app.onMediaViewChanged(
+        hear(({ mediaId }) => {
+          this.#failedViews.delete(mediaId);
+          this.#askView(mediaId);
+        }),
+      ),
       app.onGraphicFailed(hear((failure) => this.#graphicFailed(failure))),
       app.onGraphicRendered(
         hear(({ graphicId, key }) => {
@@ -304,6 +340,7 @@ export class Editor {
   async #open(how: () => Promise<ProjectState | null>): Promise<void> {
     if (this.state.isMoving) return;
     this.#set({ isMoving: true, notices: [] });
+    this.#isOpening = true;
     try {
       const state = await how();
       if (state) this.#show(state);
@@ -311,6 +348,7 @@ export class Editor {
       this.tell(sentence(error));
       await this.#refreshRecent();
     } finally {
+      this.#isOpening = false;
       this.#set({ isMoving: false });
     }
   }
@@ -320,15 +358,46 @@ export class Editor {
     if (this.state.isMoving || !this.state.open) return;
     this.playhead.pause();
     this.#set({ isMoving: true });
-    try {
-      await this.settle();
-      await this.app.closeProject(false);
-      await this.#left();
-    } catch (error) {
-      this.#ask("project", sentence(error));
-    } finally {
-      this.#set({ isMoving: false });
+    const problem = await this.#close(() => this.#left());
+    if (problem) this.#ask("project", problem);
+    this.#set({ isMoving: false });
+  }
+
+  /**
+   * Sends what is held back, closes the project, and then does `after`. Answers with what keeps it
+   * open, or with nothing if it is closed, or if the user first has to read why a change was
+   * refused.
+   */
+  async #close(after: () => Promise<void>): Promise<string | undefined> {
+    const settled = await this.#changes.settle();
+    if (settled.state === "refused") {
+      this.tell(settled.reason, true);
+      this.goOnWorking();
+      return undefined;
     }
+    if (settled.state === "late") return settled.reason;
+    let isLate = false;
+    const closing = this.app.closeProject(false).then(
+      async () => {
+        await after();
+        return undefined;
+      },
+      (error: unknown) => {
+        // The user is being asked by now, and can read there why it did not work.
+        if (isLate) this.#setQuestion({ reason: sentence(error) });
+        return sentence(error);
+      },
+    );
+    return Promise.race([
+      closing,
+      new Promise<string>((resolve) => {
+        const timer = setTimeout(() => {
+          isLate = true;
+          resolve("MotionWright is still saving the project.");
+        }, PATIENCE);
+        void closing.then(() => clearTimeout(timer));
+      }),
+    ]);
   }
 
   async leaveWithoutSaving(): Promise<void> {
@@ -350,13 +419,15 @@ export class Editor {
     const leaving = this.state.question?.leaving;
     if (!leaving || this.state.question?.isTrying) return;
     this.#setQuestion({ isTrying: true });
-    try {
-      await this.app.closeProject(false);
-      if (leaving === "app") await this.app.quitWithoutSaving();
-      else await this.#left();
-    } catch (error) {
-      this.#setQuestion({ isTrying: false, reason: sentence(error) });
-    }
+    const problem = await this.#close(async () => {
+      if (leaving === "project" || !this.state.question) return this.#left();
+      try {
+        await this.app.quitWithoutSaving();
+      } catch (error) {
+        this.#setQuestion({ reason: sentence(error) });
+      }
+    });
+    this.#setQuestion({ isTrying: false, ...(problem && { reason: problem }) });
   }
 
   goOnWorking() {
@@ -374,10 +445,10 @@ export class Editor {
   }
 
   async #left() {
-    for (const { timer } of this.#unsent.values()) clearTimeout(timer);
-    this.#unsent.clear();
-    this.#copies.clear();
+    this.#exporting = undefined;
+    this.#changes.clear();
     this.#askedViews.clear();
+    this.#failedViews.clear();
     this.#previews.clear();
     this.#earlyFailures.clear();
     this.#set({ ...NOTHING_OPEN, notices: [] });
@@ -397,17 +468,17 @@ export class Editor {
   #show(next: ProjectState) {
     if (next.revision <= this.#revision) return;
     this.#revision = next.revision;
-    const before = this.state.open;
+    const before = this.state.answered;
     if (before?.folder !== next.folder) this.#toldProblems.clear();
-    if (before && before.folder !== next.folder) this.#set(NOTHING_OPEN);
-    const clips = new Set(next.project.tracks.flatMap((track) => track.clips.map(({ id }) => id)));
-    const kept = this.state.selection.filter((id) => clips.has(id));
-    this.#set({
-      open: next,
-      selection: kept.length === this.state.selection.length ? this.state.selection : kept,
-    });
+    if (before && before.folder !== next.folder) {
+      this.#changes.clear();
+      this.#failedViews.clear();
+      this.#set(NOTHING_OPEN);
+    }
+    this.#changes.take(next);
     for (const { id } of next.project.media) {
-      if (!this.state.views[id] && !this.#askedViews.has(id)) this.#askView(id);
+      const isKnown = this.state.views[id] || this.#askedViews.has(id) || this.#failedViews.has(id);
+      if (!isKnown) this.#askView(id);
     }
     // The timeline shows the problems of clips. What is left is about the whole project.
     for (const { path, message } of next.problems) {
@@ -417,75 +488,38 @@ export class Editor {
     }
   }
 
+  /** Shows what the user has done, whether the app has answered or not. */
+  #showSeen() {
+    const { seen } = this.#changes;
+    const { selection } = this.state;
+    const clips = new Set(
+      seen.open?.project.tracks.flatMap((track) => track.clips.map(({ id }) => id)),
+    );
+    const kept = selection.filter((id) => clips.has(id));
+    this.#set({
+      ...seen,
+      isWaiting: seen.isWaiting || this.#isHolding,
+      selection: kept.length === selection.length ? selection : kept,
+    });
+  }
+
   // ---- Edits ----
 
   select(selection: readonly ClipId[]) {
     this.#set({ selection });
   }
 
-  /**
-   * Sends an edit once those before it are answered, so that each is worked out from the newest
-   * state. The answer says whether it was made.
-   */
+  /** Makes an edit, worked out from what the user sees. The answer says whether it was made. */
   edit(make: Make): Promise<boolean> {
-    return this.#inTurn(async () => {
-      const { open } = this.state;
-      const request = open && make(open);
-      if (!request) return false;
-      this.#show(await this.app.applyEdit(request));
-      return true;
-    });
+    return this.#changes.add(editStep(make));
   }
 
-  async undo(): Promise<void> {
-    this.letGo();
-    const waiting = [...this.#copies.entries()].filter(([, copy]) => !copy.isUnwanted);
-    if (waiting.length > 0) {
-      // The newest change is the one that waits for its copy, so that is what is taken back.
-      for (const [clipId, copy] of waiting) {
-        copy.isUnwanted = true;
-        this.#forgetTyped((key) => key.startsWith(`${clipId}/`));
-      }
-      return;
-    }
-    await this.#goBackOrOn("undo", "Undone");
+  undo(): Promise<void> {
+    return this.#changes.undo();
   }
 
-  async redo(): Promise<void> {
-    this.letGo();
-    await this.#goBackOrOn("redo", "Done again");
-  }
-
-  #goBackOrOn(which: "undo" | "redo", done: string): Promise<boolean> {
-    return this.#inTurn(async () => {
-      const label = this.state.open?.[which];
-      if (!label) return false;
-      this.#show(await this.app[which]());
-      this.say(`${done}: ${label}`);
-      return true;
-    });
-  }
-
-  #inTurn(job: () => Promise<boolean>): Promise<boolean> {
-    const result = this.#queue.then(job).then(
-      (isDone) => {
-        if (isDone) {
-          this.#set({ notices: this.state.notices.filter(({ isAboutEdit }) => !isAboutEdit) });
-        }
-        return isDone;
-      },
-      (error: unknown) => {
-        this.tell(sentence(error), true);
-        return false;
-      },
-    );
-    // A command that never answers must not hold up all that comes after it.
-    let timer: ReturnType<typeof setTimeout>;
-    const tooLate = new Promise((resolve) => {
-      timer = setTimeout(resolve, ANSWER_LIMIT);
-    });
-    this.#queue = Promise.race([result, tooLate]).finally(() => clearTimeout(timer));
-    return result;
+  redo(): Promise<void> {
+    return this.#changes.redo();
   }
 
   /** Lets a part of the window send what it holds back whenever something else has to be done. */
@@ -494,20 +528,20 @@ export class Editor {
     return () => void this.#holding.delete(send);
   }
 
-  /** Sends all that is held back, so that whatever comes next is worked out after it. */
-  letGo() {
-    for (const send of this.#holding) send();
-    for (const { timer, send } of [...this.#unsent.values()]) {
-      clearTimeout(timer);
-      send();
-    }
+  /** Whether such a part holds something back, which is then not saved yet. */
+  setHolding(isHolding: boolean) {
+    this.#isHolding = isHolding;
+    this.#set({ isWaiting: isHolding || this.#changes.seen.isWaiting });
   }
 
-  /** Sends all that is held back, and waits until it is in the project. */
-  async settle(): Promise<void> {
-    this.letGo();
-    await Promise.all(this.#sending);
-    await this.#queue;
+  /** Sends all that is held back, so that whatever comes next is worked out after it. */
+  letGo() {
+    this.#changes.letGo();
+  }
+
+  /** Sends all that is held back, and waits until it is in the project, but not for long. */
+  settle() {
+    return this.#changes.settle();
   }
 
   /**
@@ -518,36 +552,15 @@ export class Editor {
   later(
     key: string,
     value: SettingValue,
-    commit: (value: SettingValue) => Promise<unknown>,
+    make: (state: ProjectState, value: SettingValue) => EditRequest | undefined,
     isHeld = false,
   ) {
-    clearTimeout(this.#unsent.get(key)?.timer);
-    const send = () => {
-      this.#unsent.delete(key);
-      const sending = commit(value).then(() => {
-        this.#sending.delete(sending);
-        // Unless the user has gone on in the meantime.
-        if (!this.#unsent.has(key) && this.state.typed[key] === value) {
-          this.#forgetTyped((other) => other === key);
-        }
-      });
-      this.#sending.add(sending);
-    };
-    this.#unsent.set(key, { timer: isHeld ? undefined : setTimeout(send, QUIET), send });
-    this.#set({ typed: { ...this.state.typed, [key]: value } });
+    this.#changes.type(key, value, { work: (state) => make(state, value) }, isHeld);
   }
 
   /** Sends what was typed or dragged now, for example because the user has left the field. */
   release(key: string) {
-    const unsent = this.#unsent.get(key);
-    clearTimeout(unsent?.timer);
-    unsent?.send();
-  }
-
-  #forgetTyped(which: (key: string) => boolean) {
-    const { typed } = this.state;
-    const kept = Object.entries(typed).filter(([key]) => !which(key));
-    if (kept.length < Object.keys(typed).length) this.#set({ typed: Object.fromEntries(kept) });
+    this.#changes.release(key);
   }
 
   // ---- The settings of a graphic ----
@@ -556,76 +569,45 @@ export class Editor {
   valueOf(clipId: ClipId, settingId: string): SettingValue | null | undefined {
     const typed = this.state.typed[`${clipId}/${settingId}`];
     if (typed !== undefined) return typed;
-    const graphic = this.#graphicOf(clipId);
+    const graphic = this.state.open && graphicOf(this.state.open, clipId);
     return graphic && settingValue(graphic, settingId);
   }
 
   setValue(clipId: ClipId, settingId: string, value: SettingValue, isHeld = false) {
-    const commit = (last: SettingValue) => this.#changeGraphic(clipId, settingId, last);
-    this.later(`${clipId}/${settingId}`, value, commit, isHeld);
-  }
-
-  #graphicOf(clipId: ClipId): Graphic | undefined {
-    const { open } = this.state;
-    const source = open && findClip(open, clipId)?.source;
-    return source?.type === "graphic"
-      ? open?.graphics.find(({ id }) => id === source.graphicId)
-      : undefined;
-  }
-
-  /** Whether another clip or a transition uses the graphic of this clip too. */
-  #isShared(open: ProjectState, clipId: ClipId, graphicId: GraphicId): boolean {
-    return open.project.tracks.some(({ clips }) =>
-      clips.some(
-        ({ id, source, transitionIn }) =>
-          (id !== clipId && source.type === "graphic" && source.graphicId === graphicId) ||
-          transitionIn?.matte === graphicId,
-      ),
-    );
+    const step = this.#graphicStep(clipId, settingId, value);
+    this.#changes.type(`${clipId}/${settingId}`, value, step, isHeld);
   }
 
   /** Changes what one clip shows. A graphic that another clip shows too is copied first. */
-  async #changeGraphic(clipId: ClipId, settingId: string, value: SettingValue): Promise<void> {
-    const { open } = this.state;
-    const graphic = this.#graphicOf(clipId);
-    if (!open || !graphic || settingValue(graphic, settingId) === value) return;
-    let copy: GraphicId | undefined;
-    if (this.#isShared(open, clipId, graphic.id)) {
-      const under = this.#copies.get(clipId);
-      const copying = under && !under.isUnwanted ? under : this.#startCopy(clipId, graphic.id);
-      try {
-        copy = await copying.id;
-      } catch (error) {
-        this.tell(sentence(error), true);
-        return;
-      }
-      if (copying.isUnwanted) return;
-    }
-    await this.edit((now) => {
-      const source = findClip(now, clipId)?.source;
-      if (source?.type !== "graphic") return undefined;
-      const edits: Edit[] = [];
-      let graphicId = source.graphicId;
-      if (copy && graphicId !== copy && this.#isShared(now, clipId, graphicId)) {
-        graphicId = copy;
-        edits.push({ type: "setClipGraphic", clipId, graphicId });
-      }
+  #graphicStep(clipId: ClipId, settingId: string, value: SettingValue): Step {
+    /** Stands for the copy until there is one. */
+    let copyId: GraphicId = crypto.randomUUID();
+    let hasCopy = false;
+    const work = (state: ProjectState) => {
+      const graphic = graphicOf(state, clipId);
+      if (!graphic || settingValue(graphic, settingId) === value) return undefined;
       const setting = graphic.settings.find(({ id }) => id === settingId);
       const label = `Change ${lowerFirst(setting?.label ?? "setting")}`;
-      return { label, edits: [...edits, { type: "setGraphicValue", graphicId, settingId, value }] };
-    });
-  }
-
-  #startCopy(clipId: ClipId, graphicId: GraphicId) {
-    const copy = { id: this.app.copyGraphic(graphicId), isUnwanted: false };
-    this.#copies.set(clipId, copy);
-    this.#set({ copying: [...this.state.copying, clipId] });
-    const end = () => {
-      if (this.#copies.get(clipId) === copy) this.#copies.delete(clipId);
-      this.#set({ copying: this.state.copying.filter((id) => id !== clipId) });
+      const isCopied = isShared(state, clipId, graphic.id);
+      const graphicId = isCopied ? copyId : graphic.id;
+      const edits: Edit[] = [{ type: "setGraphicValue", graphicId, settingId, value }];
+      if (!isCopied) return { label, edits };
+      edits.unshift({ type: "setClipGraphic", clipId, graphicId });
+      const isThere = state.graphics.some(({ id }) => id === copyId);
+      return { label, edits, graphics: isThere ? [] : [{ ...graphic, id: copyId }] };
     };
-    copy.id.then(end, end);
-    return copy;
+    return {
+      work,
+      shows: { copyFor: clipId },
+      prepare: (state) => {
+        const graphic = graphicOf(state, clipId);
+        if (hasCopy || !graphic || !work(state) || !isShared(state, clipId, graphic.id)) return;
+        return this.app.copyGraphic(graphic.id).then((id) => {
+          copyId = id;
+          hasCopy = true;
+        });
+      },
+    };
   }
 
   // ---- Adding clips ----
@@ -642,30 +624,31 @@ export class Editor {
     const track = "newTrackAt" in place ? newTrack(open, "graphics") : undefined;
     const trackId = "newTrackAt" in place ? (track?.id ?? "") : place.trackId;
     const { start } = place;
-    const id = crypto.randomUUID();
     const { name } = template;
-    this.#set({ making: [...this.state.making, { id, name, trackId, start, length }] });
-    this.say(`Making ${lowerFirst(name)}`);
-    try {
-      if (track && "newTrackAt" in place) {
-        const index = place.newTrackAt;
-        const edits: Edit[] = [{ type: "addTrack", index, track }];
-        if (!(await this.edit(() => ({ label: "Add track", edits })))) return;
-      }
-      const state = await this.app.addGraphic(template.id, trackId, start);
-      this.#show(state);
-      const clip = state.project.tracks
-        .find((one) => one.id === trackId)
-        ?.clips.find((one) => one.start === start);
-      // The user may be busy with another clip by now.
-      if (clip && this.state.selection === selection) this.select([clip.id]);
-      this.say(`${name} added`);
-    } catch (error) {
-      this.tell(sentence(error), true);
-      if (track) await this.#removeEmptyTrack(track.id);
-    } finally {
-      this.#set({ making: this.state.making.filter((one) => one.id !== id) });
+    const label = `Add ${lowerFirst(name)}`;
+    if (track && "newTrackAt" in place) {
+      const index = place.newTrackAt;
+      void this.edit(() => ({ label: "Add track", edits: [{ type: "addTrack", index, track }] }));
     }
+    const adding = this.#changes.add({
+      work: () => ({ label, edits: [] }),
+      send: () => this.app.addGraphic(template.id, trackId, start),
+      isSlow: true,
+      shows: { making: { id: crypto.randomUUID(), name, trackId, start, length } },
+    });
+    this.say(`Making ${lowerFirst(name)}`);
+    if (!(await adding)) {
+      if (track) await this.#removeEmptyTrack(track.id);
+      return;
+    }
+    const clip = this.state.open?.project.tracks
+      .find((one) => one.id === trackId)
+      ?.clips.find((one) => one.start === start);
+    // The user may have taken it back.
+    if (!clip) return;
+    // Or be busy with another clip by now.
+    if (this.state.selection === selection) this.select([clip.id]);
+    this.say(`${name} added`);
   }
 
   async #removeEmptyTrack(trackId: string) {
@@ -731,7 +714,13 @@ export class Editor {
 
   #dropped(files: string[]) {
     if (this.state.open) void this.importFiles(files);
-    else this.tell("Make or open a project first. Then drop your files on it.");
+    else if (this.state.setup?.state === "ready") {
+      this.tell("Make or open a project first. Then drop your files on it.");
+    } else {
+      this.tell(
+        "MotionWright is still getting ready. Once it is, make or open a project, and drop your files on it.",
+      );
+    }
   }
 
   forgetImport(importId: string) {
@@ -764,7 +753,7 @@ export class Editor {
       asked.again = true;
       return;
     }
-    if (!this.state.open?.project.media.some(({ id }) => id === mediaId)) return;
+    if (!this.state.answered?.project.media.some(({ id }) => id === mediaId)) return;
     const question = { again: false };
     this.#askedViews.set(mediaId, question);
     void this.app.mediaView(mediaId).then(
@@ -777,7 +766,10 @@ export class Editor {
       (error: unknown) => {
         // The clip is shown without its pictures. If its file is missing, the project says so.
         console.error(error);
-        if (this.#askedViews.get(mediaId) === question) this.#askedViews.delete(mediaId);
+        if (this.#askedViews.get(mediaId) !== question) return;
+        this.#askedViews.delete(mediaId);
+        if (question.again) this.#askView(mediaId);
+        else this.#failedViews.add(mediaId);
       },
     );
   }
@@ -815,8 +807,7 @@ export class Editor {
     const { open, failures, clipProblems } = this.state;
     const { [graphicId]: failure, ...others } = failures;
     if (failure !== undefined) this.#set({ failures: others });
-    // The stage says what is wrong with a clip, but not when it is right again. A graphic that has
-    // changed is loaded anew, so what was said of it no longer counts.
+    // A graphic that has changed is loaded anew, so what was said of it no longer counts.
     const kept = Object.entries(clipProblems).filter(([clipId]) => {
       const source = open && findClip(open, clipId)?.source;
       return !(source?.type === "graphic" && source.graphicId === graphicId);
@@ -840,7 +831,8 @@ export class Editor {
   showOn(stage: Stage): () => void {
     const release = this.playhead.follow(stage);
     const stop = stage.on("problem", ({ clipId, message }) => {
-      this.#set({ clipProblems: { ...this.state.clipProblems, [clipId]: message } });
+      const { [clipId]: _, ...others } = this.state.clipProblems;
+      this.#set({ clipProblems: message === null ? others : { ...others, [clipId]: message } });
     });
     return () => {
       stop();
@@ -853,10 +845,11 @@ export class Editor {
   async startExport(scale: 1 | 2): Promise<void> {
     if (isExporting(this.state.export)) return;
     this.playhead.pause();
+    this.letGo();
+    if (this.state.isWaiting && !(await this.#settleForExport())) return;
     this.#set({ export: { state: "choosing" } });
     const before = this.#eventCount.export;
     try {
-      await this.settle();
       await this.app.startExport({ scale });
     } catch (error) {
       if (this.#eventCount.export === before) {
@@ -865,7 +858,31 @@ export class Editor {
     }
   }
 
+  /** Waits for the changes that belong into the video, as long as the user wants to. */
+  async #settleForExport(): Promise<boolean> {
+    const own = {};
+    this.#exporting = own;
+    let waitingFor: string | undefined;
+    for (;;) {
+      this.#set({ export: { state: "settling", waitingFor } });
+      const settled = await this.#changes.settle();
+      if (this.#exporting !== own) return false;
+      if (settled.state === "done") return true;
+      if (settled.state === "refused") {
+        const reason = `Your last change could not be made, so nothing was exported. ${settled.reason}`;
+        this.#set({ export: { state: "failed", reason } });
+        return false;
+      }
+      waitingFor = settled.reason;
+    }
+  }
+
   async cancelExport(): Promise<void> {
+    if (this.state.export?.state === "settling") {
+      this.#exporting = undefined;
+      this.#set({ export: { state: "cancelled" } });
+      return;
+    }
     await this.#orTell(() => this.app.cancelExport());
   }
 
@@ -891,11 +908,31 @@ const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.slice(1
 export const nameOf = ({ file }: Pick<MediaItem, "file">) => file.split("/").at(-1) ?? file;
 
 export const isExporting = (state: State["export"]) =>
-  state?.state === "choosing" || state?.state === "rendering" || state?.state === "combining";
+  state?.state === "settling" ||
+  state?.state === "choosing" ||
+  state?.state === "rendering" ||
+  state?.state === "combining";
 
 function findClip({ project }: Pick<ProjectState, "project">, clipId: ClipId): Clip | undefined {
   return project.tracks.flatMap(({ clips }) => clips).find(({ id }) => id === clipId);
 }
+
+function graphicOf(open: ProjectState, clipId: ClipId): Graphic | undefined {
+  const source = findClip(open, clipId)?.source;
+  return source?.type === "graphic"
+    ? open.graphics.find(({ id }) => id === source.graphicId)
+    : undefined;
+}
+
+/** Whether another clip or a transition uses the graphic of this clip too. */
+const isShared = ({ project }: ProjectState, clipId: ClipId, graphicId: GraphicId) =>
+  project.tracks.some(({ clips }) =>
+    clips.some(
+      ({ id, source, transitionIn }) =>
+        (id !== clipId && source.type === "graphic" && source.graphicId === graphicId) ||
+        transitionIn?.matte === graphicId,
+    ),
+  );
 
 /** What a setting is: the value that was chosen, or its default. */
 export function settingValue(

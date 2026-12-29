@@ -1,7 +1,8 @@
 // @vitest-environment node
+import { moveClips, trimEnd } from "@motionwright/timeline-ui";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { type AppEvents, createFakeApp, type FakeApp } from "./fake-app.ts";
-import type { Graphic, ProjectState } from "./real-app.ts";
+import type { EditRequest, Graphic, ProjectState } from "./real-app.ts";
 import { Editor } from "./state.ts";
 
 const LAUNCH = "C:\\Users\\You\\Documents\\MotionWright\\My launch video";
@@ -367,8 +368,7 @@ test("says so when a command does not answer in 15 seconds, until it does", asyn
   });
   await editor.start();
   await editor.openProject(LAUNCH);
-  const [title] = await fake.graphicTemplates();
-  if (title) void editor.addGraphic(title);
+  await editor.edit(() => ({ label: "Rename", edits: [{ type: "renameProject", name: "Old" }] }));
   const undone = editor.undo();
   await wait(14_900);
   expect(editor.state.late).toBe(0);
@@ -377,6 +377,11 @@ test("says so when a command does not answer in 15 seconds, until it does", asyn
   // What comes after it is not held up any longer.
   await editor.edit(() => ({ label: "Rename", edits: [{ type: "renameProject", name: "New" }] }));
   expect(project().name).toBe("New");
+  // Making a graphic may take as long as it needs.
+  const [title] = await fake.graphicTemplates();
+  if (title) void editor.addGraphic(title);
+  await wait(30_000);
+  expect(editor.state.late).toBe(1);
   answer();
   await undone;
   expect(editor.state.late).toBe(0);
@@ -421,8 +426,11 @@ test("asks what to do when the app cannot close, each time it is told", async ()
 test("follows an export to its end, and starts again after a failure", async () => {
   await begin({ pace: 100 });
   await editor.openProject(LAUNCH);
+  const seen: (typeof editor.state.export)[] = [];
+  const stop = editor.subscribe(() => seen.push(editor.state.export));
   void editor.startExport(2);
-  expect(editor.state.export).toEqual({ state: "choosing" });
+  stop();
+  expect(seen[0]).toEqual({ state: "choosing" });
   await wait(150);
   expect(editor.state.export).toMatchObject({ state: "rendering" });
   await editor.startExport(1);
@@ -451,18 +459,16 @@ test("what is dragged is kept back until it is let go, however long that takes",
     editor.later(
       `${clip.id}/fade`,
       value,
-      async (last) => {
-        await editor.edit(() => ({
-          label: "Change fade in",
-          edits: [{ type: "updateClip", clipId: clip.id, fadeIn: Number(last) }],
-        }));
-      },
+      (_, last) => ({
+        label: "Change fade in",
+        edits: [{ type: "updateClip", clipId: clip.id, fadeIn: Number(last) }],
+      }),
       true,
     );
   fade(3);
   await wait(5000);
   fade(6);
-  expect(editor.state.open?.undo).toBeNull();
+  expect(editor.state.answered?.undo).toBeNull();
   editor.release(`${clip.id}/fade`);
   await wait(0);
   expect(clips(2)[0]?.fadeIn).toBe(6);
@@ -476,12 +482,10 @@ test("undo says what it took back, and nothing when there was nothing", async ()
   await editor.undo();
   expect(editor.state.said.text).toBe("");
   // The change was still waiting to be sent when undo was asked for.
-  editor.later("name", "New", () =>
-    editor.edit(() => ({
-      label: "Rename project",
-      edits: [{ type: "renameProject", name: "New" }],
-    })),
-  );
+  editor.later("name", "New", () => ({
+    label: "Rename project",
+    edits: [{ type: "renameProject", name: "New" }],
+  }));
   await editor.undo();
   expect(editor.state.said.text).toBe("Undone: Rename project");
   expect(project().name).toBe("My launch video");
@@ -500,4 +504,494 @@ test("tells once of a problem that is about the whole project, and leaves those 
   editor.closeNotice(editor.state.notices[0]?.id ?? "");
   app.send("projectChanged", { ...open, revision: open.revision + 2, problems });
   expect(words()).toEqual([]);
+});
+
+// ---- Answers that are slow, refused or missing ----
+
+/** Holds the answers to a command back. Each call to `next` lets one of them come. */
+function holdBack(name: "applyEdit" | "undo" | "closeProject" | "copyGraphic") {
+  const real = app[name] as (...args: unknown[]) => Promise<unknown>;
+  const waiting: (() => void)[] = [];
+  const call = vi.fn(
+    (...args: unknown[]) =>
+      new Promise((resolve, reject) => {
+        waiting.push(() => real(...args).then(resolve, reject));
+      }),
+  );
+  Object.assign(app, { [name]: call });
+  return {
+    call,
+    next: async () => {
+      waiting.shift()?.();
+      await wait(0);
+    },
+  };
+}
+const rename = (name: string) =>
+  editor.edit(() => ({ label: "Rename project", edits: [{ type: "renameProject", name }] }));
+/** Lets what has been held back so far be refused. */
+const refuseNext = (reason: string) =>
+  vi.spyOn(app, "applyEdit").mockRejectedValueOnce(new Error(reason));
+
+test("shows a change at once, and what it was before if it is refused", async () => {
+  await editor.openProject(LAUNCH);
+  const { next } = holdBack("applyEdit");
+  const made = rename("New");
+  expect(project().name).toBe("New");
+  expect(editor.state.answered?.project.name).toBe("My launch video");
+  expect(editor.state.open?.undo).toBe("Rename project");
+  await next();
+  expect(await made).toBe(true);
+  expect(editor.state.answered?.project.name).toBe("New");
+
+  refuseNext("The disk is full.");
+  const refused = rename("Newer");
+  expect(project().name).toBe("Newer");
+  expect(await refused).toBe(false);
+  expect(project().name).toBe("New");
+  expect(words()).toEqual(["The disk is full."]);
+});
+
+test("going back to the old value while the new one is under way changes it back", async () => {
+  await editor.openProject(LAUNCH);
+  const clipId = clips(1)[0]?.id ?? "";
+  const { next } = holdBack("applyEdit");
+  const choose = (font: string) => {
+    editor.setValue(clipId, "font", font);
+    editor.release(`${clipId}/font`);
+  };
+  const before = String(editor.valueOf(clipId, "font"));
+  choose("Unbounded");
+  choose(before);
+  expect(editor.valueOf(clipId, "font")).toBe(before);
+  await next();
+  await next();
+  expect(graphicOf(clipId)?.values.font).toBe(before);
+  expect(editor.state.typed).toEqual({});
+});
+
+test("typing the old words back while a copy is made leaves the old words", async () => {
+  await begin({ makePace: 1000 });
+  const [first, second] = await splitTitle();
+  editor.setValue(second, "headline", "Only here");
+  await wait(400);
+  editor.setValue(second, "headline", "Meet MotionWright");
+  await wait(5000);
+  expect(graphicOf(second)?.values.headline).toBe("Meet MotionWright");
+  expect(graphicOf(first)?.values.headline).toBe("Meet MotionWright");
+});
+
+test("works a change out from what the user sees, not from the last answer", async () => {
+  await editor.openProject(LAUNCH);
+  const clip = clips(1)[0];
+  if (!clip) throw new Error("There is no clip.");
+  const { call, next } = holdBack("applyEdit");
+  void editor.edit(({ project }) => moveClips(project, [clip.id], 300));
+  const end = clip.start + 300 + clip.length;
+  void editor.edit(({ project }) => trimEnd(project, clip.id, end - 15));
+  expect(clips(1)[0]).toMatchObject({ start: clip.start + 300, length: clip.length - 15 });
+  expect(call).toHaveBeenCalledTimes(1);
+  await next();
+  await next();
+  expect(clips(1)[0]).toMatchObject({ start: clip.start + 300, length: clip.length - 15 });
+  expect(editor.state.answered?.project).toEqual(project());
+});
+
+test("an event that comes before the answer to its change does it no second time", async () => {
+  await editor.openProject(LAUNCH);
+  const [clip] = clips(1);
+  if (!clip) throw new Error("There is no clip.");
+  const answer = Promise.withResolvers<void>();
+  const real = app.applyEdit;
+  app.applyEdit = async (request) => {
+    const state = await real(request);
+    await answer.promise;
+    return state;
+  };
+  const edits: EditRequest["edits"] = [
+    { type: "splitClip", clipId: clip.id, at: 40, newClipId: crypto.randomUUID() },
+  ];
+  const made = editor.edit(() => ({ label: "Split clip", edits }));
+  await wait(0);
+  expect(editor.state.answered?.undo).toBe("Split clip");
+  expect(clips(1)).toHaveLength(2);
+  answer.resolve();
+  await made;
+  expect(clips(1)).toHaveLength(2);
+});
+
+test("a change that gets no answer is waited for no longer than 15 seconds", async () => {
+  await editor.openProject(LAUNCH);
+  const { call } = holdBack("applyEdit");
+  void rename("New");
+  void editor.edit(() => ({
+    label: "Hide track",
+    edits: [{ type: "updateTrack", trackId: project().tracks[0]?.id ?? "", hidden: true }],
+  }));
+  await wait(14_900);
+  expect(call).toHaveBeenCalledTimes(1);
+  await wait(200);
+  expect(call).toHaveBeenCalledTimes(2);
+});
+
+test("a copy that takes long holds up nothing for more than 3 seconds", async () => {
+  await begin({ makePace: 10_000 });
+  const [, second] = await splitTitle();
+  editor.setValue(second, "headline", "Only here");
+  await wait(400);
+  void rename("New");
+  expect(project().name).toBe("New");
+  expect(editor.state.answered?.project.name).toBe("My launch video");
+  await wait(3000);
+  expect(editor.state.answered?.project.name).toBe("New");
+  // Undo still takes back the newest thing first.
+  await editor.undo();
+  expect(project().name).toBe("My launch video");
+  expect(editor.valueOf(second, "headline")).toBe("Only here");
+  await editor.undo();
+  expect(editor.valueOf(second, "headline")).toBe("Meet MotionWright");
+  await wait(20_000);
+  expect(editor.valueOf(second, "headline")).toBe("Meet MotionWright");
+  expect(editor.state.open?.undo).toBe("Split clip");
+});
+
+// ---- Undo while something waits ----
+
+test("undo takes back what was done last, not the words that wait for a copy", async () => {
+  await begin({ makePace: 1000 });
+  const [, second] = await splitTitle();
+  editor.setValue(second, "headline", "Only here");
+  await wait(400);
+  void rename("New");
+  await editor.undo();
+  expect(project().name).toBe("My launch video");
+  expect(editor.valueOf(second, "headline")).toBe("Only here");
+  await wait(5000);
+  expect(graphicOf(second)?.values.headline).toBe("Only here");
+  expect(project().name).toBe("My launch video");
+  await editor.undo();
+  expect(editor.valueOf(second, "headline")).toBe("Meet MotionWright");
+});
+
+test("undo of a change that is then refused takes back nothing older", async () => {
+  await editor.openProject(LAUNCH);
+  await rename("New");
+  const clipId = clips(1)[0]?.id ?? "";
+  const answer = Promise.withResolvers<ProjectState>();
+  vi.spyOn(app, "applyEdit").mockReturnValueOnce(answer.promise);
+  editor.setValue(clipId, "headline", "Hey");
+  await wait(400);
+  const undone = editor.undo();
+  expect(editor.valueOf(clipId, "headline")).toBe("Meet MotionWright");
+  answer.reject(new Error("The words are too long."));
+  await undone;
+  expect(project().name).toBe("New");
+  expect(editor.state.open?.undo).toBe("Rename project");
+  expect(words()).toEqual(["The words are too long."]);
+});
+
+test("undo of a change that has been sent waits for it, and shows it no more", async () => {
+  await editor.openProject(LAUNCH);
+  await rename("New");
+  const { next } = holdBack("applyEdit");
+  void rename("Newer");
+  const names: string[] = [];
+  const undone = editor.undo();
+  const stop = editor.subscribe(() => names.push(project().name));
+  await next();
+  await undone;
+  stop();
+  expect(new Set(names)).toEqual(new Set(["New"]));
+  expect(editor.state.answered?.project.name).toBe("New");
+  expect(editor.state.said.text).toBe("Undone: Rename project");
+  await editor.redo();
+  expect(project().name).toBe("Newer");
+});
+
+test("redo brings back what was undone before it was sent, in the right order", async () => {
+  await begin({ makePace: 1000 });
+  const [, second] = await splitTitle();
+  editor.setValue(second, "headline", "Only here");
+  await wait(400);
+  await editor.undo();
+  await editor.undo();
+  expect(clips(1)).toHaveLength(1);
+  expect(editor.state.open?.redo).toBe("Split clip");
+  await editor.redo();
+  expect(clips(1)).toHaveLength(2);
+  expect(editor.state.open?.redo).toBe("Change headline");
+  void editor.redo();
+  await wait(5000);
+  expect(graphicOf(second)?.values.headline).toBe("Only here");
+  expect(editor.state.open?.redo).toBeNull();
+});
+
+test("a new change ends what could be redone, also before it is sent", async () => {
+  await begin({ makePace: 1000 });
+  const [, second] = await splitTitle();
+  editor.setValue(second, "headline", "Only here");
+  await wait(400);
+  await editor.undo();
+  await rename("New");
+  await editor.redo();
+  expect(editor.valueOf(second, "headline")).toBe("Meet MotionWright");
+  expect(editor.state.open?.redo).toBeNull();
+});
+
+test("undo while a graphic is made takes back that graphic", async () => {
+  await begin({ makePace: 1000 });
+  await editor.openProject(LAUNCH);
+  await rename("New");
+  const count = () => project().tracks.flatMap((track) => track.clips).length;
+  const before = count();
+  const [title] = await app.graphicTemplates();
+  if (!title) throw new Error("There are no templates.");
+  void editor.addGraphic(title, { trackId: project().tracks[1]?.id ?? "", start: 2000 });
+  await wait(100);
+  void editor.undo();
+  expect(editor.state.making).toEqual([]);
+  await wait(5000);
+  expect(count()).toBe(before);
+  expect(project().name).toBe("New");
+});
+
+// ---- Whether all is saved ----
+
+test("knows of everything that is not in the project yet", async () => {
+  await editor.openProject(LAUNCH);
+  expect(editor.state.isWaiting).toBe(false);
+  const { next } = holdBack("applyEdit");
+  editor.setValue(clips(1)[0]?.id ?? "", "headline", "Hey");
+  expect(editor.state.isWaiting).toBe(true);
+  await wait(400);
+  expect(editor.state.isWaiting).toBe(true);
+  await next();
+  expect(editor.state.isWaiting).toBe(false);
+  editor.setHolding(true);
+  expect(editor.state.isWaiting).toBe(true);
+  editor.setHolding(false);
+  expect(editor.state.isWaiting).toBe(false);
+});
+
+// ---- Leaving, while something waits ----
+
+test("leaving sends what is typed first", async () => {
+  await editor.openProject(LAUNCH);
+  editor.setValue(clips(1)[0]?.id ?? "", "headline", "Hey");
+  await editor.leave();
+  expect(editor.state.open).toBeUndefined();
+  await editor.openProject(LAUNCH);
+  expect(graphicOf(clips(1)[0]?.id ?? "")?.values.headline).toBe("Hey");
+});
+
+test("leaving asks after 3 seconds if a change gets no answer", async () => {
+  await editor.openProject(LAUNCH);
+  const { next } = holdBack("applyEdit");
+  const close = vi.spyOn(app, "closeProject");
+  editor.setValue(clips(1)[0]?.id ?? "", "headline", "Hey");
+  void editor.leave();
+  await wait(2900);
+  expect(editor.state.question).toBeUndefined();
+  await wait(200);
+  expect(editor.state.question).toMatchObject({
+    leaving: "project",
+    reason: "MotionWright is still working on this: Change headline.",
+  });
+  expect(editor.state.isMoving).toBe(false);
+  expect(close).not.toHaveBeenCalled();
+
+  // Trying again waits again, and works once the answer is there.
+  void editor.tryLeavingAgain();
+  expect(editor.state.question?.isTrying).toBe(true);
+  await wait(3100);
+  expect(editor.state.question?.isTrying).toBe(false);
+  await next();
+  await editor.tryLeavingAgain();
+  expect(close).toHaveBeenCalledExactlyOnceWith(false);
+  expect(editor.state.open).toBeUndefined();
+});
+
+test("a project whose change gets no answer can be closed without it", async () => {
+  await editor.openProject(LAUNCH);
+  const { next } = holdBack("applyEdit");
+  const close = vi.spyOn(app, "closeProject");
+  void rename("New");
+  void editor.leave();
+  await wait(3100);
+  await editor.leaveWithoutSaving();
+  expect(close).toHaveBeenCalledExactlyOnceWith(true);
+  expect(editor.state).toMatchObject({ open: undefined, isWaiting: false, question: undefined });
+  // An answer that comes after all opens nothing.
+  await next();
+  expect(editor.state.open).toBeUndefined();
+  expect(words()).toEqual([]);
+});
+
+test("leaving asks too if the closing itself takes more than 3 seconds", async () => {
+  await editor.openProject(LAUNCH);
+  const { next } = holdBack("closeProject");
+  void editor.leave();
+  await wait(3100);
+  expect(editor.state.question).toMatchObject({
+    leaving: "project",
+    reason: "MotionWright is still saving the project.",
+  });
+  // It has worked after all, so the project is gone whatever the user is reading.
+  await next();
+  expect(editor.state).toMatchObject({ open: undefined, question: undefined });
+});
+
+test("a change that is refused while leaving stops the leaving", async () => {
+  await editor.openProject(LAUNCH);
+  const close = vi.spyOn(app, "closeProject");
+  refuseNext("The words are too long.");
+  editor.setValue(clips(1)[0]?.id ?? "", "headline", "Hey");
+  await editor.leave();
+  expect(close).not.toHaveBeenCalled();
+  expect(editor.state.question).toBeUndefined();
+  expect(editor.state.open).toBeDefined();
+  expect(words()).toEqual(["The words are too long."]);
+  await editor.leave();
+  expect(editor.state.open).toBeUndefined();
+});
+
+test("trying again to close the app sends what is held back first", async () => {
+  await editor.openProject(LAUNCH);
+  app.send("quitBlocked", { reason: "The disk is full." });
+  editor.setValue(clips(1)[0]?.id ?? "", "headline", "Hey");
+  const order: string[] = [];
+  for (const name of ["applyEdit", "closeProject", "quitWithoutSaving"] as const) {
+    const real = app[name] as (...args: unknown[]) => Promise<never>;
+    vi.spyOn(app, name).mockImplementation((...args: unknown[]) => {
+      order.push(name);
+      return real(...args);
+    });
+  }
+  await editor.tryLeavingAgain();
+  expect(order).toEqual(["applyEdit", "closeProject", "quitWithoutSaving"]);
+});
+
+test("a state of the project that comes after it was left does not open it again", async () => {
+  await editor.openProject(LAUNCH);
+  const { open } = editor.state;
+  if (!open) throw new Error("No project is open.");
+  await editor.leave();
+  app.send("projectChanged", { ...open, revision: open.revision + 10 });
+  expect(editor.state.open).toBeUndefined();
+  await editor.openProject(LAUNCH);
+  expect(editor.state.open).toBeDefined();
+});
+
+// ---- Exporting, while something waits ----
+
+test("an export waits for the changes before it, and says so after 3 seconds", async () => {
+  await editor.openProject(LAUNCH);
+  const { next } = holdBack("applyEdit");
+  const start = vi.spyOn(app, "startExport");
+  editor.setValue(clips(1)[0]?.id ?? "", "headline", "Hey");
+  void editor.startExport(1);
+  expect(editor.state.export).toEqual({ state: "settling", waitingFor: undefined });
+  await wait(3100);
+  expect(editor.state.export).toEqual({
+    state: "settling",
+    waitingFor: "MotionWright is still working on this: Change headline.",
+  });
+  expect(start).not.toHaveBeenCalled();
+  await next();
+  expect(start).toHaveBeenCalledOnce();
+});
+
+test("an export can be cancelled while it waits", async () => {
+  await editor.openProject(LAUNCH);
+  const { next } = holdBack("applyEdit");
+  const start = vi.spyOn(app, "startExport");
+  void rename("New");
+  void editor.startExport(1);
+  await wait(3100);
+  await editor.cancelExport();
+  expect(editor.state.export).toEqual({ state: "cancelled" });
+  await next();
+  await wait(10_000);
+  expect(start).not.toHaveBeenCalled();
+  expect(editor.state.export).toEqual({ state: "cancelled" });
+});
+
+test("an export does not start without a change that was refused", async () => {
+  await editor.openProject(LAUNCH);
+  const start = vi.spyOn(app, "startExport");
+  refuseNext("The words are too long.");
+  void rename("New");
+  await editor.startExport(1);
+  expect(start).not.toHaveBeenCalled();
+  expect(editor.state.export).toEqual({
+    state: "failed",
+    reason: "Your last change could not be made, so nothing was exported. The words are too long.",
+  });
+});
+
+// ---- Files ----
+
+test("asks for a view that cannot be read once, until it is told to ask again", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const mediaView = vi.fn(async () => Promise.reject(new Error("The file is gone.")));
+  await begin({}, { mediaView });
+  await editor.openProject(LAUNCH);
+  await wait(0);
+  const count = project().media.length;
+  expect(mediaView).toHaveBeenCalledTimes(count);
+  for (const name of ["One", "Two", "Three"]) await rename(name);
+  expect(mediaView).toHaveBeenCalledTimes(count);
+  app.send("mediaViewChanged", { mediaId: project().media[0]?.id ?? "" });
+  expect(mediaView).toHaveBeenCalledTimes(count + 1);
+});
+
+test("says what to do with files that are dropped too early", async () => {
+  await begin({ firstLaunch: true, pace: 1000 });
+  app.send("filesDropped", ["C:\\film.mp4"]);
+  expect(words()).toEqual([
+    "MotionWright is still getting ready. Once it is, make or open a project, and drop your files on it.",
+  ]);
+  await wait(60_000);
+  app.send("filesDropped", ["C:\\film.mp4"]);
+  expect(words().at(-1)).toBe("Make or open a project first. Then drop your files on it.");
+});
+
+test("a problem that the stage tells of ends when the stage says so", async () => {
+  await editor.openProject(LAUNCH);
+  let tell: (problem: { clipId: string; message: string | null }) => void = () => {};
+  const stage = {
+    ...{ frame: 0, playing: false },
+    on: (event: string, listener: typeof tell) => {
+      if (event === "problem") tell = listener;
+      return () => {};
+    },
+  } as unknown as Parameters<Editor["showOn"]>[0];
+  editor.showOn(stage);
+  const clipId = clips(2)[0]?.id ?? "";
+  tell({ clipId, message: "The film cannot be played." });
+  expect(editor.state.clipProblems).toEqual({ [clipId]: "The film cannot be played." });
+  tell({ clipId, message: null });
+  expect(editor.state.clipProblems).toEqual({});
+});
+
+test("what a change does not touch stays the very same, so it is not drawn again", async () => {
+  await editor.openProject(LAUNCH);
+  const before = editor.state.open;
+  await rename("New");
+  const after = editor.state.open;
+  expect(after?.project.name).toBe("New");
+  expect(after?.project).not.toBe(before?.project);
+  expect(after?.project.tracks).toBe(before?.project.tracks);
+  expect(after?.project.frameRate).toBe(before?.project.frameRate);
+  expect(after?.graphics).toBe(before?.graphics);
+  // Nor when the app answers with what is shown already.
+  const [clip] = clips(1);
+  if (!clip) throw new Error("There is no clip.");
+  const { next } = holdBack("applyEdit");
+  void editor.edit(({ project }) => moveClips(project, [clip.id], 300));
+  const shown = project();
+  expect(shown.tracks[0]).toBe(after?.project.tracks[0]);
+  await next();
+  expect(editor.state.isWaiting).toBe(false);
+  expect(project()).toBe(shown);
 });

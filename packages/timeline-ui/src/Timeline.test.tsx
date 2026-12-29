@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { type ComponentProps, createRef, useState } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { preview } from "./edits.ts";
+import { preview } from "./preview.ts";
 import { Timeline, type TimelineHandle } from "./Timeline.tsx";
 import type { Clip, EditRequest, Graphic, Project, ProjectState, Track } from "./types.ts";
 
@@ -53,12 +53,14 @@ let now: Project;
 let selection: readonly string[];
 let frame: number;
 let clockListeners: Set<() => void>;
+let replace: (project: Project) => void;
 
 function Bench(props: Partial<ComponentProps<typeof Timeline>> & { start: Project }) {
   const { start, ...others } = props;
   const [project, setProject] = useState(start);
   const [selected, setSelected] = useState<readonly string[]>([]);
   now = project;
+  replace = setProject;
   selection = selected;
   const state = { revision: 1, folder: "f", project, graphics: [graphic] } as ProjectState;
   const [clock] = useState(() => ({
@@ -87,10 +89,12 @@ function Bench(props: Partial<ComponentProps<typeof Timeline>> & { start: Projec
       clock={clock}
       onEdit={async (make) => {
         const request = make(project);
-        if (!request) return;
+        if (!request) return false;
         edits.push(request);
         setProject(preview(project, request.edits));
+        return true;
       }}
+      onHold={() => {}}
       onOpen={() => {}}
       onSay={(text) => said.push(text)}
       {...others}
@@ -101,6 +105,12 @@ function Bench(props: Partial<ComponentProps<typeof Timeline>> & { start: Projec
 const show = (props: Partial<ComponentProps<typeof Timeline>> = {}, start = project()) =>
   render(<Bench start={start} {...props} />);
 const clipNamed = (name: RegExp) => screen.getByRole("gridcell", { name });
+/** Where an element of the timeline stands, in pixels from frame 0, whatever its zoom is. */
+const leftOf = (element: HTMLElement) => {
+  const content = element.closest<HTMLElement>(".tl-content");
+  const [, frames] = /^calc\(var\(--frame\) \* ([\d.]+)\)$/.exec(element.style.left) ?? [];
+  return Number(frames) * Number.parseFloat(content?.style.getPropertyValue("--frame") ?? "");
+};
 const startOf = (id: string) =>
   now.tracks.flatMap(({ clips }) => clips).find((one) => one.id === id)?.start;
 const at = (frame: number, row: keyof typeof TOP) => ({
@@ -163,7 +173,7 @@ test("dragging a clip sends one edit, when it ends", async () => {
   down(three, 400, "footage");
   for (const to of [410, 440, 470, 500]) move(three, to, "footage");
   // It is shown where it would land, but nothing has been sent.
-  expect(Number.parseFloat(three.style.left)).toBeCloseTo(490 * PX, 2);
+  expect(leftOf(three)).toBeCloseTo(490 * PX, 2);
   expect(edits).toEqual([]);
   await up(three);
   expect(edits.map(({ label }) => label)).toEqual(["Move clip"]);
@@ -176,10 +186,10 @@ test("an edge that comes near another snaps to it, unless Alt is held", async ()
   const three = clipNamed(/0:13\.00 to 0:16\.00/);
   down(three, 400, "footage");
   move(three, 314, "footage");
-  expect(Number.parseFloat(three.style.left)).toBeCloseTo(300 * PX, 2);
+  expect(leftOf(three)).toBeCloseTo(300 * PX, 2);
   expect(document.querySelector(".tl-guide")).not.toBeNull();
   move(three, 314, "footage", { altKey: true });
-  expect(Number.parseFloat(three.style.left)).toBeCloseTo(304 * PX, 2);
+  expect(leftOf(three)).toBeCloseTo(304 * PX, 2);
   expect(document.querySelector(".tl-guide")).toBeNull();
 });
 
@@ -191,7 +201,7 @@ test("Escape ends a drag without a change", async () => {
   fireEvent.keyDown(window, { key: "Escape" });
   await up(three);
   expect(edits).toEqual([]);
-  expect(Number.parseFloat(three.style.left)).toBeCloseTo(390 * PX, 2);
+  expect(leftOf(three)).toBeCloseTo(390 * PX, 2);
 });
 
 test("a small tremble while clicking moves nothing", async () => {
@@ -337,7 +347,7 @@ test("zooms around the playhead", () => {
   // It was 400 pixels from the left, and still is.
   expect(300 * PX * 1.5 - scroller.scrollLeft).toBeCloseTo(400);
   act(() => timeline.current?.zoom("fit"));
-  expect(clipNamed(/0:13\.00 to/).style.left).toBe(`${390 * PX}px`);
+  expect(leftOf(clipNamed(/0:13\.00 to/))).toBeCloseTo(390 * PX, 5);
 });
 
 test("draws a wave anew once the user has stopped zooming, not at each step", async () => {
@@ -359,4 +369,134 @@ test("draws a wave anew once the user has stopped zooming, not at each step", as
   expect(setTransform).toHaveBeenCalledTimes(1);
   await act(() => vi.advanceTimersByTimeAsync(200));
   expect(setTransform).toHaveBeenCalledTimes(2);
+});
+
+const scroller = () => document.querySelector(".tl") as HTMLElement;
+/** A browser scrolls to whole pixels only. */
+const scrollInWholePixels = () => {
+  let left = 0;
+  Object.defineProperty(scroller(), "scrollLeft", {
+    get: () => left,
+    set: (to: number) => {
+      left = Math.max(0, Math.round(to));
+    },
+  });
+};
+const frameWidth = () =>
+  Number.parseFloat(
+    document.querySelector<HTMLElement>(".tl-content")?.style.getPropertyValue("--frame") ?? "",
+  );
+const pinch = (x: number, deltaY: number) =>
+  fireEvent.wheel(scroller(), { ctrlKey: true, clientX: 112 + x, deltaY });
+/** The frame under a place in the window. */
+const frameAt = (x: number) => (scroller().scrollLeft + x) / frameWidth();
+
+test("zooms around the pointer, however small the steps are", () => {
+  show();
+  scrollInWholePixels();
+  const before = frameAt(700);
+  for (let n = 0; n < 100; n++) {
+    pinch(700, -2);
+    fireEvent.scroll(scroller());
+  }
+  expect(frameWidth()).toBeCloseTo(PX * 1.004 ** 200, 5);
+  expect(Math.abs(frameAt(700) - before) * frameWidth()).toBeLessThan(1);
+  for (let n = 0; n < 100; n++) pinch(300, 2);
+  expect(Math.abs(frameAt(300) - (before - 400 / (PX * 1.004 ** 200))) * PX).toBeLessThan(1);
+});
+
+test("snaps by what is near on the screen, whatever the zoom", async () => {
+  show();
+  act(() => timeline.current?.zoom("in"));
+  act(() => timeline.current?.zoom("in"));
+  const px = PX * 1.5 * 1.5;
+  scroller().scrollLeft = 600;
+  fireEvent.scroll(scroller());
+  const x = (frame: number) => ({ clientX: 112 + frame * px - 600, clientY: TOP.footage + 10 });
+  const three = clipNamed(/0:13\.00 to 0:16\.00/);
+  fireEvent.pointerDown(three, { button: 0, ...x(400) });
+  // Four frames are 12 pixels here, which is out of reach. Two frames are not.
+  fireEvent.pointerMove(three, x(314));
+  expect(leftOf(three) / px).toBeCloseTo(304);
+  fireEvent.pointerMove(three, x(312));
+  expect(leftOf(three) / px).toBeCloseTo(300);
+  await up(three);
+  expect(startOf("three")).toBe(300);
+});
+
+test("a gesture that the system breaks off changes nothing", async () => {
+  show();
+  const three = clipNamed(/0:13\.00 to 0:16\.00/);
+  down(three, 400, "footage");
+  move(three, 600, "footage");
+  await act(async () => void fireEvent.pointerCancel(three));
+  await up(three);
+  expect(edits).toEqual([]);
+  expect(leftOf(three)).toBeCloseTo(390 * PX, 2);
+});
+
+test("scrolls on while a clip is held at the edge, and takes the clip along", async () => {
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (draw: FrameRequestCallback) => frames.push(draw));
+  const draw = () => act(() => frames.shift()?.(0));
+  show();
+  act(() => timeline.current?.zoom("in"));
+  const px = PX * 1.5;
+  scroller().scrollLeft = 200;
+  fireEvent.scroll(scroller());
+  const three = clipNamed(/0:13\.00 to 0:16\.00/);
+  const y = TOP.footage + 10;
+  const at = (frame: number) => 112 + frame * px - 200;
+  fireEvent.pointerDown(three, { button: 0, clientX: at(400), clientY: y });
+  fireEvent.pointerMove(three, { clientX: 1100, clientY: y, altKey: true });
+  const before = leftOf(three);
+  for (let n = 0; n < 3; n++) draw();
+  expect(scroller().scrollLeft).toBe(200 + 3 * 14);
+  expect(leftOf(three) - before).toBeCloseTo(3 * 14, -0.5);
+  // Away from the edge it stops.
+  fireEvent.pointerMove(three, { clientX: 700, clientY: y, altKey: true });
+  while (frames.length > 0) draw();
+  expect(scroller().scrollLeft).toBe(200 + 3 * 14);
+  await up(three);
+  expect(edits).toHaveLength(1);
+});
+
+test("says nothing of a change that was refused", async () => {
+  show({ onEdit: async () => false });
+  const three = clipNamed(/0:13\.00 to 0:16\.00/);
+  down(three, 400, "footage");
+  move(three, 500, "footage");
+  await up(three);
+  const button = screen.getByRole("button", { name: "Close gap, 0:10.00 to 0:13.00, Footage" });
+  await act(async () => void fireEvent.click(button));
+  expect(said).toEqual([]);
+});
+
+test("tells that a nudge is held back, until it is sent", async () => {
+  vi.useFakeTimers();
+  const onHold = vi.fn();
+  show({ onHold });
+  act(() => timeline.current?.focus("three"));
+  act(() => timeline.current?.nudge(5));
+  expect(onHold).toHaveBeenLastCalledWith(true);
+  await act(() => vi.advanceTimersByTimeAsync(400));
+  expect(edits).toHaveLength(1);
+  expect(onHold).toHaveBeenLastCalledWith(false);
+});
+
+test("draws nothing anew when something else changes", async () => {
+  vi.stubGlobal("fetch", async () => new Response(new Uint8Array(3000).fill(200)));
+  const setTransform = vi.fn();
+  const context = { setTransform, fillRect() {} } as unknown as CanvasRenderingContext2D;
+  vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(context as never);
+  const views = {
+    song: { strip: null, pictureUrl: null, peaksUrl: "http://a/other", preparing: false },
+  } as unknown as ComponentProps<typeof Timeline>["views"];
+  show({ views });
+  await vi.waitFor(() => expect(setTransform).toHaveBeenCalledTimes(1));
+  // The app answers with a project whose parts are all new objects.
+  act(() => replace({ ...structuredClone(now), name: "Second ferry" }));
+  await act(async () => {});
+  expect(now.name).toBe("Second ferry");
+  expect(setTransform).toHaveBeenCalledTimes(1);
 });
