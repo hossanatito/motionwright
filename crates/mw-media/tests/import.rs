@@ -108,16 +108,13 @@ async fn a_taken_name_gets_a_number() {
     let (_folder, file) = made("Logo.png", PICTURE);
     let (_place, film) = Film::new();
     let mut names = Vec::new();
-    // Windows takes the third for the first.
+    // Windows takes the third for the first, so each has a folder of its own.
     for name in ["Logo.png", "Logo.png", "logo.PNG", "logo 2.png"] {
         change(&file);
-        let file = copy_as(&file, &format!("copy {}", names.len()));
-        let named = file.with_file_name(name);
-        std::fs::rename(&file, &named).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let named = folder.path().join(name);
+        std::fs::copy(&file, &named).unwrap();
         names.push(film.import(&named).await.unwrap().file);
-        if name != "Logo.png" {
-            std::fs::copy(&named, named.with_file_name("Logo.png")).unwrap();
-        }
     }
     assert_eq!(
         names,

@@ -199,6 +199,33 @@ async fn a_picture_that_starts_later_than_the_sound_stays_in_step() {
     );
 }
 
+/// Such as a film whose sound was added later in another program.
+#[tokio::test]
+async fn a_sound_that_starts_later_than_the_picture_stays_in_step() {
+    let folder = tempfile::tempdir().unwrap();
+    let (flat, file) = (
+        folder.path().join("flat.mkv"),
+        folder.path().join("late.mkv"),
+    );
+    counter(
+        3,
+        ",select='not(mod(n\\,4))'",
+        &format!("{H264} {PLAIN_SOUND}"),
+        &flat,
+    );
+    let flat = flat.to_str().unwrap();
+    let mut arguments = vec!["-i", flat, "-itsoffset", "0.7", "-i", flat];
+    arguments.extend(["-map", "0:v", "-map", "1:a", "-c", "copy"]);
+    ffmpeg_with(&arguments, &file);
+    let (_place, film) = Film::new();
+    let item = film.import(&file).await.unwrap();
+    assert_eq!(numbers(&film.cached(".mp4"))[45], 45 * 4);
+    let clicks = clicks(&sound(&film, &item, 100).await);
+    let near = clicks.iter().zip([0.7, 1.7, 2.7]);
+    let near = near.filter(|(click, wanted)| (*click - wanted).abs() < 0.01);
+    assert_eq!(near.count(), 3, "{clicks:?}");
+}
+
 #[tokio::test]
 async fn a_sound_at_another_speed_keeps_every_click_in_its_place() {
     let folder = tempfile::tempdir().unwrap();
