@@ -236,6 +236,31 @@ describe("the computer's sound output", () => {
     await until("the second rest", rests);
     expect(await run(told)).toEqual([]);
   });
+
+  test("plays from the right place after a rest, without a gap", async () => {
+    const { run, until, server } = await openAll();
+    const rests = (preview: Api) => preview.output() === "suspended";
+    await run((preview) => preview.record());
+    for (const from of [90, 137]) {
+      await until("a rest", rests);
+      await run((preview, from) => preview.stage.seek(from), from);
+      await run((preview) => preview.stage.play());
+      await until("two seconds", (preview, from) => preview.stage.frame > from + 60, from);
+      await run((preview) => preview.stage.pause());
+      await until("the next rest", rests);
+      const { shift, exact, rest } = await run(
+        async (preview, url, sample) =>
+          preview.compareRecording(await preview.samples(url), sample),
+        `${server.address}/music.wav`,
+        from * 1600,
+      );
+      // The very first sample is silent, as it starts softly.
+      expect(Math.abs(shift)).toBeLessThanOrEqual(1);
+      expect(exact).toBeGreaterThan(2 * 48_000);
+      // Its soft end, and what is left of the last block.
+      expect(rest).toBeLessThan(0.03 * 48_000);
+    }
+  });
 });
 
 describe("clips that come thick and fast", () => {
