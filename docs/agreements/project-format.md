@@ -2,7 +2,7 @@
 
 One of the three shared agreements in the [build design](../superpowers/specs/2026-12-28-motionwright-design.md). The types live in `crates/mw-project`, which also reads and checks the files. `packages/engine-api` copies the setting shapes written here.
 
-This is format 1. It defines files and edits. Applying edits, undo and saving come in Phase 1.
+This is format 1. It defines the files, the edits, and how edits, undo and saving work.
 
 ## The folder
 
@@ -17,7 +17,10 @@ My launch video/
       graphic.json         Engine, length, settings and their values
       src/                 The graphic's source code, in its engine's own form
   .motionwright/
-    history/               Undo record and saved versions of graphics
+    open.lock              Held by the app that has the project open
+    history/
+      journal.jsonl        Changes that are not saved in the files above yet
+      …                    Files that were put aside or replaced, and saved versions of graphics
     cache/                 Rendered graphics, thumbnails, waveforms (safe to delete)
 ```
 
@@ -25,7 +28,9 @@ A project names a graphic by the `id` inside its `graphic.json`, not by the fold
 
 Besides `graphic.json`, everything in a graphic's folder belongs to the graphic. The engine writes only in `src/`; Rust copies in the pictures the user picks for that graphic alone. [Commands](commands.md) says how a graphic is made.
 
-A graphic's folder is kept while the project or undo can reach it. Unused folders are deleted only when the project is opened, and only those that nothing, history included, refers to.
+Opening a project deletes nothing. A graphic's folder is kept when nothing uses it any more, for example after an undo, but the app then does not list the graphic.
+
+On Windows and macOS `media/Logo.png` and `media/logo.png` are one file. So that a project can move between computers, two paths that differ only in large and small letters mean the same file everywhere.
 
 ## Common to both files
 
@@ -335,7 +340,7 @@ Each broken rule is reported with its place, such as `tracks[0].clips[2].length`
 
 ### File rules
 
-The app checks these when it reads a file, and will check them before it saves one.
+The app checks these when it reads a file, and after every edit, so it never saves a file that breaks one.
 
 #### motionwright.json
 
@@ -391,7 +396,32 @@ A path, or a link on disk, is never followed outside the project folder.
 3. A file that is cut off, not JSON, without a format number, or the wrong shape is refused (`damaged`).
 4. A file that breaks a file rule is refused (`invalid`, with every problem found).
 
-Nothing else refuses a file, and a refused file is never changed. A refused `graphic.json` does not stop its project opening.
+Nothing else refuses a file, and a refused file is never changed. A refused `graphic.json` does not stop its project opening. A damaged or missing file of which there is a whole copy is not refused, but [put right](#after-a-crash).
+
+One app at a time has a project open. It holds `.motionwright/open.lock`; the file may stay behind and means nothing by itself.
+
+## Saving
+
+There is no save button. Every change is written to `journal.jsonl` at once, and to the project's own files about a second later. If that fails, the app tries again every two seconds, and says which file cannot be written. The other files are saved all the same.
+
+A file is never changed in place. The new text goes into a file with `.new` after its name, which then takes the place of the old one, so there is always a whole file. While the file itself is gone and `.new` is the last whole copy, a save writes to `.newer` instead.
+
+If another program has changed a file since the app last read or wrote it, that version is copied to `.motionwright/history/` before it is replaced, such as `motionwright 2026-12-29 14.05.33.json` or `title-a1b2 2026-12-29 14.05.33.json`. The problems of the project then name the copy. The app reads the project's files only when it opens the project.
+
+### The journal
+
+Each line of `journal.jsonl` is one step: `files` lists the files that the step changes. Each has its path (`file`), its whole new content (`content`), and two fingerprints, 64-bit FNV-1a of the file's bytes: of the file on the disk when the line was written (`was`, empty if there was none) and of the file that a save makes of the content (`is`). It is emptied once everything is saved.
+
+### After a crash
+
+When a project is opened:
+
+1. A `motionwright.json` or `graphic.json` that is missing or damaged comes back from its `.new`, if that is whole.
+2. The journal's newest content of each file is put back, if the file on the disk is one of the versions that the journal tells of, or is missing or damaged.
+3. A file that another program has changed since keeps that program's version. The unsaved changes to the other files are still put back, unless a clip would then lose its graphic or outlast it. In that case none are, except those to files that are missing or damaged.
+4. If anything was not put back, or part of the journal cannot be read, the journal is kept as `journal-unused.jsonl` in the same folder. A damaged file is kept there too.
+
+The problems of the project say all of this, with the names of what was kept.
 
 ## Edits
 
@@ -407,6 +437,10 @@ The screens send edits in a request whose edits are undone and redone together. 
 ```
 
 `docs/agreements/fixtures/edits.json` holds requests and whether each is accepted. Whatever applies edits is tested against it: Rust, and the stand-in for Rust that the screens are built with. `start` names the project that every case starts from. Each case has a `name`, a `request`, and `accepted`. A refused request changes nothing. Some are refused because Rust cannot even read them, such as one with a fraction of a frame.
+
+### Undo
+
+A request is one undo step, and the last 200 can be undone. A new step ends what could be redone. A request without edits is no step. Undo covers the timeline and the graphics' settings; it does not delete or bring back files. The steps are kept only while the project is open.
 
 ### renameProject
 
@@ -491,7 +525,7 @@ Adds an imported file, already copied into `media/`.
 
 ### removeMedia
 
-Takes a file off the list. It is refused while a clip uses the file, or while a graphic that a clip or a transition uses names it in a value or a default. The file stays on disk, so that undo works.
+Takes a file off the list. It is refused while a clip uses the file, or while a graphic that a clip or a transition uses names it in a value or a default, in large or small letters. The file stays on disk, so that undo works.
 
 ```json edit
 { "type": "removeMedia", "mediaId": "00000000-0000-4000-8000-0000000000b1" }
