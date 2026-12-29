@@ -98,13 +98,13 @@ fn named_tools(named: &[(&str, Option<PathBuf>); 3]) -> Result<Tools, String> {
 }
 
 /// What the other commands ask for.
-#[allow(dead_code, reason = "the commands that ask are still to come")]
 impl Programs {
     /// The running helper, after waiting for one that is starting. It fails if the helper could
     /// not be started.
     ///
     /// Ask for it again for each piece of work, and do not keep it: when a helper stops, a new
     /// one takes its place, and the old one refuses all work.
+    #[allow(dead_code, reason = "the commands that ask for it are still to come")]
     pub async fn helper(&self) -> Result<Arc<Helper>, String> {
         self.helper.helper().await
     }
