@@ -132,7 +132,10 @@ export class Editor {
   /** Edits wait here for the one before them. */
   #queue: Promise<unknown> = Promise.resolve();
   /** What is typed but not sent, by what it changes. */
-  readonly #unsent = new Map<string, { timer: ReturnType<typeof setTimeout>; send: () => void }>();
+  readonly #unsent = new Map<
+    string,
+    { timer: ReturnType<typeof setTimeout> | undefined; send: () => void }
+  >();
   readonly #sending = new Set<Promise<void>>();
   /** The copies of graphics that are being made, by the clip they are for. */
   readonly #copies = new Map<ClipId, { id: Promise<GraphicId>; isUnwanted: boolean }>();
@@ -141,6 +144,8 @@ export class Editor {
   readonly #previews = new Map<GraphicId, { asked: number; answered: number; key?: string }>();
   /** The last failure of each graphic, for a key that is not known yet. */
   readonly #earlyFailures = new Map<GraphicId, { key: string; reason: string }>();
+  /** What the user has been told about the open project already. */
+  readonly #toldProblems = new Set<string>();
   /** Other parts of the window that hold a change back for a moment, such as the timeline. */
   readonly #holding = new Set<() => void>();
 
@@ -393,6 +398,7 @@ export class Editor {
     if (next.revision <= this.#revision) return;
     this.#revision = next.revision;
     const before = this.state.open;
+    if (before?.folder !== next.folder) this.#toldProblems.clear();
     if (before && before.folder !== next.folder) this.#set(NOTHING_OPEN);
     const clips = new Set(next.project.tracks.flatMap((track) => track.clips.map(({ id }) => id)));
     const kept = this.state.selection.filter((id) => clips.has(id));
@@ -402,6 +408,12 @@ export class Editor {
     });
     for (const { id } of next.project.media) {
       if (!this.state.views[id] && !this.#askedViews.has(id)) this.#askView(id);
+    }
+    // The timeline shows the problems of clips. What is left is about the whole project.
+    for (const { path, message } of next.problems) {
+      if (path.startsWith("tracks[") || this.#toldProblems.has(message)) continue;
+      this.#toldProblems.add(message);
+      this.tell(message);
     }
   }
 
@@ -426,7 +438,7 @@ export class Editor {
   }
 
   async undo(): Promise<void> {
-    this.#letGo();
+    this.letGo();
     const waiting = [...this.#copies.entries()].filter(([, copy]) => !copy.isUnwanted);
     if (waiting.length > 0) {
       // The newest change is the one that waits for its copy, so that is what is taken back.
@@ -436,20 +448,20 @@ export class Editor {
       }
       return;
     }
-    const label = this.state.open?.undo;
-    if (await this.#goBackOrOn(() => this.app.undo())) this.say(`Undone: ${label}`);
+    await this.#goBackOrOn("undo", "Undone");
   }
 
   async redo(): Promise<void> {
-    this.#letGo();
-    const label = this.state.open?.redo;
-    if (await this.#goBackOrOn(() => this.app.redo())) this.say(`Done again: ${label}`);
+    this.letGo();
+    await this.#goBackOrOn("redo", "Done again");
   }
 
-  #goBackOrOn(how: () => Promise<ProjectState>): Promise<boolean> {
+  #goBackOrOn(which: "undo" | "redo", done: string): Promise<boolean> {
     return this.#inTurn(async () => {
-      if (!this.state.open) return false;
-      this.#show(await how());
+      const label = this.state.open?.[which];
+      if (!label) return false;
+      this.#show(await this.app[which]());
+      this.say(`${done}: ${label}`);
       return true;
     });
   }
@@ -482,8 +494,8 @@ export class Editor {
     return () => void this.#holding.delete(send);
   }
 
-  /** Sends all that is held back. */
-  #letGo() {
+  /** Sends all that is held back, so that whatever comes next is worked out after it. */
+  letGo() {
     for (const send of this.#holding) send();
     for (const { timer, send } of [...this.#unsent.values()]) {
       clearTimeout(timer);
@@ -493,16 +505,22 @@ export class Editor {
 
   /** Sends all that is held back, and waits until it is in the project. */
   async settle(): Promise<void> {
-    this.#letGo();
+    this.letGo();
     await Promise.all(this.#sending);
     await this.#queue;
   }
 
   /**
    * Keeps what the user types or drags, and sends it as one edit after a moment of quiet. `key`
-   * names what is changed; `typed` holds the value until the project has it.
+   * names what is changed; `typed` holds the value until the project has it. While something is
+   * dragged, `isHeld` keeps it back until `release`.
    */
-  later(key: string, value: SettingValue, commit: (value: SettingValue) => Promise<unknown>) {
+  later(
+    key: string,
+    value: SettingValue,
+    commit: (value: SettingValue) => Promise<unknown>,
+    isHeld = false,
+  ) {
     clearTimeout(this.#unsent.get(key)?.timer);
     const send = () => {
       this.#unsent.delete(key);
@@ -515,8 +533,15 @@ export class Editor {
       });
       this.#sending.add(sending);
     };
-    this.#unsent.set(key, { timer: setTimeout(send, QUIET), send });
+    this.#unsent.set(key, { timer: isHeld ? undefined : setTimeout(send, QUIET), send });
     this.#set({ typed: { ...this.state.typed, [key]: value } });
+  }
+
+  /** Sends what was typed or dragged now, for example because the user has left the field. */
+  release(key: string) {
+    const unsent = this.#unsent.get(key);
+    clearTimeout(unsent?.timer);
+    unsent?.send();
   }
 
   #forgetTyped(which: (key: string) => boolean) {
@@ -535,10 +560,9 @@ export class Editor {
     return graphic && settingValue(graphic, settingId);
   }
 
-  setValue(clipId: ClipId, settingId: string, value: SettingValue) {
-    this.later(`${clipId}/${settingId}`, value, (last) =>
-      this.#changeGraphic(clipId, settingId, last),
-    );
+  setValue(clipId: ClipId, settingId: string, value: SettingValue, isHeld = false) {
+    const commit = (last: SettingValue) => this.#changeGraphic(clipId, settingId, last);
+    this.later(`${clipId}/${settingId}`, value, commit, isHeld);
   }
 
   #graphicOf(clipId: ClipId): Graphic | undefined {
@@ -608,6 +632,7 @@ export class Editor {
 
   /** Adds a graphic at the playhead, or at the place where the user has dropped it. */
   async addGraphic(template: GraphicTemplate, wanted?: { trackId: string; start: number }) {
+    this.letGo();
     const { open, selection } = this.state;
     if (!open) return;
     const { num, den } = open.project.frameRate;
@@ -656,6 +681,7 @@ export class Editor {
 
   /** Adds a file at the playhead if there is room, and otherwise after the last clip. */
   async addMedia(item: MediaItem, wanted?: { trackId: string; start: number }): Promise<void> {
+    this.letGo();
     let clip: Clip | undefined;
     const isDone = await this.edit(({ project }) => {
       const kind = trackKindFor(item);

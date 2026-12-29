@@ -72,8 +72,11 @@ export type Direction = "left" | "right" | "up" | "down";
 /** What the rest of the window can ask of the timeline. */
 export interface TimelineHandle {
   zoom(how: "in" | "out" | "fit"): void;
-  /** Selects the next clip or gap in a direction, and puts the focus on it. */
-  step(direction: Direction): void;
+  /**
+   * Selects the next clip or gap in a direction, and puts the focus on it. With `isMore`, the
+   * clips that are selected stay so.
+   */
+  step(direction: Direction, isMore?: boolean): void;
   /** Moves the selected clips. Moves that follow each other quickly are sent as one. */
   nudge(by: number, tracksUp?: number): void;
   /** Sends a nudge that waits for more. */
@@ -315,11 +318,13 @@ export function Timeline(props: TimelineProps) {
 
   const wantsFocus = useRef(false);
   const goTo = useCallback(
-    (next: Stop) => {
+    (next: Stop, isMore = false) => {
       const name = nameOfStop(next);
       wantsFocus.current = true;
       setStop(name);
-      latest.current.onSelect(next.clip ? [next.clip] : []);
+      const { selection, onSelect } = latest.current;
+      const others = isMore ? selection.filter((id) => id !== next.clip) : [];
+      onSelect(next.clip ? [...others, next.clip] : others);
       const element = scroller.current;
       if (!element) return;
       const { left, width } = seen.current;
@@ -385,7 +390,7 @@ export function Timeline(props: TimelineProps) {
         if (how === "fit") zoomTo(undefined);
         else zoomTo(scale.current * (how === "in" ? 1.5 : 1 / 1.5));
       },
-      step(direction) {
+      step(direction, isMore) {
         const tracks = now()
           .tracks.toReversed()
           .filter(({ clips }) => clips.length > 0);
@@ -409,7 +414,8 @@ export function Timeline(props: TimelineProps) {
         else {
           next = near(all[row + (direction === "up" ? -1 : 1)], (current.start + current.end) / 2);
         }
-        if (next ?? current) goTo((next ?? current) as Stop);
+        const target = next ?? current;
+        if (target) goTo(target, isMore);
       },
       nudge(by, tracksUp = 0) {
         const { selection } = latest.current;
@@ -655,6 +661,13 @@ export function Timeline(props: TimelineProps) {
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={giveUp}
+      onFocus={({ target }) => {
+        // The keys work on the selected clips, so a clip that is reached with Tab becomes one.
+        const { clip } = (target as HTMLElement).dataset;
+        if (clip && selection.length === 0 && target.matches(":focus-visible")) {
+          props.onSelect([clip]);
+        }
+      }}
       onDoubleClick={(event) => {
         const clip = (event.target as HTMLElement).closest<HTMLElement>("[data-clip]");
         if (clip?.dataset.clip) props.onOpen(clip.dataset.clip);
@@ -715,6 +728,7 @@ export function Timeline(props: TimelineProps) {
                         title="Close gap"
                         onFocus={() => setStop(name)}
                         onClick={() => {
+                          settle();
                           const next = track.clips.find(({ start }) => start === gap.end);
                           void props
                             .onEdit((now) => closeGap(now, track.id, gap.start))

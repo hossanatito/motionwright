@@ -261,7 +261,7 @@ try {
     await app.screenshot("failed");
     await rename(hidden, helper);
     await app.click("Try again");
-    await app.waitFor("MotionWright is ready");
+    await app.waitFor("The video engine is running");
   });
 } finally {
   if (existsSync(hidden)) await rename(hidden, helper);
@@ -269,7 +269,7 @@ try {
 console.log("The app explains a missing helper and recovers with Try again.");
 
 await withApp(async (app) => {
-  await app.waitFor("MotionWright is ready");
+  await app.waitFor("The video engine is running");
   await app.screenshot("ready");
 });
 console.log("The app becomes ready.");

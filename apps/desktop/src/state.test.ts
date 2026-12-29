@@ -442,3 +442,62 @@ test("hears nothing any more once it has stopped", async () => {
   await app.applyEdit({ label: "Rename", edits: [{ type: "renameProject", name: "New" }] });
   expect(project().name).toBe("My launch video");
 });
+
+test("what is dragged is kept back until it is let go, however long that takes", async () => {
+  await editor.openProject(LAUNCH);
+  const [clip] = clips(2);
+  if (!clip) throw new Error("There is no clip.");
+  const fade = (value: number) =>
+    editor.later(
+      `${clip.id}/fade`,
+      value,
+      async (last) => {
+        await editor.edit(() => ({
+          label: "Change fade in",
+          edits: [{ type: "updateClip", clipId: clip.id, fadeIn: Number(last) }],
+        }));
+      },
+      true,
+    );
+  fade(3);
+  await wait(5000);
+  fade(6);
+  expect(editor.state.open?.undo).toBeNull();
+  editor.release(`${clip.id}/fade`);
+  await wait(0);
+  expect(clips(2)[0]?.fadeIn).toBe(6);
+  await editor.undo();
+  expect(clips(2)[0]?.fadeIn).toBe(clip.fadeIn);
+  expect(editor.state.open?.undo).toBeNull();
+});
+
+test("undo says what it took back, and nothing when there was nothing", async () => {
+  await editor.openProject(LAUNCH);
+  await editor.undo();
+  expect(editor.state.said.text).toBe("");
+  // The change was still waiting to be sent when undo was asked for.
+  editor.later("name", "New", () =>
+    editor.edit(() => ({
+      label: "Rename project",
+      edits: [{ type: "renameProject", name: "New" }],
+    })),
+  );
+  await editor.undo();
+  expect(editor.state.said.text).toBe("Undone: Rename project");
+  expect(project().name).toBe("My launch video");
+});
+
+test("tells once of a problem that is about the whole project, and leaves those of clips", async () => {
+  await editor.openProject(LAUNCH);
+  const { open } = editor.state;
+  if (!open) throw new Error("No project is open.");
+  const problems = [
+    { path: "motionwright.json", message: "Another version was kept as a copy." },
+    { path: "tracks[0].clips[0].source", message: "The video clip.mp4 is missing." },
+  ];
+  app.send("projectChanged", { ...open, revision: open.revision + 1, problems });
+  expect(words()).toEqual(["Another version was kept as a copy."]);
+  editor.closeNotice(editor.state.notices[0]?.id ?? "");
+  app.send("projectChanged", { ...open, revision: open.revision + 2, problems });
+  expect(words()).toEqual([]);
+});

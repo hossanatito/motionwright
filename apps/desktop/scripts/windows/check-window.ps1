@@ -100,7 +100,7 @@ try {
         if ($now -ne $text) { Write-Host ('{0:n1} s: the window says: {1}' -f $clock.Elapsed.TotalSeconds, $now) }
         $text = $now
       }
-      if ($node -and $text -like '*MotionWright is ready*') { break }
+      if ($node -and $text -like '*The video engine is running*') { break }
       Start-Sleep -Milliseconds 250
     }
   }

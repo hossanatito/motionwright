@@ -1,6 +1,7 @@
 // The timeline on screen, and the edits that gestures on it ask for.
 export type { Note } from "./clip-view.tsx";
 export { wordsOf } from "./clip-view.tsx";
+export { loadPeaks } from "./drawing.ts";
 export * from "./edits.ts";
 export {
   type Direction,
