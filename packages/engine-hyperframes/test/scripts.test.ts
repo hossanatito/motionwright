@@ -6,6 +6,7 @@ import { launchChrome, openPreview } from "@motionwright/engine-api/conformance"
 import type { Browser } from "puppeteer-core";
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { hyperframes } from "../src/index.ts";
+import { FAILING_SCRIPTS, pageWith, SCRIPT_FILE, WAYS } from "./failing-scripts.ts";
 import { FRAME_RATE, neverCancelled, newProject, run } from "./tools.ts";
 
 // Which trouble in a graphic's scripts stops the work, and which does not. A graphic that draws well
@@ -37,10 +38,7 @@ async function newGraphic(
 ): Promise<GraphicTarget> {
   const folder = join(project.root, "graphics", name);
   await mkdir(join(folder, "src"), { recursive: true });
-  const stage = `data-composition-id="g" data-start="0" data-duration="1" data-width="1920" data-height="1080"`;
-  const page = `<!doctype html>
-<html><head>${head}</head><body><div ${stage}><div id="a">Hello</div>
-${body}</div></body></html>`;
+  const page = pageWith({ head, body });
   for (const [file, text] of Object.entries({ "index.html": page, ...files })) {
     await writeFile(join(folder, "src", file), text);
   }
@@ -179,48 +177,32 @@ describe("a graphic that draws well is not refused", () => {
 
 describe("a script in a file that fails", () => {
   const STARTED = "One of the graphic's scripts failed as it started.";
-  test.each([
-    ["at once", "\n\nnothing.here();", "ReferenceError: nothing is not defined"],
-    ["in a promise", "\n\nPromise.reject(new Error('no data'));", "Error: no data"],
-    [
-      "later, as it waits for something",
-      "\n(async () => { await 1;\n null.x })();",
-      "TypeError: Cannot read properties of null (reading 'x')",
-    ],
-    ["because it cannot be read", "\n\nlet x = ;", "SyntaxError: Unexpected token ';'"],
-  ])("stops the work and is named, with its line: %s", async (name, script, message) => {
-    for (const [way, body] of [
-      ["tag", '<script src="part%20one.js"></script>'],
-      [
-        "added",
-        `<script>
-           const more = document.createElement("script");
-           more.src = "part%20one.js";
-           document.head.append(more);
-         </script>`,
-      ],
-    ]) {
-      const files = { "part one.js": script };
-      const target = await newGraphic(`${name.slice(0, 5)} ${way}`, { body }, files);
-      const whole = `${STARTED} ${message} (src/part one.js, line 3)`;
-      project.logged.length = 0;
-      project.graphicLogged.length = 0;
-      const { rendered, drawn, described, left } = await useAll(target);
-      // On Windows, this once took too long to load. The log says what it was waiting for.
-      const story = [way, ...project.logged, ...project.graphicLogged].join("\n");
-      expect(rendered, story).toMatchObject({ status: "rejected", reason: { message: whole } });
-      expect(drawn, story).toMatchObject({ status: "rejected", reason: { message: whole } });
-      expect(left).toEqual([]);
-      const found = { severity: "error", message, file: "src/part one.js", line: 3 };
-      expect(described).toEqual({ length: 30, settings: [], problems: [found] });
+  test.each(FAILING_SCRIPTS)(
+    "stops the work and is named, with its line: %s",
+    async (name, script, message) => {
+      for (const [way, body] of WAYS) {
+        const files = { [SCRIPT_FILE]: script };
+        const target = await newGraphic(`${name.slice(0, 5)} ${way}`, { body }, files);
+        const whole = `${STARTED} ${message} (src/part one.js, line 3)`;
+        project.logged.length = 0;
+        project.graphicLogged.length = 0;
+        const { rendered, drawn, described, left } = await useAll(target);
+        // On Windows, this once took too long to load. The log says what it was waiting for.
+        const story = [way, ...project.logged, ...project.graphicLogged].join("\n");
+        expect(rendered, story).toMatchObject({ status: "rejected", reason: { message: whole } });
+        expect(drawn, story).toMatchObject({ status: "rejected", reason: { message: whole } });
+        expect(left).toEqual([]);
+        const found = { severity: "error", message, file: "src/part one.js", line: 3 };
+        expect(described).toEqual({ length: 30, settings: [], problems: [found] });
 
-      const events = await previewOf(target);
-      expect(events.filter(({ type }) => type !== "shown")).toEqual([
-        { type: "ready", length: 30 },
-        { type: "problem", message: whole },
-      ]);
-    }
-  });
+        const events = await previewOf(target);
+        expect(events.filter(({ type }) => type !== "shown")).toEqual([
+          { type: "ready", length: 30 },
+          { type: "problem", message: whole },
+        ]);
+      }
+    },
+  );
 
   test("is named too if the graphic never gets ready because of it", async () => {
     const body = `<script>window.__hfTimelinesBuilding = true</script><script src="build.js"></script>`;
