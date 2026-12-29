@@ -18,10 +18,10 @@ const WHY: Record<string, string> = {
 
 /** Stops at once if one of these variables does not name a program. */
 export function needPrograms(...names: string[]): void {
-  if (process.platform !== "win32") throw new Error("This test is for Windows.");
   for (const name of names) {
     if (!existsSync(process.env[name] ?? "")) throw new Error(`Set ${name} to ${WHY[name]}.`);
   }
+  if (process.platform !== "win32") throw new Error("This test is for Windows.");
 }
 
 export function openApp(program: string, port: string, env: NodeJS.ProcessEnv = {}) {

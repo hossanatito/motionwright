@@ -222,11 +222,14 @@ test("the test for Windows sees which switches did not reach the browser", () =>
   ]);
 });
 
-test("the test for Windows asks for a real Chrome before anything else", () => {
-  const script = fileURLToPath(new URL("./window.ts", import.meta.url));
+test.each([
+  ["window.ts", ["--net-log", "log.json"]],
+  ["live.ts", []],
+])("%s asks for a real Chrome before anything else", (name, more) => {
+  const script = fileURLToPath(new URL(name, import.meta.url));
   for (const path of [undefined, "/there/is/no/chrome"]) {
     const env = { ...process.env, MW_CHROME_PATH: path };
-    const args = [script, "MotionWright.exe", "--devtools-port", "9222", "--net-log", "log.json"];
+    const args = [script, "MotionWright.exe", "--devtools-port", "9222", ...more];
     const { status, stderr } = spawnSync(process.execPath, args, { env, encoding: "utf8" });
     expect(status).toBe(1);
     expect(stderr).toContain("Set MW_CHROME_PATH to a real Chrome");
