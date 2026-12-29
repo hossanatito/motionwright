@@ -1,1 +1,9 @@
 //! Putting a project together as an MP4.
+//!
+//! `plan` says what is seen and heard at every frame, without looking at any file. `export` then
+//! has the graphics rendered, or takes them from the cache, and has FFmpeg put it all together.
+
+mod plan;
+mod timing;
+
+pub use plan::{ExportPlan, Layer, Matte, Missing, Shown, Size, SoundPiece, Source, plan};
