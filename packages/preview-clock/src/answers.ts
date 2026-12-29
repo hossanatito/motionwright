@@ -127,8 +127,13 @@ export class GraphicAnswers {
   rendered(graphicId: GraphicId, key: string, url: string): void {
     const asked = this.#answers.get(graphicId);
     if (asked?.isAsking) asked.early.set(key, { url });
-    // A render of an older look is of no use.
-    if (!asked || asked.key !== key) return;
+    if (!asked) return;
+    if (asked.key !== key) {
+      // Mostly a render of an older look, which is of no use. But someone else may have asked again
+      // for a graphic that could not be prepared.
+      if (asked.problem !== undefined && !asked.isAsking) void this.#ask(graphicId, asked);
+      return;
+    }
     asked.renderedUrl = url;
     asked.problem = undefined;
     this.#onChange();

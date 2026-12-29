@@ -43,6 +43,9 @@ Document.prototype.createElement = function (this: Document, ...args: [string]) 
   const element = createElement.apply(this, args);
   if (element instanceof HTMLVideoElement) {
     videos.add(element);
+    element.addEventListener("loadstart", () => {
+      if (element.src) named.push(nameOfUrl(element.src));
+    });
     const onFrame = (_: number, { mediaTime, expectedDisplayTime }: VideoFrameCallbackMetadata) => {
       if (element.src) {
         note(nameOfUrl(element.src), Math.round(mediaTime * framesPerSecond), expectedDisplayTime);
@@ -59,6 +62,30 @@ addEventListener("message", ({ source, data }) => {
   );
   if (frame && data?.type === "shown") note(nameOfUrl(frame.src), data.frame, performance.now());
 });
+
+// A video whose decoder has starved: it takes every order, and nothing moves.
+const held = new Map<HTMLVideoElement, number>();
+let areAllHeld = false;
+const { play, pause } = HTMLMediaElement.prototype;
+HTMLMediaElement.prototype.play = function (this: HTMLVideoElement) {
+  // The one that keeps the window drawn has no address.
+  const isHeld = this.src !== "" && (areAllHeld || held.has(this));
+  return isHeld ? Promise.resolve() : play.call(this);
+};
+/** The names of all files that a video was made for. */
+const named: string[] = [];
+
+const handed = { started: 0, stopped: 0 };
+const { stop } = AudioScheduledSourceNode.prototype;
+AudioScheduledSourceNode.prototype.stop = function (...args) {
+  handed.stopped++;
+  return stop.apply(this, args);
+};
+const startBuffer = AudioBufferSourceNode.prototype.start;
+AudioBufferSourceNode.prototype.start = function (...args) {
+  handed.started++;
+  return startBuffer.apply(this, args);
+};
 
 let stage: Stage;
 let answers: Answers;
@@ -95,6 +122,7 @@ const app: PreviewSource = {
   },
   async prepareGraphic(graphicId) {
     asked.push(`graphic ${graphicId}`);
+    api.beforeAnswer?.();
     return orError(answers.graphics[graphicId] ?? { error: "There is no such graphic." });
   },
   onGraphicRendered: listen("rendered"),
@@ -105,7 +133,8 @@ const app: PreviewSource = {
 export const api = {
   events,
   asked,
-  videos,
+  /** Called while the stage waits for what `prepareGraphic` answers. */
+  beforeAnswer: undefined as (() => void) | undefined,
   open(state: ProjectState, first: Answers, options: { liveGraphics: boolean }) {
     answers = first;
     framesPerSecond = state.project.frameRate.num / state.project.frameRate.den;
@@ -117,7 +146,15 @@ export const api = {
         if (event !== "frame") events.push({ event, payload, at: performance.now() });
       });
     }
+    api.set(state);
+  },
+  state: undefined as unknown as ProjectState,
+  set(state: ProjectState) {
+    api.state = state;
     stage.setProject(state);
+  },
+  get answers() {
+    return answers;
   },
   get stage() {
     return stage;
@@ -153,15 +190,40 @@ export const api = {
     }
     return samples;
   },
+  watchFor: (ms: number) => new Promise<void>((done) => setTimeout(done, ms)),
+  /** What was handed to the sound output so far, and what was taken back before its time. */
+  sound: () => ({ ...handed }),
+  /** Keeps the newest video of this name from moving, whatever the stage does with it. */
+  hold(name: string, ms: number) {
+    const video = [...videos].findLast(({ src }) => src && nameOfUrl(src) === name);
+    if (!video) throw new Error("There is no such video.");
+    held.set(video, performance.now() + ms);
+    pause.call(video);
+    if (Number.isFinite(ms)) {
+      setTimeout(() => {
+        held.delete(video);
+        if (stage.playing) void play.call(video);
+      }, ms);
+    }
+  },
+  holdAll() {
+    areAllHeld = true;
+    for (const video of videos) pause.call(video);
+  },
+  letGo() {
+    areAllHeld = false;
+  },
+  videosOf: (name: string) => named.filter((one) => one === name).length,
   /**
    * What a clip sounds like, computed without a sound output. Like the real thing it is seen to
    * four times a second.
    */
-  async sound(url: string, clip: Clip, track: Clip[], from: number, seconds: number) {
+  async render(url: string, clip: Clip, track: readonly Clip[], from: number, seconds: number) {
     const context = new OfflineAudioContext(2, seconds * 48_000, 48_000);
     const sound = new ClipSound(context, Promise.resolve(new SoundFile(url)), clip, {
       framesPerSecond: 30,
       ramps: rampsOf(clip, track),
+      onLoad: () => {},
       onProblem: () => events.push({ event: "sound", payload: "failed", at: 0 }),
     });
     sound.prepare(from);

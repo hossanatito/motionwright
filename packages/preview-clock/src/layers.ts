@@ -19,6 +19,8 @@ export interface Moment {
 
 export interface Layer {
   readonly element: HTMLElement;
+  /** What it should show is on the screen, or would be if the playhead were on it. */
+  readonly isShown: boolean;
   /** What is wrong with it, for the user. */
   readonly problem: string | undefined;
   /** What it is waiting for, for the user. */
@@ -59,6 +61,11 @@ export class MediaLayer implements Layer {
     this.#item = item;
     this.#answer = answer;
     this.#shared = shared;
+  }
+
+  get isShown(): boolean {
+    if (this.#film) return this.#film.isShown || this.#film.isFlowing;
+    return (this.#image?.naturalWidth ?? 0) > 0;
   }
 
   get problem(): string | undefined {
@@ -102,6 +109,7 @@ export class MediaLayer implements Layer {
     image.alt = "";
     image.draggable = false;
     image.style.cssText = "position:absolute;inset:0;width:100%;height:100%";
+    image.onload = this.#shared.onChange;
     image.onerror = () => {
       this.#isImageBroken = true;
       this.#shared.onChange();
@@ -159,6 +167,10 @@ export class GraphicLayer implements Layer {
     this.#answer = answer;
     this.#shared = shared;
     this.#isLive = isLive;
+  }
+
+  get isShown(): boolean {
+    return this.#seen !== undefined && this.#seen.key === this.#answer().key && isReady(this.#seen);
   }
 
   get problem(): string | undefined {

@@ -228,7 +228,16 @@ export class Film {
       if (this.#isPlaying) this.#steering.sought(now);
       else this.#seekToWanted(now);
     };
-    video.addEventListener("loadedmetadata", goOn);
+    const fail = () => {
+      if (isOld()) return;
+      this.isBroken = true;
+      onChange();
+    };
+    video.addEventListener("loadedmetadata", () => {
+      // The browser plays the sound of a file whose picture it cannot read, and calls it no error.
+      if (video.videoWidth === 0) fail();
+      goOn();
+    });
     video.addEventListener("seeked", () => {
       goOn();
       // The frame is on the screen one or two refreshes later.
@@ -241,11 +250,7 @@ export class Film {
         }),
       );
     });
-    video.addEventListener("error", () => {
-      if (isOld()) return;
-      this.isBroken = true;
-      onChange();
-    });
+    video.addEventListener("error", fail);
     const onFrame = (_: number, { mediaTime, expectedDisplayTime }: VideoFrameCallbackMetadata) => {
       if (isOld()) return;
       const frame = Math.round(mediaTime * framesPerSecond);

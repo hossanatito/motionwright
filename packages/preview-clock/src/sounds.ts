@@ -15,6 +15,8 @@ interface Near {
   /** Since when its file is waited for. */
   waitingSince: number | undefined;
   problem: string | undefined;
+  /** Some of its sound has come. */
+  isThere: boolean;
 }
 
 export class Sounds {
@@ -59,8 +61,13 @@ export class Sounds {
       const file = this.#file(folder, mediaId, speedPercent);
       const near: Near = {
         ...{ shape, volume: volumePercent, waitingSince: performance.now(), problem: undefined },
+        isThere: false,
         sound: new ClipSound(this.output.context, file, clip, {
           ...{ framesPerSecond, ramps },
+          onLoad: () => {
+            near.isThere = true;
+            this.#onChange();
+          },
           onProblem: () => {
             near.problem ??= "The sound of this clip cannot be played.";
             this.#onChange();
@@ -128,6 +135,11 @@ export class Sounds {
 
   problemOf(clip: Clip): string | undefined {
     return this.#near.get(clip.id)?.problem;
+  }
+
+  /** Whether it should be heard, and has not come yet. */
+  isWaiting(clip: Clip): boolean {
+    return this.#near.get(clip.id)?.isThere === false;
   }
 
   noteOf(clip: Clip, now: number): string | undefined {

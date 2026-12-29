@@ -34,8 +34,11 @@ export interface StageEvents {
   /** The frame that the playhead is at now. */
   frame: number;
   playing: boolean;
-  /** A clip cannot be shown or heard; the rest still plays. `message` is written for the user. */
-  problem: { clipId: ClipId; message: string };
+  /**
+   * A clip cannot be shown or heard; the rest still plays. `message` is written for the user. It is
+   * `null` once that is over.
+   */
+  problem: { clipId: ClipId; message: string | null };
 }
 
 /** The picture and sound of the open project. Frames are those of the timeline. */
@@ -94,6 +97,7 @@ export function makeStage(
   let sounds: Sounds | undefined;
   const layers = new Map<string, Layer>();
   let lastDrawn = 0;
+  /** What was last told of clips that have a problem. */
   const messages = new Map<ClipId, string>();
   const listeners = new Map<keyof StageEvents, Set<(payload: never) => void>>();
 
@@ -247,8 +251,6 @@ export function makeStage(
   /** Says on the stage what is wrong with the clips under the playhead, and tells the listeners. */
   const writeWords = (near: NearClip[], now: number) => {
     const lines: string[] = [];
-    const nearIds = new Set(near.map(({ clip }) => clip.id));
-    for (const clipId of messages.keys()) if (!nearIds.has(clipId)) messages.delete(clipId);
     for (const { clip, trackIndex } of near) {
       if (!isSeen(trackIndex) && state?.project.tracks[trackIndex]?.muted) continue;
       const layer = layers.get(nameOf(clip));
@@ -256,8 +258,12 @@ export function makeStage(
       if (problem !== undefined && messages.get(clip.id) !== problem) {
         tell("problem", { clipId: clip.id, message: problem });
       }
-      if (problem === undefined) messages.delete(clip.id);
-      else messages.set(clip.id, problem);
+      if (problem !== undefined) messages.set(clip.id, problem);
+      // While it is loading nobody knows yet.
+      else if (messages.has(clip.id) && isRight(clip, trackIndex)) {
+        messages.delete(clip.id);
+        tell("problem", { clipId: clip.id, message: null });
+      }
       if (!covers(clip, frame)) continue;
       const isMixing = clip.transitionIn && frame < clip.start + clip.transitionIn.length;
       const note = layer?.note ?? sounds?.noteOf(clip, now);
@@ -275,6 +281,16 @@ export function makeStage(
         return box;
       }),
     );
+  };
+  /** Whether all that there is of a clip can be seen and heard. */
+  const isRight = (clip: Clip, trackIndex: number) => {
+    const { source } = clip;
+    const isSound =
+      state?.project.tracks[trackIndex]?.kind === "sound" ||
+      (source.type === "media" &&
+        state?.project.media.some(({ id, kind }) => id === source.mediaId && kind === "audio"));
+    const isSeen = isSound || layers.get(nameOf(clip))?.isShown === true;
+    return isSeen && sounds?.isWaiting(clip) !== true;
   };
   const missing = ({ source }: Clip) => {
     if (source.type === "graphic") {
@@ -397,6 +413,9 @@ export function makeStage(
   return {
     setProject(next) {
       const { num, den } = next.project.frameRate;
+      if (state?.folder !== next.folder) messages.clear();
+      const clips = new Set(next.project.tracks.flatMap(({ clips }) => clips.map(({ id }) => id)));
+      for (const clipId of messages.keys()) if (!clips.has(clipId)) messages.delete(clipId);
       state = next;
       end = endOf(next.project);
       if (framesPerSecond !== num / den) {

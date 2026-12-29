@@ -162,6 +162,7 @@ export class ClipSound {
   readonly #parts: Part[];
   readonly #ramps: Ramp[];
   readonly #framesPerSecond: number;
+  readonly #onLoad: () => void;
   readonly #onProblem: () => void;
   readonly #ready = new Map<number, AudioBuffer>();
   readonly #asked = new Set<number>();
@@ -182,14 +183,16 @@ export class ClipSound {
     {
       framesPerSecond,
       ramps,
+      onLoad,
       onProblem,
-    }: { framesPerSecond: number; ramps: Ramp[]; onProblem: () => void },
+    }: { framesPerSecond: number; ramps: Ramp[]; onLoad: () => void; onProblem: () => void },
   ) {
     this.#context = context;
     this.#file = file;
     this.#parts = partsOf(clip, framesPerSecond);
     this.#ramps = ramps;
     this.#framesPerSecond = framesPerSecond;
+    this.#onLoad = onLoad;
     this.#onProblem = onProblem;
     this.#volume = context.createGain();
     this.#volume.gain.value = clip.volumePercent / 100;
@@ -281,7 +284,9 @@ export class ClipSound {
   async #load(piece: number): Promise<void> {
     try {
       const samples = await (await this.#file).piece(piece);
-      if (this.#isClosed || !samples) return;
+      if (this.#isClosed) return;
+      this.#onLoad();
+      if (!samples) return;
       const length = samples[0].length;
       const buffer = this.#context.createBuffer(CHANNELS, length, SAMPLE_RATE);
       for (const [channel, values] of samples.entries()) buffer.copyToChannel(values, channel);
