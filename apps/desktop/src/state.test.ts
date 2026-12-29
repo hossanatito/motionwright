@@ -244,6 +244,46 @@ test("puts a new graphic at the playhead, or on a new track above when there is 
   expect(editor.state.selection).toHaveLength(1);
 });
 
+test("a graphic and its new track are one step back", async () => {
+  await editor.openProject(LAUNCH);
+  const before = project().tracks.length;
+  const add = vi.spyOn(app, "addGraphic");
+  const edit = vi.spyOn(app, "applyEdit");
+  const [title] = await app.graphicTemplates();
+  if (!title) throw new Error("There are no templates.");
+  await editor.addGraphic(title);
+  const [, trackId, , made] = add.mock.calls[0] ?? [];
+  expect(made?.track.id).toBe(trackId);
+  expect(edit).not.toHaveBeenCalled();
+  expect(project().tracks).toHaveLength(before + 1);
+  await editor.undo();
+  expect(project().tracks).toHaveLength(before);
+});
+
+test("a graphic for a track that is still being made comes on one of its own if it must", async () => {
+  await editor.openProject(LAUNCH);
+  const [title] = await app.graphicTemplates();
+  if (!title) throw new Error("There are no templates.");
+  const before = project().tracks.length;
+  // The first one has no answer yet when the second is sent.
+  const { next, call } = holdBack("addGraphic");
+  void editor.addGraphic(title);
+  await wait(0);
+  const [first] = editor.state.making;
+  void editor.addGraphic(title, { trackId: first?.trackId ?? "", start: 3000 });
+  expect(editor.state.making.map(({ trackId }) => trackId)).toEqual([
+    first?.trackId,
+    first?.trackId,
+  ]);
+  await wait(3100);
+  expect(call).toHaveBeenCalledTimes(2);
+  await next();
+  await next();
+  expect(words()).toEqual([]);
+  expect(editor.state.making).toEqual([]);
+  expect(project().tracks).toHaveLength(before + 2);
+});
+
 test("a graphic that cannot be made says why, and leaves no empty track", async () => {
   await begin(
     {},
@@ -509,7 +549,7 @@ test("tells once of a problem that is about the whole project, and leaves those 
 // ---- Answers that are slow, refused or missing ----
 
 /** Holds the answers to a command back. Each call to `next` lets one of them come. */
-function holdBack(name: "applyEdit" | "undo" | "closeProject" | "copyGraphic") {
+function holdBack(name: "applyEdit" | "undo" | "closeProject" | "copyGraphic" | "addGraphic") {
   const real = app[name] as (...args: unknown[]) => Promise<unknown>;
   const waiting: (() => void)[] = [];
   const call = vi.fn(
@@ -880,6 +920,65 @@ test("a state of the project that comes after it was left does not open it again
   expect(editor.state.open).toBeUndefined();
   await editor.openProject(LAUNCH);
   expect(editor.state.open).toBeDefined();
+});
+
+// ---- Closing the app ----
+
+test("closing the app sends what is held back, and then says that all is in the project", async () => {
+  await editor.openProject(LAUNCH);
+  const { next } = holdBack("applyEdit");
+  const ready = vi.spyOn(app, "readyToClose");
+  editor.setValue(clips(1)[0]?.id ?? "", "headline", "Hey");
+  app.send("closing", { attempt: 7 });
+  await wait(100);
+  expect(ready).not.toHaveBeenCalled();
+  await next();
+  expect(ready).toHaveBeenCalledExactlyOnceWith(7, null);
+  expect(editor.state.question).toBeUndefined();
+});
+
+test("closing the app is answered within 2.5 seconds, also if a change is not", async () => {
+  await editor.openProject(LAUNCH);
+  const { next } = holdBack("applyEdit");
+  const ready = vi.spyOn(app, "readyToClose");
+  editor.setValue(clips(1)[0]?.id ?? "", "headline", "Hey");
+  app.send("closing", { attempt: 1 });
+  await wait(2400);
+  expect(ready).not.toHaveBeenCalled();
+  await wait(100);
+  const reason = "MotionWright is still working on this: Change headline.";
+  expect(ready).toHaveBeenCalledExactlyOnceWith(1, reason);
+  expect(editor.state.question).toMatchObject({ leaving: "app", reason });
+  // Once the change is made, the next attempt goes through.
+  await next();
+  app.send("closing", { attempt: 2 });
+  await wait(0);
+  expect(ready).toHaveBeenLastCalledWith(2, null);
+});
+
+test("a change that is refused while the app closes keeps it open, and says why", async () => {
+  await editor.openProject(LAUNCH);
+  refuseNext("The words are too long.");
+  editor.setValue(clips(1)[0]?.id ?? "", "headline", "Hey");
+  app.send("closing", { attempt: 1 });
+  await wait(0);
+  expect(editor.state.question).toMatchObject({
+    leaving: "app",
+    reason: "The words are too long.",
+  });
+  expect(editor.state.open).toBeDefined();
+});
+
+test("closing the app waits for a graphic that is still being made", async () => {
+  await begin({ makePace: 60_000 });
+  await editor.openProject(LAUNCH);
+  const [title] = await app.graphicTemplates();
+  if (title) void editor.addGraphic(title);
+  app.send("closing", { attempt: 1 });
+  await wait(2500);
+  expect(editor.state.question?.reason).toBe(
+    "MotionWright is still working on this: Add opening title.",
+  );
 });
 
 // ---- Exporting, while something waits ----

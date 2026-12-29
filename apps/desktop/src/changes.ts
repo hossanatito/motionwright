@@ -21,6 +21,8 @@ import { ANSWER_LIMIT } from "./watch-calls.ts";
 const QUIET = 400;
 /** How long the user waits for something without being told what for. */
 export const PATIENCE = 3000;
+/** The app goes on closing after 3 seconds, so the window has to answer before that. */
+export const CLOSING_PATIENCE = 2500;
 /** Making a graphic can take long. It holds up what comes after it no longer than this. */
 const SLOW_LIMIT = 3000;
 
@@ -39,8 +41,8 @@ export interface Step {
   work(state: ProjectState): Work | undefined;
   /** What has to be done before it can be sent, if anything has to. */
   prepare?(state: ProjectState): Promise<void> | undefined;
-  /** Sends it, where it is no simple edit. */
-  send?(): Promise<ProjectState>;
+  /** Sends it, where it is no simple edit. `state` is the project as the app has it. */
+  send?(state: ProjectState): Promise<ProjectState>;
   /** The app may take as long as it needs. */
   isSlow?: boolean;
   /** What is shown of it until it is there. */
@@ -382,7 +384,9 @@ export class Changes {
     if (!work) return false;
     change.isSent = true;
     const { label, edits } = work;
-    const sending = step.send ? step.send() : this.#host.app.applyEdit({ label, edits });
+    const sending = step.send
+      ? step.send(this.#answered)
+      : this.#host.app.applyEdit({ label, edits });
     return this.#answer(change, await sending);
   }
 

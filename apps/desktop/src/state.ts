@@ -14,6 +14,7 @@ import {
 import { createContext, useContext, useSyncExternalStore } from "react";
 import {
   Changes,
+  CLOSING_PATIENCE,
   editStep,
   type Make,
   type Making,
@@ -37,6 +38,7 @@ import type {
   MediaId,
   MediaItem,
   MediaView,
+  NewTrack,
   ProjectState,
   RecentProject,
   SaveStatus,
@@ -233,6 +235,7 @@ export class Editor {
         }),
       ),
       app.onSaveChanged(hear((save) => this.#set({ save }))),
+      app.onClosing(hear(({ attempt }) => void this.#getReadyToClose(attempt))),
       app.onQuitBlocked(hear(({ reason }) => this.#ask("app", reason))),
       app.onImportChanged(hear((change) => this.#importChanged(change))),
       app.onFilesDropped(hear((files) => this.#dropped(files))),
@@ -430,6 +433,21 @@ export class Editor {
     this.#setQuestion({ isTrying: false, ...(problem && { reason: problem }) });
   }
 
+  /**
+   * The user closes the app. It waits for a short time until the window says that everything is in
+   * the project. If something is not, the app stays open, and `onQuitBlocked` brings the reason
+   * back.
+   */
+  async #getReadyToClose(attempt: number) {
+    const settled = await this.#changes.settle(CLOSING_PATIENCE);
+    try {
+      await this.app.readyToClose(attempt, settled.state === "done" ? null : settled.reason);
+    } catch (error) {
+      // The app goes on without an answer.
+      console.error(error);
+    }
+  }
+
   goOnWorking() {
     this.#set({ question: undefined });
   }
@@ -621,45 +639,46 @@ export class Editor {
     const length = Math.max(1, Math.round((template.seconds * num) / den));
     const place: Place =
       wanted ?? freePlace(open.project, "graphics", this.playhead.frame, length, this.state.making);
-    const track = "newTrackAt" in place ? newTrack(open, "graphics") : undefined;
-    const trackId = "newTrackAt" in place ? (track?.id ?? "") : place.trackId;
     const { start } = place;
     const { name } = template;
     const label = `Add ${lowerFirst(name)}`;
-    if (track && "newTrackAt" in place) {
-      const index = place.newTrackAt;
-      void this.edit(() => ({ label: "Add track", edits: [{ type: "addTrack", index, track }] }));
-    }
+    const track = newTrack(open, "graphics");
+    /**
+     * Where it goes. It has a track of its own if there is no room, and also if the track that it
+     * was meant for is still being made with another graphic when this one is sent.
+     */
+    const trackFor = ({ project }: ProjectState): { trackId: string; made: NewTrack | null } => {
+      if ("trackId" in place && project.tracks.some(({ id }) => id === place.trackId)) {
+        return { trackId: place.trackId, made: null };
+      }
+      const index = "newTrackAt" in place ? place.newTrackAt : project.tracks.length;
+      return { trackId: track.id, made: { index: Math.min(index, project.tracks.length), track } };
+    };
+    const making = { id: crypto.randomUUID(), name, trackId: "", start, length };
     const adding = this.#changes.add({
-      work: () => ({ label, edits: [] }),
-      send: () => this.app.addGraphic(template.id, trackId, start, null),
+      work: (state) => {
+        const { trackId, made } = trackFor(state);
+        making.trackId = trackId;
+        return { label, edits: made ? [{ type: "addTrack", ...made }] : [] };
+      },
+      send: (state) => {
+        const { trackId, made } = trackFor(state);
+        making.trackId = trackId;
+        return this.app.addGraphic(template.id, trackId, start, made);
+      },
       isSlow: true,
-      shows: { making: { id: crypto.randomUUID(), name, trackId, start, length } },
+      shows: { making },
     });
     this.say(`Making ${lowerFirst(name)}`);
-    if (!(await adding)) {
-      if (track) await this.#removeEmptyTrack(track.id);
-      return;
-    }
+    if (!(await adding)) return;
     const clip = this.state.open?.project.tracks
-      .find((one) => one.id === trackId)
+      .find((one) => one.id === making.trackId)
       ?.clips.find((one) => one.start === start);
     // The user may have taken it back.
     if (!clip) return;
     // Or be busy with another clip by now.
     if (this.state.selection === selection) this.select([clip.id]);
     this.say(`${name} added`);
-  }
-
-  async #removeEmptyTrack(trackId: string) {
-    const notices = this.state.notices;
-    await this.edit(({ project }) => {
-      const isEmpty = project.tracks.find(({ id }) => id === trackId)?.clips.length === 0;
-      return isEmpty
-        ? { label: "Remove track", edits: [{ type: "removeTrack", trackId }] }
-        : undefined;
-    });
-    this.#set({ notices });
   }
 
   /** Adds a file at the playhead if there is room, and otherwise after the last clip. */
