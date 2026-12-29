@@ -187,11 +187,12 @@ fn status(now: &Now) -> HelperStatus {
     }
 }
 
-/// What the user is not told: the paths, and what the system said. The helper's own last lines
-/// are in the log already, without what must not be in it.
+/// What the user is not told: the paths, and what the system said. What the helper itself said is
+/// left out, because that can hold the user's own text.
 fn log_failure(error: &HelperError) {
     match error {
         HelperError::Stopped { code, .. } => log::error!("The helper stopped with code {code:?}"),
+        HelperError::Remote { code, .. } => log::error!("The helper refused with code {code}"),
         error => log::error!("The helper failed: {error:?}"),
     }
 }

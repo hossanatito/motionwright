@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use log::{LevelFilter, Log, Metadata, Record};
+use mw_runtime::HELPER_OUTPUT;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
@@ -43,7 +44,7 @@ struct AppLog(LogFile);
 
 impl Log for AppLog {
     fn enabled(&self, metadata: &Metadata) -> bool {
-        OURS.iter().any(|ours| metadata.target().starts_with(ours))
+        metadata.target() == HELPER_OUTPUT || is_for_the_file(metadata)
     }
 
     fn log(&self, record: &Record) {
@@ -51,11 +52,17 @@ impl Log for AppLog {
             let line = line_of(record);
             // An installed app has no standard error, which must not stop it.
             let _ = io::stderr().write_all(line.as_bytes());
-            self.0.write(&line);
+            if is_for_the_file(record.metadata()) {
+                self.0.write(&line);
+            }
         }
     }
 
     fn flush(&self) {}
+}
+
+fn is_for_the_file(metadata: &Metadata) -> bool {
+    OURS.iter().any(|ours| metadata.target().starts_with(ours))
 }
 
 fn line_of(record: &Record) -> String {
@@ -156,16 +163,42 @@ mod tests {
     }
 
     #[test]
-    fn only_our_own_messages_are_kept() {
+    fn only_our_own_messages_reach_the_file() {
         let folder = tempfile::tempdir().unwrap();
         let log = AppLog(LogFile::new(folder.path(), 1000));
-        let kept = |target| log.enabled(&Metadata::builder().target(target).build());
-        for ours in ["helper", "mw_runtime::download", "motionwright_desktop"] {
-            assert!(kept(ours), "{ours}");
+        for target in [
+            "helper",
+            "hyper_util::client",
+            HELPER_OUTPUT,
+            "mw_runtime::download",
+            "reqwest::connect",
+            "motionwright_desktop",
+        ] {
+            let message = format_args!("this is from {target}");
+            let mut record = Record::builder();
+            log.log(
+                &record
+                    .level(Level::Info)
+                    .target(target)
+                    .args(message)
+                    .build(),
+            );
         }
-        for other in ["hyper_util::client", "reqwest::connect", "tao"] {
-            assert!(!kept(other), "{other}");
-        }
+        let text = read(folder.path(), "MotionWright.log");
+        let who = text.lines().map(|line| line.rsplit(' ').next().unwrap());
+        assert_eq!(
+            Vec::from_iter(who),
+            ["helper", "mw_runtime::download", "motionwright_desktop"]
+        );
+    }
+
+    #[test]
+    fn what_the_helper_printed_is_still_on_the_screen() {
+        let folder = tempfile::tempdir().unwrap();
+        let log = AppLog(LogFile::new(folder.path(), 1000));
+        let shown = |target| log.enabled(&Metadata::builder().target(target).build());
+        assert!(shown(HELPER_OUTPUT) && shown("helper"));
+        assert!(!shown("hyper_util::client"));
     }
 
     #[test]

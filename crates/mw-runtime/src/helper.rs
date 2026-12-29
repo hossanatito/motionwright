@@ -34,6 +34,9 @@ const DRAIN_GRACE: Duration = Duration::from_millis(500);
 /// How often the time is looked at while a ping is not answered. A computer that was asleep
 /// skips at most one of these steps, so waking up does not look like a stuck helper.
 const PING_STEP: Duration = Duration::from_secs(1);
+/// The target of log messages with whatever else the helper printed. They are for a developer's
+/// screen, and must never be kept in a file.
+pub const HELPER_OUTPUT: &str = "output of the helper";
 /// How many lines of a program's log are kept to explain why it stopped.
 const LOG_LINES: usize = 20;
 
@@ -394,33 +397,26 @@ async fn read_answers(stdout: impl AsyncRead + Unpin, state: Shared, broken: Arc
 }
 
 async fn read_log(stderr: impl AsyncRead + Unpin, log: Arc<Mutex<VecDeque<String>>>) {
-    let mut graphic_speaks = false;
     for_each_line(stderr, |line| {
         keep_line(&mut lock(&log), line);
-        pass_on(&String::from_utf8_lossy(line), &mut graphic_speaks);
+        pass_on(&String::from_utf8_lossy(line));
     })
     .await;
 }
 
-/// Passes a line on to the app's log file, but not what a graphic's page wrote to its console:
-/// that can be the user's own text, such as a headline, and the file must not hold any.
-/// HyperFrames marks how such a message begins. It ends where the next line with a mark begins.
-fn pass_on(line: &str, graphic_speaks: &mut bool) {
-    let mark = line
-        .find(']')
-        .filter(|_| line.starts_with('['))
-        .map(|end| &line[..=end]);
-    match mark {
-        Some("[Browser]" | "[HyperFrames]" | "[non-blocking]") => *graphic_speaks = true,
-        Some(mark) => *graphic_speaks = mark.starts_with("[Browser:"),
-        None => {}
-    }
-    match (mark, *graphic_speaks) {
-        (_, false) => log::info!(target: "helper", "{line}"),
-        (Some(mark), true) => {
-            log::info!(target: "helper", "{mark} (not logged, because a graphic said it)");
-        }
-        (None, true) => {}
+/// How a line begins that the helper itself has written.
+const OWN_LINE: &str = "[helper] ";
+
+/// Passes a line on to the app's log. Under the name `helper` go only words that are the helper's
+/// own. The others can hold the user's text, such as a headline that a graphic printed or that an
+/// error quotes, and the log file must not hold any. They go under `HELPER_OUTPUT`.
+fn pass_on(line: &str) {
+    if let Some(own) = line.strip_prefix(OWN_LINE) {
+        log::info!(target: "helper", "{own}");
+    } else {
+        let length = line.len();
+        log::info!(target: "helper", "(a line of {length} bytes that is not the helper's own)");
+        log::info!(target: HELPER_OUTPUT, "{line}");
     }
 }
 

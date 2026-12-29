@@ -9,7 +9,7 @@ mod tool_folder;
 mod tools;
 
 pub use download::{Download, DownloadError, Downloader};
-pub use helper::{Helper, HelperConfig, HelperError};
+pub use helper::{HELPER_OUTPUT, Helper, HelperConfig, HelperError};
 pub use job::Job;
 pub use protocol::{HelperInfo, PROTOCOL_VERSION, Progress};
 pub use tool_folder::{ChromePin, Fetching, FfmpegPin, ToolFolder, ToolPins};

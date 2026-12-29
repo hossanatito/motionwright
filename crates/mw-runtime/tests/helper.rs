@@ -509,23 +509,25 @@ impl log::Log for Collected {
 
 static COLLECTED: Collected = Collected(std::sync::Mutex::new(Vec::new()));
 
-/// What a graphic writes can hold the user's own text, which the log file must not.
+/// What the helper prints can hold the user's own text, which the log file must not. So only
+/// lines that the helper marks as its own are kept.
 #[tokio::test]
-async fn the_helpers_log_is_passed_on_without_what_a_graphic_said() {
+async fn only_the_helpers_own_lines_are_logged() {
     log::set_logger(&COLLECTED).unwrap();
     log::set_max_level(log::LevelFilter::Trace);
     let helper = start(config("good.mjs")).await;
     let lines = [
-        "[FrameCapture] first of these lines",
-        "[Browser:ERROR] secret headline",
-        "secret second line",
-        "",
-        "    secret third line",
-        "[FrameCapture] rendering",
-        "[Browser] secret",
-        "[HyperFrames] secret",
-        "[non-blocking] secret",
-        "[BrowserManager] last of these lines",
+        "[helper] first of these lines",
+        "hyperframes: Graphic: secret two",
+        "[FrameCapture] page unresponsive, secret stack",
+        "Error: secret headline",
+        "    at secret (secret.js:1:2)",
+        // The helper marks what a page says line by line, so a page cannot begin a line itself.
+        "hyperframes: a page says",
+        "hyperframes: [helper] secret",
+        " [helper] secret",
+        "[helper]secret",
+        "[helper] last of these lines, Zoë",
     ];
     ask(&helper, "log", json!(lines.join("\n"))).await.unwrap();
 
@@ -541,22 +543,24 @@ async fn the_helpers_log_is_passed_on_without_what_a_graphic_said() {
         }
     };
     let logged = timeout(PATIENCE, has_come).await.unwrap();
-    // The tests run side by side, and others log too.
-    let ours = logged.iter().filter(|line| line.starts_with('['));
-    assert_eq!(
-        Vec::from_iter(ours),
-        [
-            "[FrameCapture] first of these lines",
-            "[Browser:ERROR] (not logged, because a graphic said it)",
-            "[FrameCapture] rendering",
-            "[Browser] (not logged, because a graphic said it)",
-            "[HyperFrames] (not logged, because a graphic said it)",
-            "[non-blocking] (not logged, because a graphic said it)",
-            "[BrowserManager] last of these lines",
-        ]
-    );
+    let mut expected = vec!["first of these lines".to_string()];
+    for line in &lines[1..9] {
+        let length = line.len();
+        expected.push(format!(
+            "(a line of {length} bytes that is not the helper's own)"
+        ));
+    }
+    expected.push("last of these lines, Zoë".into());
+    // The tests run side by side, and the helpers of others print too.
+    let mut left = expected.iter().peekable();
+    for line in &logged {
+        left.next_if(|next| *next == line);
+    }
+    assert_eq!(left.next(), None, "{logged:#?}");
     let all = COLLECTED.0.lock().unwrap().join("\n");
-    assert!(!all.contains("secret"), "{all}");
+    for word in ["secret", "hyperframes", "FrameCapture", "Error"] {
+        assert!(!all.contains(word), "{all}");
+    }
 }
 
 /// The app runs these on any thread. This fails to compile if that stops being possible.
