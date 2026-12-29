@@ -108,6 +108,11 @@ describe("FootageWatch", () => {
     expect(watch.interrupted).toBe(true);
   });
 
+  it("nor by one a few seconds before it", () => {
+    const result = play({ standing: (second) => (second >= 14 && second < 14.25) || second >= 20 });
+    expect(result.frozeAtSecond).toBeCloseTo(20, 0);
+  });
+
   it("does not date a freeze by a hiccup long before it", () => {
     const result = play({ standing: (second) => (second >= 5 && second < 5.3) || second >= 20 });
     expect(result.frozeAtSecond).toBeCloseTo(20, 0);

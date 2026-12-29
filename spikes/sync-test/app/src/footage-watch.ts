@@ -137,9 +137,15 @@ export class FootageWatch {
     let trouble: Pause | null = null;
     if (this.frozen) {
       let index = this.#pauses.length - 1;
-      const belongs = (earlier: Pause, later: Pause) => later.from.now - earlier.to.now < APART_MS || (!stoodStill && last!.now - earlier.from.now <= FROZEN_WITHIN_MS);
-      const stoodStill = lengthOf(this.#pauses[index]!) >= FROZEN_AFTER_MS;
-      while (index > 0 && belongs(this.#pauses[index - 1]!, this.#pauses[index]!)) index--;
+      let lostMs = lengthOf(this.#pauses[index]!);
+      while (index > 0) {
+        const [earlier, later] = [this.#pauses[index - 1]!, this.#pauses[index]!];
+        // One further back belongs to it only if the freeze is made of stops. A mere hiccup before it does not.
+        const isPart = lostMs < FROZEN_AFTER_MS - LONG_STOP_MS && last!.now - earlier.from.now <= FROZEN_WITHIN_MS;
+        if (later.from.now - earlier.to.now >= APART_MS && !isPart) break;
+        lostMs += lengthOf(earlier);
+        index--;
+      }
       trouble = { from: this.#pauses[index]!.from, to: last! };
     } else if (this.#pauses.length > 0) {
       trouble = this.#pauses.reduce((longest, pause) => (lengthOf(pause) > lengthOf(longest) ? pause : longest));
