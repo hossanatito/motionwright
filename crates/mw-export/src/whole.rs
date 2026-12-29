@@ -52,43 +52,37 @@ pub fn has_lost(had: Option<Frames>, has: Option<Frames>, used: u64, rate: Frame
     used.min(had.into()) > has
 }
 
-/// A sound, and what is known of it.
-pub struct Heard<'a> {
-    pub file: &'a Path,
-    /// The same at the speed of the clip, as a WAV.
-    pub at_speed: &'a Path,
-    /// When the file begins, in seconds by its own clock.
-    pub file_start: f64,
-    /// How long the import has found it to be, by counting. Only for a file that is just a sound.
-    pub counted: Option<Frames>,
+/// How many whole frames so many samples last.
+pub fn frames_in(samples: u64, rate: FrameRate) -> Frames {
+    let frames = u128::from(samples) * u128::from(rate.num);
+    let frames = frames / (u128::from(SAMPLE_RATE) * u128::from(rate.den));
+    Frames::try_from(frames).unwrap_or(Frames::MAX)
 }
 
-/// Whether the sound at a clip's speed ends before the clip does, although there was more when it
-/// was brought into the project, or the file tells that it has more. A sound that is just shorter
-/// than the picture is whole.
+/// Whether the sound at a clip's speed ends before the clip does, although the file tells that it
+/// has more. A sound that is just shorter than the picture is whole. `file_start` is when the file
+/// begins, in seconds by its own clock.
 pub async fn sound_breaks_off(
     tools: &Tools,
-    heard: Heard<'_>,
+    file: &Path,
+    at_speed: &Path,
+    file_start: f64,
     clip: &Clip,
     rate: FrameRate,
     cancel: &CancellationToken,
 ) -> Result<bool, MediaError> {
-    let at_speed = heard.at_speed.to_owned();
+    let at_speed = at_speed.to_owned();
     let samples = spawn_blocking(move || samples_in(&at_speed)).await;
     let samples = samples.ok().and_then(Result::ok);
     let samples = samples.ok_or(MediaError::Unknown)?;
     let speed = f64::from(clip.speed_percent) / 100.0;
     let has = samples as f64 / f64::from(SAMPLE_RATE) * speed;
     let frames = f64::from(clip.trim_start) + f64::from(clip.length) * speed;
-    let seconds = |frames: f64| frames * f64::from(rate.den) / f64::from(rate.num);
-    let used = seconds(frames);
+    let used = frames * f64::from(rate.den) / f64::from(rate.num);
     if used <= has + SLACK {
         return Ok(false);
     }
-    let told = match heard.counted {
-        Some(counted) => Some(seconds(counted.into())),
-        None => told_length(tools, heard.file, heard.file_start, cancel).await?,
-    };
+    let told = told_length(tools, file, file_start, cancel).await?;
     Ok(told.is_some_and(|told| used.min(told) > has + SLACK))
 }
 

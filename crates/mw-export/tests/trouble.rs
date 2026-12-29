@@ -513,6 +513,39 @@ async fn a_file_that_goes_away_during_the_export_is_named() {
     assert_clean(&mut film, &[]);
 }
 
+/// Graphics can take minutes, so the user hears of it before them.
+#[tokio::test]
+async fn a_sound_that_breaks_off_is_named_before_graphics_are_rendered() {
+    let mut film = Film::new();
+    let log = film.folder().join("renders");
+    let helper = helper(&[("RENDERS", &log)]).await;
+    let title = film.drawn(json!({ "kind": "number" }), 30);
+    let song = film.file("song.wav", MediaKind::Audio, |to| {
+        write_wav(to, &vec![1000; 192_000]);
+    });
+    let item = &mut film.document.project.media[0];
+    (item.length, item.has_audio) = (Some(120), true);
+    let file = film.folder().join("media/song.wav");
+    let bytes = fs::read(&file).unwrap();
+    fs::write(&file, &bytes[..bytes.len() * 2 / 5]).unwrap();
+    film.track(TrackKind::Graphics, vec![clip(title, 0, 30)]);
+    // At this speed, 30 frames take 90 of the sound.
+    let fast = Clip {
+        speed_percent: 300,
+        ..clip(song, 0, 30)
+    };
+    film.track(TrackKind::Sound, vec![fast]);
+    let error = film.export_with(&helper).await.unwrap_err();
+    assert!(matches!(error, ExportError::FileCut { .. }), "{error:?}");
+    assert!(!log.exists(), "a graphic was rendered");
+
+    // What is left of it is enough here.
+    film.document.project.tracks.pop();
+    film.track(TrackKind::Sound, vec![clip(song, 0, 30)]);
+    film.export_with(&helper).await.unwrap();
+    assert!(log.exists());
+}
+
 /// Some sounds do not tell how long they are, and FFprobe guesses. The import has counted.
 #[tokio::test]
 async fn a_whole_sound_of_a_guessed_length_is_used_to_its_end() {

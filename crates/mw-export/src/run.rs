@@ -23,7 +23,7 @@ use crate::cache::{Cache, Recipe, Work, copy_graphic, sync};
 use crate::files::{HELD, is_in_use, patiently, try_replacing};
 use crate::graph::{Material, Need, RUN_UP, Reached, draw, stretches};
 use crate::plan::{ExportPlan, Size, Source};
-use crate::sound::{Voice, mix};
+use crate::sound::{Voice, mix, samples_in};
 use crate::timing::{SAMPLE_RATE, micros_at};
 use crate::whole;
 
@@ -475,10 +475,22 @@ impl<P: FnMut(Progress) + Send> Export<'_, P> {
             let probe = probe.map_err(|error| self.media_trouble(item, error))?;
             let rate = self.plan.frame_rate;
             let has = probe.frames(f64::from(rate.num) / f64::from(rate.den));
+            // How long a sound is, FFprobe may only guess, so it is counted as the import has done.
+            // The WAV for that is in the cache, or has to be made for this export in any case.
+            let has = match is_counted(item) {
+                true => {
+                    let cancel = self.cancel.clone();
+                    let wav = sound_at_speed(self.tools, project, item, 100, cancel).await;
+                    let wav = wav.map_err(|error| self.media_trouble(item, error))?;
+                    let samples =
+                        blocking(move || samples_in(&wav).map_err(ExportError::in_project));
+                    let samples = samples.await?;
+                    Some(whole::frames_in(samples, rate))
+                }
+                false => has,
+            };
             let used = whole::used(&self.plan, item.id);
-            // How long a sound is, FFprobe may only guess. `sound` looks at what there is of it.
-            let is_sound = item.kind == MediaKind::Audio;
-            if !is_sound && whole::has_lost(item.length, has, used, rate) {
+            if whole::has_lost(item.length, has, used, rate) {
                 return Err(ExportError::FileCut {
                     name: name_of(item),
                 });
@@ -547,24 +559,23 @@ impl<P: FnMut(Progress) + Send> Export<'_, P> {
                     file
                 }
             };
-            let (source, rate) = (original(project, item), plan.frame_rate);
-            let breaks_off = whole::sound_breaks_off(
-                self.tools,
-                whole::Heard {
-                    file: &source,
-                    at_speed: &file,
-                    file_start: starts[&piece.media],
-                    counted: item.length.filter(|_| item.kind == MediaKind::Audio),
-                },
-                &piece.clip,
-                rate,
-                &self.cancel,
-            );
-            let breaks_off = breaks_off.await;
-            if breaks_off.map_err(|error| self.media_trouble(item, error))? {
-                return Err(ExportError::FileCut {
-                    name: name_of(item),
-                });
+            if !is_counted(item) {
+                let source = original(project, item);
+                let breaks_off = whole::sound_breaks_off(
+                    self.tools,
+                    &source,
+                    &file,
+                    starts[&piece.media],
+                    &piece.clip,
+                    plan.frame_rate,
+                    &self.cancel,
+                );
+                let breaks_off = breaks_off.await;
+                if breaks_off.map_err(|error| self.media_trouble(item, error))? {
+                    return Err(ExportError::FileCut {
+                        name: name_of(item),
+                    });
+                }
             }
             voices.push(Voice {
                 piece: piece.clone(),
@@ -898,6 +909,11 @@ fn kind(error: &HelperError) -> &'static str {
         HelperError::Remote { .. } => "it refused",
         HelperError::Cancelled | HelperError::NotStopped => "it was cancelled",
     }
+}
+
+/// Whether the import has found the length of an item by counting its samples.
+fn is_counted(item: &MediaItem) -> bool {
+    item.kind == MediaKind::Audio && item.length.is_some()
 }
 
 fn name_of(item: &MediaItem) -> String {
