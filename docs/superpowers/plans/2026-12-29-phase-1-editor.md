@@ -12,8 +12,8 @@
 
 ## Before building starts
 
-- The sync test has passed on the owner's laptop. If only the rendered graphics passed, `LIVE_GRAPHICS` in Task 7 is `false` and the preview plays rendered graphics only. Nothing else changes.
-- The owner has approved this plan, and Phase 0 is on `main`.
+- The owner approved this plan on 29 December 2026 and asked for all of it in one run. So the tasks that hold whatever the sync test says (1 to 6 and 9) start at once, on a branch of their own. Tasks 7, 8 and 10 wait until the sync test has passed on the owner's laptop. If only the rendered graphics passed, `LIVE_GRAPHICS` in Task 7 is `false` and the preview plays rendered graphics only. Nothing else changes.
+- Phase 1 joins `main` after Phase 0, each through its own pull request.
 
 ## Global Constraints
 
@@ -51,7 +51,7 @@ Everything under "Global Constraints" in the Phase 0 plan still holds. Added for
 | G. Export | 9 | `crates/mw-export`, `commands/export.rs` |
 | Join | 10 | Merge, whole-app tests, workflows, notices, checklist |
 
-Task 1 is merged first. Tracks A to G then run at the same time, each in its own worktree, against the stand-ins. Task 5 follows Task 4 in the same track. A track that needs a shared type changed asks the controller; it does not change it alone. `lib.rs`, `build.rs`, `capabilities/default.json` and the generated bindings are written once in Task 1 and changed only by the controller. Each task is reviewed when it finishes, and the whole branch at the end.
+Task 1 is merged first. The tracks then run side by side, each in its own worktree, against the stand-ins, as many at once as the computer can build: first Tasks 2, 4 and 6; then 3, 5 and 9, which use them; then 7 and 8, which wait for the sync test. Step 5 of Task 4 is done at the start of Task 5, because it needs Tasks 2 and 6. A track that needs a shared type changed asks the controller; it does not change it alone. `lib.rs`, `build.rs`, `capabilities/default.json` and the generated bindings are written once in Task 1 and changed only by the controller. Each task is reviewed when it finishes, and the whole branch at the end.
 
 ---
 
@@ -81,7 +81,7 @@ event SaveChanged(SaveStatus)                                     // Saved, Savi
 // graphics
 graphic_templates() -> Vec<GraphicTemplate>                       // { engine, id, name, seconds }
 add_graphic(template: String, track_id: TrackId, start: Frames) -> ProjectState
-copy_graphic_for_clip(clip_id: ClipId) -> ProjectState
+copy_graphic(graphic_id: GraphicId) -> GraphicId              // a copy no clip uses yet; not an undo step
 
 // media
 choose_media() -> ();  import_media(files: Vec<String>) -> ()
@@ -112,7 +112,7 @@ impl Job {
     pub async fn finished(self) -> Result<Value, HelperError>;    // after a cancel: when the work has stopped
 }
 pub struct Tools { pub chrome: PathBuf, pub ffmpeg: PathBuf, pub ffprobe: PathBuf }
-pub async fn run_tool(program: &Path, args: &[OsString], cancel: CancellationToken, line: impl FnMut(&str)) -> Result<(), ToolError>;
+pub async fn run_tool(program: &Path, args: &[OsString], cancel: CancellationToken, line: impl FnMut(&str)) -> Result<(), ToolError>; // written in Task 1; Task 6 adds the job object
 ```
 
 ```ts
@@ -130,8 +130,9 @@ interface GraphicTarget { scale?: 1 | 2 }   // pixels are size × scale; the lay
 - [ ] **Step 2: Add the types and commands.** Each command answers `Err("This part is not built yet.")`. `every_command_is_named_in_every_place` and `bindings_are_up_to_date` pass.
 - [ ] **Step 3: Write `fake-app.ts`:** the same commands and events in memory, over the `launch-video` fixture, so Tasks 7 and 8 run in an ordinary browser.
 - [ ] **Step 4: Add `scale` and `templates` to the engine tests** and make the plain engine pass: scale 2 of 320×180 gives 640×360 pixels with the layout unchanged, within 2% of the picture when shrunk.
-- [ ] **Step 5: Add a macOS job to `ci.yml`** that compiles the app and runs the Rust and TypeScript tests. It is reported and does not block.
-- [ ] **Step 6: Run every check. Commit.**
+- [ ] **Step 5: Write `run_tool`** with tests: it gives each line as it comes, keeps the last lines for an error, ends the program at once on a cancel, and opens no console window.
+- [ ] **Step 6: Add a macOS job to `ci.yml`** that compiles the app and runs the Rust and TypeScript tests. It is reported and does not block.
+- [ ] **Step 7: Run every check. Commit.**
 
 ---
 
@@ -186,7 +187,7 @@ A video is **played as it is** when it is H.264, 8-bit 4:2:0, at most 1920×1080
 - [ ] **Step 2: Implement** until it passes, building on `spikes/sync-test/tools/{render-hyperframes,bundle-preview}.mjs` and the engine interface's advice on cancelling. The preview seeks with `window.__player.renderSeek(seconds)`. The runtime, GSAP and fonts are copied into each preview from inside the app; nothing is fetched.
 - [ ] **Step 3: Prove scale 2** for all three shapes. If HyperFrames' presets have no square, draw at twice the device scale instead, and say so in the report.
 - [ ] **Step 4: Add the engine handlers** to the helper, with `helper/ping`. An unknown engine is refused by name. The helper sets the no-tracking switches before HyperFrames loads.
-- [ ] **Step 5: Implement `commands/graphics.rs`** as "Making a graphic" in `commands.md` says. `copy_graphic_for_clip` copies only when another clip uses the graphic.
+- [ ] **Step 5: Implement `commands/graphics.rs`** as "Making a graphic" in `commands.md` says. `copy_graphic` makes the copy's folder and adds it to the open project. The screens call it before a hand edit when another clip uses the same graphic, then send `setClipGraphic` and the change in one request, so that one undo takes back both.
 - [ ] **Step 6: Ship it:** `prepare-runtime.mjs` puts the plugin and only its production packages in `runtime/`, without any browser. No path in it is over 150 characters. Record the installer's size.
 - [ ] **Step 7: Check `npm audit`'s findings** against what the plugin can reach, and list each with a verdict in `docs/notes/hyperframes-audit.md`.
 - [ ] **Step 8: Run everything. Commit.**
