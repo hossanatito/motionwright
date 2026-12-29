@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use mw_project::{
     Clip, ClipId, ClipSource, Disk, Edit, EditError, EditRequest, EngineRef, FORMAT_VERSION, Fit,
-    FrameRate, Frames, Graphic, GraphicId, Setting, TrackId, is_same_file,
+    FrameRate, Frames, Graphic, GraphicId, Setting, TrackId, is_same_file, patiently,
 };
 use mw_runtime::{Helper, HelperError};
 use serde::{Deserialize, Serialize};
@@ -439,16 +439,13 @@ fn flush_files(disk: &dyn Disk, folder: &Path, closed: &CancellationToken) -> io
             let mut writable = permissions.clone();
             #[expect(clippy::permissions_set_readonly_false, reason = "only on Windows")]
             writable.set_readonly(false);
-            fs::set_permissions(&path, writable)?;
-            disk.flush(&File::options().write(true).open(&path)?)?;
-            fs::set_permissions(&path, permissions)?;
+            patiently(|| fs::set_permissions(&path, writable.clone()))?;
+            disk.flush(&patiently(|| File::options().write(true).open(&path))?)?;
+            patiently(|| fs::set_permissions(&path, permissions.clone()))?;
         } else {
-            disk.flush(
-                &File::options()
-                    .read(true)
-                    .write(cfg!(windows))
-                    .open(&path)?,
-            )?;
+            let mut options = File::options();
+            options.read(true).write(cfg!(windows));
+            disk.flush(&patiently(|| options.open(&path))?)?;
         }
     }
     Ok(())
@@ -1183,6 +1180,34 @@ mod tests {
         );
         assert_eq!(disk.written.load(Ordering::SeqCst), 1);
         assert_eq!(test.folders(), before);
+    }
+
+    /// As a virus scanner does with a file that was just written.
+    #[cfg(windows)]
+    #[test]
+    fn files_that_another_program_holds_for_a_moment_are_flushed() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let folder = tempfile::tempdir().unwrap();
+        for readonly in [false, true] {
+            let file = folder.path().join(format!("{readonly}.html"));
+            fs::write(&file, "page").unwrap();
+            let mut permissions = fs::metadata(&file).unwrap().permissions();
+            permissions.set_readonly(readonly);
+            fs::set_permissions(&file, permissions).unwrap();
+            let held = File::options().read(true).share_mode(0).open(&file);
+            let held = held.unwrap();
+            let letting_go = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                drop(held);
+            });
+            flush_files(&RealDisk, folder.path(), &CancellationToken::new()).unwrap();
+            letting_go.join().unwrap();
+            assert_eq!(
+                fs::metadata(&file).unwrap().permissions().readonly(),
+                readonly
+            );
+        }
     }
 
     /// A link to a folder. On Windows a junction, which needs no special right.

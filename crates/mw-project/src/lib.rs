@@ -21,7 +21,7 @@ mod validate;
 
 pub use apply::{Document, EditError, apply};
 #[doc(hidden)]
-pub use disk::Disk;
+pub use disk::{Disk, patiently};
 pub use edit::{Edit, EditRequest};
 pub use graphic::{
     ChoiceOption, EngineRef, Graphic, Setting, SettingGroup, SettingKind, SettingValue,
