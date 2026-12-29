@@ -1,4 +1,4 @@
-import { copyFile, mkdir, readdir, writeFile } from "node:fs/promises";
+import { link, mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { launchChrome, openPreview } from "@motionwright/engine-api/conformance";
 import type { Browser } from "puppeteer-core";
@@ -29,8 +29,12 @@ beforeAll(async () => {
   }
 });
 afterAll(async () => {
-  await browser?.close();
-  await project.remove();
+  // The pictures are large, so they go even if Chrome cannot be closed.
+  try {
+    await browser?.close();
+  } finally {
+    await project?.remove();
+  }
 });
 
 interface Parts {
@@ -39,12 +43,14 @@ interface Parts {
   script?: string;
 }
 
-/** A graphic a second long with this in it, and the two pictures beside it. */
+/** A graphic a second long with this in it, and beside it whichever of the pictures it names. */
 async function newGraphic(name: string, { body = "", css = "", script = "" }: Parts) {
   const folder = join(project.root, "graphics", name);
   await mkdir(join(folder, "src"), { recursive: true });
   for (const picture of Object.keys(PICTURES)) {
-    await copyFile(join(project.root, picture), join(folder, "src", picture));
+    if (![body, css, script].some((part) => part.includes(picture))) continue;
+    // Not a copy, as these take up most of the room that the tests need.
+    await link(join(project.root, picture), join(folder, "src", picture));
   }
   await writeFile(
     join(folder, "src", "index.html"),
@@ -116,7 +122,8 @@ async function drawAll(folder: string, frames: number[]) {
   await hyperframes.render(ctx, { ...request, ...range }, neverCancelled());
   const files = (await readdir(sequence)).sort();
 
-  const page = await openPreview(browser, await hyperframes.preparePreview(ctx, request), SIZE);
+  const prepared = await hyperframes.preparePreview(ctx, request);
+  const page = await openPreview(browser, prepared, SIZE);
   const drawn: { frame: number; render: Buffer; still: Buffer; preview: Buffer }[] = [];
   try {
     await page.waitForReady();
@@ -137,6 +144,7 @@ async function drawAll(folder: string, frames: number[]) {
     }
   } finally {
     await page.close();
+    await rm(prepared.root, { recursive: true, force: true });
   }
   return drawn;
 }
@@ -243,6 +251,17 @@ test.each([
       body: '<div id="a">',
       css: BAR,
       script: 'a.animate([{ left: "0%" }, { left: "90%" }], { duration: 1000, fill: "both" })',
+    },
+  ],
+  [
+    // It waits for Chrome to paint the layer, and then for two animation frames if that is not told.
+    "an effect that HyperFrames makes from a layer's own pixels",
+    {
+      body: `<div id="a" data-vfx-chain='{ "version": 1, "nodes": [{ "id": "wave", "type": "wave-warp", "params": { "height": 0 } }] }'>
+        <canvas layoutsubtree class="hf-vfx-src"><div class="hf-vfx-in"><p></p></div></canvas></div>`,
+      css: `.hf-vfx-src, .hf-vfx-in { position: absolute; width: 320px; height: 180px }
+        p { position: absolute; margin: 0; width: 32px; height: 100%; background: #0f0; animation: move 1s linear both }
+        @keyframes move { from { left: 0 } to { left: 288px } }`,
     },
   ],
   [
