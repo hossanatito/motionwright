@@ -177,8 +177,8 @@ async function load(host: Host, name: string): Promise<ArrayBuffer> {
   return answer.arrayBuffer();
 }
 
-/** How the files were answered since this was last asked. Not knowing it is no reason to stop a test. */
-const fileAnswers = (host: Host) => host.fileAnswers().catch((): FileAnswer[] => []);
+/** How the files were answered since this was last asked, or null when that cannot be known. That is no reason to stop a test. */
+const fileAnswers = (host: Host) => host.fileAnswers().catch((): FileAnswer[] | null => null);
 
 /** On a computer without a sound output, such as those that build the app, this is all of the click check that can run. */
 async function clickCheckProblem(clip: ArrayBuffer): Promise<string | null> {
@@ -343,7 +343,7 @@ async function playRun(test: Test, kind: RunKind, progress: Progress): Promise<R
 /** The extra part after the test. Whatever goes wrong in it is only noted, and apart from the test's own trouble. */
 async function jumpAbout(test: Test, progress: (share: number) => void): Promise<JumpTest> {
   const { host, stage, manifest } = test;
-  const result: JumpTest = { jumps: [], footage: null, files: [], problem: null };
+  const result: JumpTest = { jumps: [], footage: null, files: null, problem: null };
   const trouble: Trouble = { ...NO_TROUBLE };
   const stopWatching = watchWindow(trouble);
   try {

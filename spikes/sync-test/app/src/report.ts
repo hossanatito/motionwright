@@ -80,7 +80,7 @@ export interface RunResult extends Measured {
   stillCorrecting: boolean;
   /** What each video went through in the measured minute, and how its files were answered meanwhile. */
   videos: Partial<PerLayer<VideoAccount>>;
-  files: FileAnswer[];
+  files: FileAnswer[] | null;
   pictureChecks: PictureCheck[];
   playingChecks: PlayingCheck[];
   /** What broke, in words. Any entry fails the run. */
@@ -124,7 +124,7 @@ export const emptyRun = (problems: string[] = []): RunResult => ({
   steering: {},
   stillCorrecting: false,
   videos: {},
-  files: [],
+  files: null,
   pictureChecks: [],
   playingChecks: [],
   problems,

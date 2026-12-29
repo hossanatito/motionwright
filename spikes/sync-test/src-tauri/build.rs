@@ -12,6 +12,7 @@ fn main() {
         "machine_info",
         "capture",
         "save_report",
+        "file_answers",
         "finish",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(commands))

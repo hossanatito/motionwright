@@ -31,7 +31,7 @@ export interface JumpTest {
   jumps: Jump[];
   /** What the footage went through meanwhile. */
   footage: VideoAccount | null;
-  files: FileAnswer[];
+  files: FileAnswer[] | null;
   /** Why it could not be done, or not to the end. */
   problem: string | null;
 }

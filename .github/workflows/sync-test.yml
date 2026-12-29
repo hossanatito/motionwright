@@ -180,6 +180,10 @@ jobs:
           if (-not $finished) { throw 'The test did not end within 10 minutes.' }
           if (-not (Test-Path $report)) { throw "The test ended with $($test.ExitCode) and wrote no report." }
           if ($test.ExitCode -ne 0) { throw "The test wrote a report but ended with $($test.ExitCode)." }
+          $written = Get-Content $report -Raw | ConvertFrom-Json
+          foreach ($part in $written.runs.live, $written.runs.swapped, $written.jumpTest) {
+            if ($null -eq $part.files) { throw 'The report does not say how the files were answered.' }
+          }
 
       - name: Show the result
         if: always()

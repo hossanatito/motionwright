@@ -271,4 +271,31 @@ mod tests {
             "MotionWright sync test result 2.json"
         );
     }
+
+    /// Tauri refuses a command that is missing from either list, and only when the app runs.
+    #[test]
+    fn the_window_may_call_every_command() {
+        let (_, after) = include_str!("main.rs")
+            .split_once("generate_handler![")
+            .expect("the commands");
+        let (names, _) = after.split_once(']').expect("the end of the commands");
+        let names: Vec<_> = names
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(|name| name.rsplit("::").next().expect("a name"))
+            .collect();
+        assert!(!names.is_empty());
+        for name in names {
+            let permission = format!("\"allow-{}\"", name.replace('_', "-"));
+            assert!(
+                include_str!("../build.rs").contains(&format!("\"{name}\"")),
+                "build.rs does not name {name}"
+            );
+            assert!(
+                include_str!("../capabilities/default.json").contains(&permission),
+                "capabilities/default.json lacks {permission}"
+            );
+        }
+    }
 }

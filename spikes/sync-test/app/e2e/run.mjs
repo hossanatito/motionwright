@@ -159,7 +159,7 @@ const summary = ({ refreshHz, shownAt, window, build, startedAt, verdict, invali
   ...Object.fromEntries(
     Object.entries(runs).map(([name, { pictureChecks, playingChecks, offStretches: { first, ...stretches }, ...run }]) => [
       name,
-      { ...run, videos: Object.values(run.videos).map((video) => video.events.length), files: run.files.length, spreads: playingChecks.map((check) => check.spread).join(" "), different: pictureChecks.map((check) => check.differentShare).join(" "), offStretches: { ...stretches, first: first.slice(0, 5) } },
+      { ...run, videos: Object.values(run.videos).map((video) => video.events.length), files: run.files?.length, spreads: playingChecks.map((check) => check.spread).join(" "), different: pictureChecks.map((check) => check.differentShare).join(" "), offStretches: { ...stretches, first: first.slice(0, 5) } },
     ]),
   ),
   jumps: jumpTest && { problem: jumpTest.problem, times: jumpTest.jumps.map((jump) => [jump.loaded, jump.seekedMs, jump.firstFrameMs, jump.flowingMs].join(" ")) },
@@ -457,7 +457,7 @@ const checks = {
     assert.deepEqual(report.invalidReasons, []);
     for (const run of Object.values(report.runs)) {
       assert.ok(run.samples > 0);
-      assert.deepEqual(run.files, []);
+      assert.equal(run.files, null);
     }
     assert.ok(report.jumpTest.jumps.length > 0, JSON.stringify(report.jumpTest));
     assert.match(report.jumpTest.problem, /window was covered/);
