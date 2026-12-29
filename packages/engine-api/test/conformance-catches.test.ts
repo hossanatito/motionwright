@@ -21,9 +21,9 @@ const TESTS = {
 
 /**
  * For one engine, so that every engine added brings its own time. A test that hangs is given up
- * after 60 seconds, and there is time left to run the others and report them all.
+ * after 2 minutes, and there is time left to run the others and report them all.
  */
-const LIMIT = Object.keys(TESTS).length * 20_000;
+const LIMIT = Object.keys(TESTS).length * 20_000 + 60_000;
 
 const PASSED = Object.fromEntries(Object.keys(TESTS).map((key) => [key, "passed"]));
 

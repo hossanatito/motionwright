@@ -8,13 +8,15 @@ import { type Fault, ScriptFaults } from "./faults.ts";
 import { type Job, throwIfCancelled } from "./job.ts";
 import { Loading } from "./loading.ts";
 import { ENTRY, fileInside } from "./page.ts";
+import { Patience } from "./patience.ts";
 import { ADDRESS, GraphicFault, type PageProblem, PlainError, pathOf } from "./problems.ts";
 
 /** What page/start.js offers in every page. */
 export interface GraphicPage {
   motionwright: {
     problems: PageProblem[];
-    ready(limit: number): Promise<PageProblem | undefined>;
+    ready(): Promise<PageProblem | undefined>;
+    giveUp(message?: string): void;
     length(): number;
     show(frame: number): Promise<PageProblem | undefined>;
     variables(): string | null;
@@ -22,10 +24,12 @@ export interface GraphicPage {
   };
 }
 
-/** How long a graphic may take to load, and then to get ready, in milliseconds. */
-const LOAD_LIMIT = 15_000;
-/** How long one frame may take. The page gives itself less, as its own answer says more. */
-const FRAME_LIMIT = 20_000;
+/** A graphic that is ready to be drawn. */
+export interface OpenGraphic {
+  page: Page;
+  faults: ScriptFaults;
+  patience: Patience;
+}
 
 /** The same rules the app gives a preview: everything from the graphic's own folder, no more. */
 const POLICY = [
@@ -87,32 +91,41 @@ export async function withGraphic<T>(
   job: Job,
   root: string,
   { size, scale = 1 }: Pick<GraphicTarget, "size" | "scale">,
-  use: (page: Page, faults: ScriptFaults) => Promise<T>,
+  use: (graphic: OpenGraphic) => Promise<T>,
 ): Promise<T> {
   throwIfCancelled(job.signal);
   const loading = new Loading((text) => ctx.logGraphic(text));
+  const patience = new Patience(ctx, job.signal, loading);
+  job.signal.addEventListener("abort", () => loading.end());
   // Chrome is ended by the signal and never asked to close, since on Windows it can agree to and
   // then stay. Nothing is lost, as its profile is thrown away.
-  const launching = puppeteer.launch({
+  const starting = puppeteer.launch({
     executablePath: ctx.chromePath,
     signal: job.signal,
     userDataDir: join(job.folder, "chrome"),
     // Nothing uses the first page, and a Chrome that ends during this wait is not noticed.
     waitForInitialPage: false,
+    // `patience` gives up instead, after longer.
+    timeout: 0,
     args: [...NO_NETWORK, ...SAME_EACH_TIME],
     logger: loading.logger,
   });
-  const browser = await launching.catch((error) => {
+  const launching = starting.catch((error) => {
     if (!job.signal.aborted) {
       ctx.log(`Chrome did not start: ${ctx.chromePath}`);
       ctx.logGraphic(String(error));
     }
     throw new PlainError("Chrome did not start, so the graphic could not be drawn.");
   });
-  const ended = programEnd(browser.process() as ChildProcess);
-  job.programs.push(ended);
+  const ended = launching.then((browser) => programEnd(browser.process() as ChildProcess));
+  // It ends by itself if it never starts.
+  job.programs.push(ended.catch(() => {}));
+  const browser = await patience.wait(launching, { during: "starting Chrome" });
+  // Puppeteer would give up on a new page after 30 seconds.
+  const waitForTarget = browser.waitForTarget.bind(browser);
+  browser.waitForTarget = (found, options) => waitForTarget(found, { timeout: 0, ...options });
 
-  const work = async () => {
+  const openEmptyPage = async () => {
     const page = await browser.newPage();
     await page.setViewport({ ...size, deviceScaleFactor: scale });
     page.on("console", (message) => {
@@ -124,54 +137,34 @@ export async function withGraphic<T>(
     page.on("pageerror", (error) => {
       ctx.logGraphic(`${error instanceof Error ? (error.stack ?? error) : error}`);
     });
-    const unanswered = new Set<HTTPRequest>();
     page.on("request", async (request) => {
-      unanswered.add(request);
       // A page that is going away can no longer be answered, which is no trouble.
       await answer(root, request).catch(() => request.abort().catch(() => {}));
-      unanswered.delete(request);
-      loading.answer(request.url());
+      if (request.isInterceptResolutionHandled()) loading.answer(request.url());
     });
-    const late = () => {
-      // It may well be why the page is stuck, and says more than that it is.
-      const [fault] = faults.known;
-      if (fault) return fault.problem;
-      const [request] = unanswered;
-      return request
-        ? `The file "${pathOf(request.url())}" took too long to load.`
-        : "The graphic did not finish loading. One of its scripts may never end.";
-    };
-    const inLoadTime = async <S>(step: Promise<S>, limit: number, during: string): Promise<S> => {
-      let isLate = false;
-      const why = () => {
-        isLate = true;
-        return late();
-      };
-      try {
-        return await inTime(step, limit, why);
-      } finally {
-        if (isLate) {
-          ctx.log(await loading.report(page, during, faults.known.length));
-          loading.end();
-        }
-      }
-    };
-    await inLoadTime(page.goto(ADDRESS + ENTRY, { timeout: 0 }), LOAD_LIMIT, "opening its page");
-    const problem = await inLoadTime(
-      page.evaluate(
-        (limit) => (globalThis as unknown as GraphicPage).motionwright.ready(limit),
-        LOAD_LIMIT,
-      ),
-      // The page's own answer says more.
-      LOAD_LIMIT + 1000,
-      "getting ready to be drawn",
+    return { page, faults };
+  };
+  const work = async () => {
+    const opened = patience.wait(openEmptyPage(), { during: "opening an empty page" });
+    const { page, faults } = await opened;
+    patience.watch(page, faults);
+    // A fault that is known may well be why the page is stuck, and says more than that it is.
+    const late = () =>
+      faults.known[0]?.problem ??
+      "The graphic did not finish loading. One of its scripts may never end.";
+    loading.start();
+    const opening = page.goto(ADDRESS + ENTRY, { timeout: 0 });
+    await patience.wait(opening, { during: "opening its page", late });
+    const problem = await patience.wait(
+      page.evaluate(() => (globalThis as unknown as GraphicPage).motionwright.ready()),
+      { during: "getting ready to be drawn", late, canGiveUp: true },
     );
     // Of a script that failed, Chrome knows more than the page does.
-    const asking = () => inLoadTime(faults.all(), LOAD_LIMIT, "telling which script failed");
+    const asking = () =>
+      patience.wait(faults.all(), { during: "telling which script failed", late });
     const [fault] = problem?.kind === "script" ? await asking() : [];
-    loading.end();
     if (problem) throw new GraphicFault(fault?.problem ?? problem);
-    return use(page, faults);
+    return use({ page, faults, patience });
   };
   const gone = async () => {
     await ended;
@@ -187,16 +180,19 @@ export async function withGraphic<T>(
 }
 
 /** Fails if a script has failed already, even if the graphic can be drawn without it. */
-export async function checkStart(faults: ScriptFaults): Promise<void> {
-  const late = () => "The graphic stopped answering. One of its scripts may never end.";
-  stopFor(await inTime(faults.thrown(), FRAME_LIMIT, late));
+export async function checkStart({ faults, patience }: OpenGraphic): Promise<void> {
+  const during = "telling whether a script failed";
+  stopFor(await patience.wait(faults.thrown(), { during, late: () => NO_ANSWER }));
 }
 
 /** Fails if a script has failed that no `drawFrame` stopped for. `frame` was the last one drawn. */
-export async function checkEnd(faults: ScriptFaults, frame: number): Promise<void> {
-  const [fault] = await inTime(faults.all(), FRAME_LIMIT, () => tooLong(frame));
+export async function checkEnd({ faults, patience }: OpenGraphic, frame: number): Promise<void> {
+  const during = "telling whether a script failed";
+  const [fault] = await patience.wait(faults.all(), { during, late: () => tooLong(frame) });
   stopFor(fault);
 }
+
+export const NO_ANSWER = "The graphic stopped answering. One of its scripts may never end.";
 
 function stopFor(fault: Fault | undefined): void {
   if (!fault) return;
@@ -216,43 +212,26 @@ const tooLong = (frame: number) =>
  */
 export async function drawFrame(
   ctx: EngineContext,
-  page: Page,
-  faults: ScriptFaults,
+  { page, faults, patience }: OpenGraphic,
   frame: number,
   { fast }: { fast: boolean },
 ): Promise<Uint8Array> {
-  const draw = async () => {
-    faults.during = `Frame ${frame} could not be drawn.`;
-    const problem = await page.evaluate(
-      (n) => (globalThis as unknown as GraphicPage).motionwright.show(n),
-      frame,
-    );
-    if (problem) {
-      ctx.logGraphic(problem.message);
-      throw new GraphicFault(problem);
-    }
-    stopFor(await faults.thrown());
-    return page.screenshot({ omitBackground: true, optimizeForSpeed: fast });
-  };
-  return inTime(draw(), FRAME_LIMIT, () => tooLong(frame));
-}
-
-/** Gives up on a page that is stuck, as in a loop that never ends. */
-export async function inTime<T>(
-  step: Promise<T>,
-  limit: number,
-  why: () => string | PageProblem,
-): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      const said = why();
-      reject(
-        new GraphicFault(typeof said === "string" ? { kind: "graphic", message: said } : said),
-      );
-    }, limit);
-  });
-  return Promise.race([step, late]).finally(() => clearTimeout(timer));
+  patience.restart("draw");
+  faults.during = `Frame ${frame} could not be drawn.`;
+  const late = () => tooLong(frame);
+  const drawing = page.evaluate(
+    (n) => (globalThis as unknown as GraphicPage).motionwright.show(n),
+    frame,
+  );
+  const during = "drawing a frame";
+  const problem = await patience.wait(drawing, { during, late, canGiveUp: true });
+  if (problem) {
+    ctx.logGraphic(problem.message);
+    throw new GraphicFault(problem);
+  }
+  stopFor(await patience.wait(faults.thrown(), { during, late }));
+  const picture = page.screenshot({ omitBackground: true, optimizeForSpeed: fast });
+  return patience.wait(picture, { during: "taking a picture of a frame", late, isChromes: true });
 }
 
 /** Answers a request with a file from `root`, and refuses all others. */

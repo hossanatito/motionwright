@@ -74,14 +74,14 @@ async function drawFrames(
 ): Promise<void> {
   const root = join(job.folder, "page");
   await buildPage(ctx, root, target);
-  await withGraphic(ctx, job, root, target, async (page, faults) => {
+  await withGraphic(ctx, job, root, target, async (graphic) => {
     // `describe` sees only the default values, so a script that fails with these is news.
-    await checkStart(faults);
+    await checkStart(graphic);
     for (let frame = from; frame < to; frame++) {
       throwIfCancelled(job.signal);
-      await take(await drawFrame(ctx, page, faults, frame, { fast }));
+      await take(await drawFrame(ctx, graphic, frame, { fast }));
     }
-    await checkEnd(faults, to - 1);
+    await checkEnd(graphic, to - 1);
   });
 }
 

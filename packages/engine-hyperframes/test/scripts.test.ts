@@ -12,7 +12,7 @@ import { FRAME_RATE, neverCancelled, newProject, run } from "./tools.ts";
 // Which trouble in a graphic's scripts stops the work, and which does not. A graphic that draws well
 // must not be refused, and one that has failed must not end up in a video.
 
-vi.setConfig({ testTimeout: 120_000, hookTimeout: 60_000 });
+vi.setConfig({ testTimeout: 180_000, hookTimeout: 120_000 });
 
 const SIZE = { width: 320, height: 180 };
 

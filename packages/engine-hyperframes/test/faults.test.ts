@@ -3,15 +3,26 @@ import { existsSync } from "node:fs";
 import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { EngineContext, RenderRequest } from "@motionwright/engine-api";
+import { launchChrome, openPreview } from "@motionwright/engine-api/conformance";
 import type { Browser } from "puppeteer-core";
-import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import { hyperframes } from "../src/index.ts";
-import { neverCancelled, newProject } from "./tools.ts";
+import { LIMITS } from "../src/patience.ts";
+import { neverCancelled, newProject, readPixels, run } from "./tools.ts";
 
 // Faults on the machine rather than in a graphic: programs that do not stop, and busy files. The
 // same ones that `packages/engine-api/test/plain-engine.test.ts` tries on the example engine.
 
-vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+vi.setConfig({ testTimeout: 180_000, hookTimeout: 180_000 });
+
+const TOO_BUSY =
+  /^The computer was too busy to load the graphic in time\. The graphic itself is probably all right\./;
+const ENDLESS = "The graphic did not finish loading. One of its scripts may never end.";
+/** What the limits are when a test does not make them shorter. */
+const REAL_LIMITS = { ...LIMITS };
+/** A graphic has less time than something `LATE` takes to come, in milliseconds. */
+const SHORT = { graphic: 5000, computer: 60_000 };
+const LATE = 8000;
 
 const { chrome, disk, ffmpeg } = vi.hoisted(() => ({
   chrome: {
@@ -24,10 +35,13 @@ const { chrome, disk, ffmpeg } = vi.hoisted(() => ({
     last: undefined as Browser | undefined,
     /** Whether one has been asked to start. */
     asked: false,
+    /** Whether it cannot tell how much of the processor its programs use. */
+    cannotMeasure: false,
   },
   /**
    * While `busy`, nothing can be deleted. The file `slow` takes a moment to begin to be written.
-   * One whose name ends in `silent` is never read, and `asked` is told of each before it is read.
+   * One whose name ends in `silent` is not read once Chrome runs, or only `late` milliseconds later
+   * if that is not 0. `asked` is told of each before it is read.
    * `full` names what fails for lack of room.
    */
   disk: {
@@ -35,6 +49,7 @@ const { chrome, disk, ffmpeg } = vi.hoisted(() => ({
     slow: "",
     begun: () => {},
     silent: "",
+    late: 0,
     asked: (_file: string) => {},
     full: "",
   },
@@ -67,11 +82,12 @@ vi.mock("node:fs/promises", async (original) => {
       }
       await real.writeFile(...args);
     },
-    readFile: (...args: Parameters<typeof real.readFile>) => {
+    readFile: async (...args: Parameters<typeof real.readFile>) => {
       disk.asked(String(args[0]));
-      return disk.silent && String(args[0]).endsWith(disk.silent)
-        ? new Promise(() => {})
-        : real.readFile(...args);
+      if (chrome.last && disk.silent && String(args[0]).endsWith(disk.silent)) {
+        await new Promise((done) => disk.late && setTimeout(done, disk.late));
+      }
+      return real.readFile(...args);
     },
   };
 });
@@ -104,7 +120,11 @@ vi.mock("puppeteer-core", async (original) => {
     if (chrome.ignores === "page" || immortal) browser.newPage = () => new Promise(() => {});
     if (chrome.ignores === "close") {
       const close = browser.close.bind(browser);
-      browser.close = () => new Promise((done) => setTimeout(() => done(close()), 8000));
+      browser.close = () => new Promise((done) => setTimeout(() => done(close()), 60_000));
+    }
+    if (chrome.cannotMeasure) {
+      const send = async () => ({ processInfo: [{ type: "renderer", id: 1 }] });
+      browser.target = () => ({ createCDPSession: async () => ({ send }) }) as never;
     }
     chrome.last = browser;
     return browser;
@@ -137,9 +157,12 @@ afterEach(() => {
   chrome.ignores = "";
   chrome.last = undefined;
   chrome.asked = false;
+  chrome.cannotMeasure = false;
   disk.busy = false;
   disk.slow = "";
   disk.silent = "";
+  disk.late = 0;
+  Object.assign(LIMITS, REAL_LIMITS);
   disk.asked = () => {};
   disk.full = "";
   ffmpeg.stuck = false;
@@ -225,7 +248,7 @@ test.each(["start", "page"] as const)(
       chrome.asked = false;
       const cancel = new AbortController();
       const working = work(cancel.signal);
-      await vi.waitUntil(() => (ignores === "page" ? chrome.last : chrome.asked), 30_000);
+      await vi.waitUntil(() => (ignores === "page" ? chrome.last : chrome.asked), 90_000);
       cancel.abort();
       const stopped = { name: "RenderCancelled", stopped: true };
       expect(await outcome(working, 5000)).toMatchObject(stopped);
@@ -241,7 +264,8 @@ test("a Chrome that will not close when asked is ended, and not waited for", asy
     lastFrame = performance.now();
   };
   await hyperframes.render(ctx, request, { ...neverCancelled(), progress });
-  expect(performance.now() - lastFrame).toBeLessThan(5000);
+  // Less than Chrome takes to close, with room for a computer that stands still for a while.
+  expect(performance.now() - lastFrame).toBeLessThan(50_000);
   expect(chromeEnded()).toBe(true);
 });
 
@@ -258,7 +282,7 @@ test.each(["stop", "everything"] as const)(
       const working = work(cancel.signal);
       try {
         // Cancelled any sooner, the work would end by itself before it needs Chrome.
-        await vi.waitUntil(() => (ignores === "stop" ? chrome.last : chrome.asked), 30_000);
+        await vi.waitUntil(() => (ignores === "stop" ? chrome.last : chrome.asked), 90_000);
         disk.busy = true;
         cancel.abort();
         const running = { name: "RenderCancelled", stopped: false };
@@ -308,7 +332,7 @@ test("work that nobody cancelled waits longer for its files, until somebody does
   // What had to be left goes when the next job comes.
   disk.busy = false;
   await hyperframes.describe(ctx, request);
-  await vi.waitFor(async () => expect(await jobFolders()).toEqual([]), 10_000);
+  await vi.waitFor(async () => expect(await jobFolders()).toEqual([]), 60_000);
 });
 
 test("a still cancelled while its file is being written leaves no file, then or later", async () => {
@@ -322,7 +346,7 @@ test("a still cancelled while its file is being written leaves no file, then or 
   expect(existsSync(output)).toBe(false);
 });
 
-test("a picture that does not come in time stops the work and is named", async () => {
+test("a frame waits for a picture that comes late, and not for one that never comes", async () => {
   // Shown for the first time on frame 5, by its own path and by a setting.
   const show = (path: string) => (source: string) =>
     source.replace(' data-var-src="logo"', "").replace(
@@ -335,29 +359,39 @@ test("a picture that does not come in time stops the work and is named", async (
   const logo = "media/slow logo.png";
   await mkdir(join(project.root, "media"));
   await writeFile(join(project.root, logo), "a picture");
-  for (const [silent, folder, name] of [
-    ["50%.png", await project.changedGraphic("silent", show("50%.png")), "50%.png"],
-    ["0.png", await project.changedGraphic("setting", show("motionwright/pictures/0.png")), logo],
+  for (const [silent, folder] of [
+    ["50%.png", await project.changedGraphic("silent", show("50%.png"))],
+    ["0.png", await project.changedGraphic("setting", show("motionwright/pictures/0.png"))],
   ] as const) {
     await writeFile(join(folder, "src", "50%.png"), "a picture");
     disk.silent = silent;
     const output = join(project.root, "silent.mov");
     const values = { logo };
-    const early = { ...request, folder, output, to: 4, values: {} };
-    await hyperframes.render(ctx, early, neverCancelled());
-    const render = hyperframes.render(ctx, { ...early, to: 10, values }, neverCancelled());
-    await expect(render).rejects.toThrow(new RegExp(`picture "${name}" took too long to load`));
+    const whole = { ...request, folder, output, values };
+    Object.assign(LIMITS, SHORT);
+    disk.late = LATE;
+    const late = hyperframes.render(ctx, whole, neverCancelled());
+    await expect(late).resolves.toEqual({ frames: 10 });
+
+    LIMITS.computer = LATE;
+    disk.late = 0;
+    const never = hyperframes.render(ctx, whole, neverCancelled());
+    await expect(never).rejects.toThrow(/^The computer was too busy to draw the graphic in time\./);
     expect(existsSync(output)).toBe(false);
+    expect(project.logged.join("\n")).toContain("while drawing a frame");
+    expect(project.graphicLogged.join("\n")).toContain(silent);
   }
 });
 
-test("a file that does not come in time stops the graphic from loading and is named", async () => {
+test("the log says how far a graphic got when one of its files never comes", async () => {
   disk.silent = "slow.png";
+  LIMITS.computer = LATE;
   const folder = await project.changedGraphic("never loads", (source) =>
     source.replace('<img id="logo"', '<img src="slow.png" /><img id="logo"'),
   );
   await writeFile(join(folder, "src", "slow.png"), "a picture");
-  const found = await hyperframes.describe(ctx, { folder, frameRate: request.frameRate });
+  const describing = hyperframes.describe(ctx, { folder, frameRate: request.frameRate });
+  await expect(describing).rejects.toThrow(TOO_BUSY);
   // The log says how far it got, without the names of the graphic's files.
   const log = project.logged.join("\n");
   expect(log).toMatch(/did not load in time/);
@@ -371,22 +405,232 @@ test("a file that does not come in time stops the graphic from loading and is na
   expect(log).toContain("0 held more than once");
   expect(log).toContain("Chrome's network part answers");
   expect(log).toMatch(/This is Chrome\/\d+\.|This is HeadlessChrome\/\d+\./);
+  expect(log).toMatch(/after 0\.\d s of its own time and [89]\.\d s of the computer's/);
+  expect(log).toMatch(/The page was asked for after \d+\.\d s/);
   expect(log).not.toContain("slow.png");
-  const message = 'The file "slow.png" took too long to load.';
-  expect(found).toEqual({ settings: [], problems: [{ severity: "error", message }] });
+  expect(project.graphicLogged.join("\n")).toContain("slow.png");
 });
 
 test("a page that gives odd answers does not change what the user is told", async () => {
   disk.silent = "slow.png";
+  LIMITS.computer = LATE;
   const odd = `Object.defineProperty(document, "readyState", { get() { const a = {}; a.a = a; return a } })`;
   const folder = await project.changedGraphic("odd", (source) =>
     source.replace("<head>", `<head><script>${odd}</script><img src="slow.png" />`),
   );
   await writeFile(join(folder, "src", "slow.png"), "a picture");
-  const found = await hyperframes.describe(ctx, { folder, frameRate: request.frameRate });
-  const message = 'The file "slow.png" took too long to load.';
-  expect(found).toEqual({ settings: [], problems: [{ severity: "error", message }] });
+  const describing = hyperframes.describe(ctx, { folder, frameRate: request.frameRate });
+  await expect(describing).rejects.toThrow(TOO_BUSY);
   expect(project.logged.join("\n")).toContain("The page cannot be asked");
+});
+
+// A disk that is busy with other work can hold everything up for most of a minute.
+describe("a computer that is slow for a while", () => {
+  const FIRST = "<head>";
+  const described = async (name: string, head = "") => {
+    const folder = await project.changedGraphic(name, (source) =>
+      source.replace(FIRST, `${FIRST}${head}`),
+    );
+    await writeFile(join(folder, "src", "more.js"), "window.more = true;");
+    return hyperframes.describe(ctx, { folder, frameRate: request.frameRate });
+  };
+  const MORE = '<script src="more.js"></script>';
+  const FAULT = { settings: [], problems: [{ severity: "error", message: ENDLESS }] };
+
+  test.each([
+    ["page", "index.html"],
+    ["file", "more.js"],
+  ])("does not stop a good graphic whose %s comes late", async (what, silent) => {
+    Object.assign(LIMITS, SHORT);
+    Object.assign(disk, { silent, late: LATE });
+    expect(await described(`late ${what}`, MORE)).toMatchObject({ length: 90, problems: [] });
+  });
+
+  test.each([
+    ["page", "index.html"],
+    ["file", "more.js"],
+  ])("is what is to blame when the %s never comes, and not the graphic", async (what, silent) => {
+    LIMITS.computer = LATE;
+    disk.silent = silent;
+    await expect(described(`no ${what}`, MORE)).rejects.toThrow(TOO_BUSY);
+  });
+
+  test("is not to blame for a script that never ends", async () => {
+    Object.assign(LIMITS, SHORT);
+    Object.assign(disk, { silent: "index.html", late: LATE });
+    expect(await described("late endless", "<script>for (;;);</script>")).toEqual(FAULT);
+  });
+
+  test("is not to blame for it either where Chrome cannot tell what a page uses", async () => {
+    Object.assign(LIMITS, SHORT);
+    chrome.cannotMeasure = true;
+    expect(await described("not measured", "<script>for (;;);</script>")).toEqual(FAULT);
+  });
+
+  test("does not hold up a render for ever, but it may be a little slow in every frame", async () => {
+    Object.assign(LIMITS, { ...SHORT, render: 5000 });
+    disk.silent = "slow.png";
+    const folder = await project.changedGraphic("slow frames", (source) =>
+      source.replace(
+        "const { side,",
+        `addEventListener("hf-seek", ({ detail }) => {
+          card.style.background = \`url("slow.png?\${detail.time}")\`;
+        });
+        const { side,`,
+      ),
+    );
+    await writeFile(join(folder, "src", "slow.png"), "a picture");
+    let drawn = 0;
+    const progress = (done: number) => {
+      drawn = done;
+    };
+    const render = (late: number) => {
+      disk.late = late;
+      const job = { ...neverCancelled(), progress };
+      return hyperframes.render(ctx, { ...request, folder, to: 4 }, job);
+    };
+    await expect(render(2500)).resolves.toEqual({ frames: 4 });
+    // Each comes well within the time that the computer has for one frame.
+    await expect(render(LATE)).rejects.toThrow(
+      /^The computer was too busy to draw the graphic in time\./,
+    );
+    expect(drawn).toBeGreaterThan(0);
+    expect(drawn).toBeLessThan(4);
+  });
+
+  // The page takes no file while a script runs, not even the rest of itself.
+  test("is not to blame for a file that a script which never ends keeps out", async () => {
+    Object.assign(LIMITS, SHORT);
+    const head = '<img src="more.js" /><script>for (;;);</script>';
+    expect(await described("kept out", head)).toEqual(FAULT);
+  });
+
+  test("is not to blame for a page that asks for one file after another", async () => {
+    Object.assign(LIMITS, SHORT);
+    const head = `<script>
+      let count = 0;
+      const next = () => {
+        const more = document.createElement("script");
+        more.src = "more.js?" + count++;
+        more.onload = next;
+        document.head.append(more);
+      };
+      next();
+    </script>`;
+    expect(await described("one after another", head)).toEqual(FAULT);
+  });
+
+  // Chrome reads no more of it than it needs for now, and so never says that it has come.
+  test("is not to blame for a long sound beside something that never comes", async () => {
+    Object.assign(LIMITS, SHORT);
+    const head = '<audio src="long.wav" preload="auto"></audio>';
+    const folder = await project.changedGraphic("sound", (source) =>
+      source.replace(FIRST, `${FIRST}${head}<script>window.__hfTimelinesBuilding = true</script>`),
+    );
+    await run(ctx.ffmpegPath, [
+      ...["-v", "error", "-f", "lavfi", "-i", "sine=r=48000:d=120", "-ac", "2"],
+      join(folder, "src", "long.wav"),
+    ]);
+    const message = "The graphic did not get ready to be drawn in time.";
+    const found = await hyperframes.describe(ctx, { folder, frameRate: request.frameRate });
+    expect(found).toEqual({ settings: [], problems: [{ severity: "error", message }] });
+  });
+
+  test("does not hold up a cancel", async () => {
+    disk.silent = "index.html";
+    for (const work of works) {
+      chrome.last = undefined;
+      const cancel = new AbortController();
+      const asked = new Promise<void>((done) => {
+        disk.asked = (file) => {
+          if (chrome.last && file.endsWith("index.html")) done();
+        };
+      });
+      const working = work(cancel.signal);
+      await asked;
+      cancel.abort();
+      const stopped = { name: "RenderCancelled", stopped: true };
+      expect(await outcome(working, 5000)).toMatchObject(stopped);
+    }
+  });
+
+  test("does not stop a preview whose file comes late", async () => {
+    const folder = await project.changedGraphic("late preview", (source) =>
+      source.replace(FIRST, `${FIRST}<img src="slow.png" />`),
+    );
+    await writeFile(join(folder, "src", "slow.png"), "a picture");
+    const browser = await launchChrome(ctx.chromePath);
+    try {
+      const { size } = request;
+      const prepared = await hyperframes.preparePreview(ctx, { ...request, folder });
+      // More than the graphic's own time in page/preview.js, which a test cannot change.
+      const hold = (path: string) =>
+        path.includes("slow.png")
+          ? new Promise<void>((done) => setTimeout(done, 18_000))
+          : undefined;
+      const preview = await openPreview(browser, prepared, size, { hold });
+      await preview.waitForReady();
+      expect(await preview.events()).toEqual([{ type: "ready", length: 90 }]);
+      await preview.close();
+    } finally {
+      await browser.close();
+    }
+  });
+
+  // Once a script is known to run, only Chrome's main program can tell that it has ended.
+  test.skipIf(process.platform === "win32")(
+    "does not stop a good graphic whose script works for long as Chrome stands still",
+    async () => {
+      Object.assign(LIMITS, { ...SHORT, graphic: 12_000 });
+      // The page's own clock stands still, so the script goes by the browser's.
+      const script = `<script>
+        console.warn("working");
+        const { now } = motionwright.browser;
+        for (const end = now() + 8000; now() < end; );
+      </script>`;
+      const describing = described("works for long", script);
+      await vi.waitUntil(() => project.graphicLogged.some((line) => line.includes("working")), {
+        timeout: 90_000,
+      });
+      const wait = (time: number) => new Promise((done) => setTimeout(done, time));
+      await wait(5000);
+      const main = chrome.last?.process()?.pid ?? 0;
+      expect(main).toBeGreaterThan(0);
+      process.kill(main, "SIGSTOP");
+      await wait(16_000);
+      goOn(main);
+      expect(await describing).toMatchObject({ length: 90, problems: [] });
+    },
+  );
+
+  // Windows has no signal that makes a program stand still.
+  test.skipIf(process.platform === "win32")("does not stop a good render", async () => {
+    Object.assign(LIMITS, SHORT);
+    let frozen: number[] = [];
+    let resumed = new Promise<void>(() => {});
+    const progress = async (done: number) => {
+      if (done !== 5) return;
+      const session = await chrome.last?.target().createCDPSession();
+      const { processInfo } = (await session?.send("SystemInfo.getProcessInfo")) ?? {
+        processInfo: [],
+      };
+      frozen = processInfo.filter(({ type }) => type === "renderer").map(({ id }) => id);
+      for (const id of frozen) process.kill(id, "SIGSTOP");
+      resumed = new Promise((done) => setTimeout(done, LATE)).then(() => {
+        for (const id of frozen) goOn(id);
+      });
+    };
+    const output = join(project.root, "slow frames");
+    const range = { ...request, to: 40, format: "png-sequence", output } as const;
+    const render = hyperframes.render(ctx, range, { ...neverCancelled(), progress });
+    await expect(render).resolves.toEqual({ frames: 40 });
+    expect(frozen).not.toEqual([]);
+    await resumed;
+    // Asking Chrome what its programs do must not take the transparency from the frames after that.
+    const [last] = (await readdir(output)).sort().slice(-1);
+    const pixels = await readPixels(ctx, join(output, last ?? ""), request.size.width);
+    expect(pixels.at(1, 1)).toEqual([0, 0, 0, 0]);
+  });
 });
 
 // Windows has no signal that makes a program stand still.
@@ -403,21 +647,27 @@ test.skipIf(process.platform === "win32")(
       frozen = networkPartOf(chrome.last);
       process.kill(frozen, "SIGSTOP");
     };
+    LIMITS.computer = LATE;
     try {
-      const found = await hyperframes.describe(ctx, { folder, frameRate: request.frameRate });
-      expect(found.problems).toMatchObject([{ message: expect.stringMatching(/did not finish/) }]);
+      const describing = hyperframes.describe(ctx, { folder, frameRate: request.frameRate });
+      await expect(describing).rejects.toThrow(TOO_BUSY);
     } finally {
-      try {
-        if (frozen) process.kill(frozen, "SIGCONT");
-      } catch {
-        // It has ended with its Chrome.
-      }
+      if (frozen) goOn(frozen);
     }
     const log = project.logged.join("\n");
     expect(log).toMatch(/Script \(asked for after \d+\.\d s, held, answered\)/);
     expect(log).toContain("Chrome's network part does not answer");
   },
 );
+
+/** Lets a program that was stopped with `SIGSTOP` go on, if it has not ended since. */
+function goOn(program: number): void {
+  try {
+    process.kill(program, "SIGCONT");
+  } catch {
+    // It has ended with its Chrome.
+  }
+}
 
 /** The id of the program in which this Chrome, and no other, does its loading. */
 function networkPartOf(browser: Browser | undefined): number {

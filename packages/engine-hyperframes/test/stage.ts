@@ -98,7 +98,7 @@ export async function openStage() {
       await page.setViewport({ ...size, deviceScaleFactor: scale });
       await page.goto(`http://127.0.0.1:${port}/${name}/index.html`);
       const problem = await page.evaluate(() =>
-        (globalThis as unknown as GraphicPage).motionwright.ready(15_000),
+        (globalThis as unknown as GraphicPage).motionwright.ready(),
       );
       if (problem) throw new Error(`${id} did not get ready: ${problem.message}`);
       return await use({

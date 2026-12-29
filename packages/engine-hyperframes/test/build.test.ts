@@ -7,7 +7,7 @@ import type { Engine } from "@motionwright/engine-api";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { FRAME_RATE, neverCancelled, newProject, readPixels, TEST_TEMPLATE } from "./tools.ts";
 
-vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 });
 
 let folder: string;
 let project: Awaited<ReturnType<typeof newProject>>;
