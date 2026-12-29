@@ -179,6 +179,10 @@ export function Timeline(props: TimelineProps) {
   const [width, setWidth] = useState(1200);
   const [range, setRange] = useState({ from: -STEP, to: 1200 + STEP });
   const [zoom, setZoom] = useState<number>();
+  /** How wide the content has to be so that the zoom could be scrolled to its place. */
+  const [room, setRoom] = useState(0);
+  /** How often the whole video was asked for, which can be so already. */
+  const [fits, setFits] = useState(0);
   const [held, showHeld] = useState<Held>();
   /** The same, for the end of a gesture that comes before it is drawn. */
   const newest = useRef<Held>(undefined);
@@ -207,6 +211,7 @@ export function Timeline(props: TimelineProps) {
   if (shownFolder !== folder) {
     setShownFolder(folder);
     setZoom(undefined);
+    setRoom(0);
     setHeld(undefined);
     setStop(undefined);
   }
@@ -224,8 +229,10 @@ export function Timeline(props: TimelineProps) {
   const selected = useMemo(() => new Set(selection), [selection]);
   const heldClips = useMemo(() => new Set(held?.clips), [held]);
   const shownEnd = shown === project ? end : endOfProject(shown);
-  const contentWidth =
-    shownEnd * pixelsPerFrame <= width ? width : shownEnd * pixelsPerFrame + width / 4;
+  const contentWidth = Math.max(
+    shownEnd * pixelsPerFrame <= width ? width : shownEnd * pixelsPerFrame + width / 4,
+    room,
+  );
   /** Where the Tab key stops: the clip that was used last, or else the first one there is. */
   const tabStop = useMemo(() => {
     const names = new Set(rows.flatMap((track) => stopsOf(track).map(nameOfStop)));
@@ -268,12 +275,16 @@ export function Timeline(props: TimelineProps) {
     return () => observer.disconnect();
   }, [look]);
 
-  const zoomTo = useCallback((next: number | undefined, anchor?: number) => {
+  /** The frame that was under the pointer when the user began to pinch, and what came of it. */
+  const pinch = useRef<{ frame: number; x: number; left: number; time: number }>(undefined);
+  const zoomTo = useCallback((next: number | undefined, pointer?: number) => {
     const { left, width } = seen.current;
     const before = scale.current;
     if (next === undefined) {
       scrollAfter.current = 0;
       setZoom(undefined);
+      setRoom(0);
+      setFits((before) => before + 1);
       return;
     }
     const { state, clock } = latest.current;
@@ -283,8 +294,25 @@ export function Timeline(props: TimelineProps) {
     const bounded = Math.max(Math.min(all / 2, before), Math.min(NEAREST, next));
     const playhead = clock.frame * before - left;
     // The place under the pointer stays where it is, or else the playhead, or else the middle.
-    const at = anchor ?? (playhead >= 0 && playhead <= width ? playhead : width / 2);
-    scrollAfter.current = Math.max(0, ((left + at) / before) * bounded - at);
+    const x = pointer ?? (playhead >= 0 && playhead <= width ? playhead : width / 2);
+    let from = { frame: (left + x) / before, x };
+    if (pointer !== undefined) {
+      const last = pinch.current;
+      const time = performance.now();
+      const isSame =
+        last &&
+        time - last.time < ZOOM_REST &&
+        Math.abs(pointer - last.x) <= DRAG_FROM &&
+        // Nothing else has scrolled the timeline meanwhile.
+        left === last.left;
+      // All of a gesture goes by where it began. What one step cannot reach, a later one can.
+      if (isSame) from = last;
+      pinch.current = { ...from, time, left: Math.max(0, from.frame * bounded - from.x) };
+    }
+    // At the largest or the smallest zoom nothing is drawn anew, so nothing may be left to do.
+    if (bounded === before) return;
+    scrollAfter.current = Math.max(0, from.frame * bounded - from.x);
+    setRoom(Math.ceil(scrollAfter.current + width));
     scale.current = bounded;
     seen.current = { left: scrollAfter.current, width };
     setZoom(bounded);
@@ -296,7 +324,7 @@ export function Timeline(props: TimelineProps) {
       scrollAfter.current = undefined;
     }
     look();
-  }, [pixelsPerFrame, contentWidth, look]);
+  }, [pixelsPerFrame, contentWidth, fits, look]);
 
   /** What the pictures and waves are drawn for. It follows once the user has stopped zooming. */
   const [drawn, setDrawn] = useState({ pixelsPerFrame, range });

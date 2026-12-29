@@ -372,13 +372,21 @@ test("draws a wave anew once the user has stopped zooming, not at each step", as
 });
 
 const scroller = () => document.querySelector(".tl") as HTMLElement;
-/** A browser scrolls to whole pixels only. */
-const scrollInWholePixels = () => {
+/** A browser scrolls to whole pixels only, and no further than there is something to see. */
+const scrollAsBrowsersDo = () => {
+  const [element, content] = [scroller(), document.querySelector<HTMLElement>(".tl-content")];
   let left = 0;
-  Object.defineProperty(scroller(), "scrollLeft", {
-    get: () => left,
+  const within = (to: number) => {
+    const most = Number.parseFloat(content?.style.width ?? "") - element.clientWidth;
+    return Math.max(0, Math.min(Math.floor(most), Math.round(to)));
+  };
+  Object.defineProperty(element, "scrollLeft", {
+    get: () => {
+      left = within(left);
+      return left;
+    },
     set: (to: number) => {
-      left = Math.max(0, Math.round(to));
+      left = within(to);
     },
   });
 };
@@ -393,7 +401,7 @@ const frameAt = (x: number) => (scroller().scrollLeft + x) / frameWidth();
 
 test("zooms around the pointer, however small the steps are", () => {
   show();
-  scrollInWholePixels();
+  scrollAsBrowsersDo();
   const before = frameAt(700);
   for (let n = 0; n < 100; n++) {
     pinch(700, -2);
@@ -403,6 +411,63 @@ test("zooms around the pointer, however small the steps are", () => {
   expect(Math.abs(frameAt(700) - before) * frameWidth()).toBeLessThan(1);
   for (let n = 0; n < 100; n++) pinch(300, 2);
   expect(Math.abs(frameAt(300) - (before - 400 / (PX * 1.004 ** 200))) * PX).toBeLessThan(1);
+});
+
+test.each([300, 700, 1000])("from the opening view, a pinch at %i keeps its place", (x) => {
+  show();
+  scrollAsBrowsersDo();
+  const before = frameAt(x);
+  const drift = () => Math.abs(frameAt(x) - before) * frameWidth();
+  for (const by of [-2, 2, -2]) {
+    for (let n = 0; n < 100; n++) {
+      pinch(x, by);
+      fireEvent.scroll(scroller());
+      expect(drift()).toBeLessThan(1);
+    }
+  }
+  expect(frameWidth()).toBeCloseTo(PX * 1.004 ** 200, 5);
+});
+
+test("a pinch that comes back finds its place, also if it could not be kept meanwhile", () => {
+  show();
+  scrollAsBrowsersDo();
+  for (let n = 0; n < 50; n++) pinch(100, -20);
+  scroller().scrollLeft = 200;
+  fireEvent.scroll(scroller());
+  const before = frameAt(900);
+  // There is nothing before the first frame, so the timeline cannot be scrolled that far.
+  for (let n = 0; n < 60; n++) pinch(900, 20);
+  expect(scroller().scrollLeft).toBe(0);
+  for (let n = 0; n < 60; n++) pinch(900, -20);
+  expect(Math.abs(frameAt(900) - before) * frameWidth()).toBeLessThan(1);
+});
+
+test("scrolling after a pinch at the largest zoom brings the clips that are there", () => {
+  show();
+  scrollAsBrowsersDo();
+  for (let n = 0; n < 50; n++) pinch(0, -20);
+  const before = screen.queryAllByRole("gridcell").length;
+  scroller().scrollLeft = 390 * frameWidth();
+  fireEvent.scroll(scroller());
+  expect(screen.queryAllByRole("gridcell").length).not.toBe(before);
+  expect(clipNamed(/0:13\.00 to/)).toBeDefined();
+});
+
+test("follows the size of the window, also after the whole video was asked for twice", () => {
+  let resized = () => {};
+  const Observer = class {
+    constructor(onResize: () => void) {
+      resized = onResize;
+    }
+    observe() {}
+    disconnect() {}
+  };
+  vi.stubGlobal("ResizeObserver", Observer);
+  show();
+  for (let n = 0; n < 2; n++) act(() => timeline.current?.zoom("fit"));
+  Object.defineProperty(scroller(), "clientWidth", { value: 612 });
+  act(() => resized());
+  expect(frameWidth()).toBeCloseTo(PX / 2, 5);
 });
 
 test("snaps by what is near on the screen, whatever the zoom", async () => {
