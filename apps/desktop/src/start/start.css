@@ -177,8 +177,8 @@
     border: 1px solid CanvasText;
   }
   .shapes label:has(:checked) {
-    border-color: Highlight;
-    outline: 2px solid Highlight;
+    padding: 7px 7px 6px;
+    border-width: 4px;
   }
   .shapes label:has(:focus-visible) {
     outline: 3px solid CanvasText;

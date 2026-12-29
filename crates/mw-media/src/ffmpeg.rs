@@ -115,7 +115,8 @@ pub fn input_arguments(file: &Path, picture: Option<PictureFormat>) -> Vec<OsStr
     arguments
 }
 
-/// A path as FFmpeg takes it: whatever follows `file:` is the name, letter by letter.
+/// A path as FFmpeg takes it: whatever follows `file:` is the name, letter by letter. It also keeps
+/// a film from leading to files in the folder in which FFmpeg works.
 fn file_argument(file: &Path) -> OsString {
     let mut argument = OsString::from("file:");
     argument.push(file);

@@ -409,11 +409,16 @@ describe.concurrent.each(ALL)("$id in the $shape picture", ({ id, shape, last })
   );
 
   test("is finished after its first second", async () => {
-    await stage.withStarter({ id, shape }, async ({ show, picture }) => {
+    await stage.withStarter({ id, shape }, async ({ page, show, picture }) => {
       await show(STILL);
-      const early = Buffer.from(await picture());
+      const early = await picture();
+      expect(await page.evaluate(unfinished), "what still moves").toEqual([]);
       await show(last);
-      expect(early.equals(Buffer.from(await picture()))).toBe(true);
+      const { most, text } = await stage.compare(early, await picture());
+      // Where a graphics card paints, as on a Mac, the same letters can come out a level or two
+      // apart from one painting to the next. Nobody can see that. Letters that move by a tenth of a
+      // pixel change by 30.
+      expect(most, `frames ${STILL} and ${last}: ${text}`).toBeLessThanOrEqual(2);
     });
   });
 });
@@ -696,6 +701,16 @@ async function opacitiesAtTheEdge(png: string): Promise<number[]> {
   context.drawImage(picture, 0, 0);
   const { data } = context.getImageData(0, 0, 1, picture.height);
   return [...new Set(data.filter((_value, at) => at % 4 === 3))];
+}
+
+/** Runs in the page. The animations and transitions that have not come to their end. */
+function unfinished(): string[] {
+  return document.getAnimations().flatMap((animation) => {
+    const { currentTime, effect } = animation;
+    if (Number(currentTime ?? 0) >= Number(effect?.getComputedTiming().endTime)) return [];
+    const target = effect instanceof KeyframeEffect ? effect.target : null;
+    return [`${target?.id || target?.localName} at ${currentTime} ms`];
+  });
 }
 
 /** Runs in the page. Writes each letter in each font, in place of the graphic. */

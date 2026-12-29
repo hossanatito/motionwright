@@ -195,7 +195,7 @@ li:hover > .media-actions {
     border: 1px solid ButtonBorder;
   }
   .tabs button[aria-selected="true"] {
-    text-decoration: underline 2px Highlight;
+    text-decoration: underline 3px;
     text-underline-offset: 4px;
   }
   .thumbnail,
@@ -203,6 +203,6 @@ li:hover > .media-actions {
     border: 1px solid CanvasText;
   }
   .graphic:hover .thumbnail {
-    border-color: Highlight;
+    outline: 2px solid CanvasText;
   }
 }

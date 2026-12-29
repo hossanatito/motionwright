@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -11,7 +11,7 @@ import type { GraphicPage } from "../src/browser.ts";
 import { fileInside } from "../src/files.ts";
 import { hyperframes } from "../src/index.ts";
 import { buildPage } from "../src/page.ts";
-import { FRAME_RATE, withLog } from "./tools.ts";
+import { FRAME_RATE, readPixels, withLog } from "./tools.ts";
 
 // Draws the starter graphics in one Chrome that stays open, and measures what is on the page.
 
@@ -122,10 +122,28 @@ export async function openStage() {
     }
   }
 
+  let compared = 0;
+  /** How two pictures of the same size, as PNGs, differ. */
+  async function compare(one: Uint8Array, other: Uint8Array): Promise<Difference> {
+    if (Buffer.from(one).equals(other)) return { count: 0, most: 0, text: "no pixel differs" };
+    const files = await Promise.all(
+      [one, other].map(async (picture) => {
+        const file = join(root, `compared-${compared++}.png`);
+        await writeFile(file, picture);
+        return file;
+      }),
+    );
+    const width = Buffer.from(one).readUInt32BE(16);
+    const [a, b] = await Promise.all(files.map((file) => readPixels(ctx, file, width)));
+    await Promise.all(files.map((file) => rm(file)));
+    return differenceOf(a as Pixels, b as Pixels, width);
+  }
+
   return {
     root,
     ctx,
     browser,
+    compare,
     folderOf,
     descriptions: Object.fromEntries(descriptions),
     settings,
@@ -140,6 +158,59 @@ export async function openStage() {
     },
   };
 }
+
+export interface Difference {
+  /** How many pixels are not the same. */
+  count: number;
+  /** The largest difference in opacity or in a colour, from 0 to 255. */
+  most: number;
+  /** Both in words, and where the pixels are. */
+  text: string;
+}
+type Pixels = Awaited<ReturnType<typeof readPixels>>;
+
+function differenceOf(one: Pixels, other: Pixels, width: number): Difference {
+  if (one.height !== other.height) {
+    return { count: Number.NaN, most: 255, text: `${one.height} and ${other.height} pixels high` };
+  }
+  const box = { left: width, top: one.height, right: 0, bottom: 0 };
+  /** How many pixels differ by how much. */
+  const levels = new Map<number, number>();
+  let worst = { apart: 0, text: "" };
+  for (let y = 0; y < one.height; y++) {
+    for (let x = 0; x < width; x++) {
+      const [a, b] = [one.at(x, y), other.at(x, y)];
+      if (a.every((value, at) => value === b[at])) continue;
+      const apart = Math.max(
+        ...asSeen(a).map((value, at) => Math.abs(value - (asSeen(b)[at] ?? 0))),
+      );
+      levels.set(apart, (levels.get(apart) ?? 0) + 1);
+      box.left = Math.min(box.left, x);
+      box.right = Math.max(box.right, x);
+      box.top = Math.min(box.top, y);
+      box.bottom = Math.max(box.bottom, y);
+      if (apart > worst.apart) {
+        worst = { apart, text: ` The most is at ${x}, ${y}: ${a} and ${b}` };
+      }
+    }
+  }
+  const count = [...levels.values()].reduce((sum, pixels) => sum + pixels, 0);
+  const each = [...levels]
+    .sort(([a], [b]) => b - a)
+    .slice(0, 5)
+    .map(([apart, pixels]) => `${pixels} by ${apart}`);
+  const text =
+    `${count} of ${width * one.height} pixels differ, ${each.join(", ")}, between ` +
+    `${box.left}, ${box.top} and ${box.right}, ${box.bottom}.${worst.text}`;
+  return { count, most: worst.apart, text };
+}
+
+/** Red, green and blue weighted by opacity, as the colour of an invisible pixel means nothing. */
+function asSeen([red = 0, green = 0, blue = 0, opacity = 0]: number[]): number[] {
+  const seen = [red, green, blue].map((colour) => Math.round((colour * opacity) / 255));
+  return [...seen, opacity];
+}
+
 export type Stage = Awaited<ReturnType<typeof openStage>>;
 
 export interface Drawing {
