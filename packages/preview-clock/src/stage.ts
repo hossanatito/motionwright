@@ -118,7 +118,14 @@ export function makeStage(
   words.style.cssText =
     "position:absolute;left:0;right:0;bottom:0;display:grid;gap:4px;padding:8px;" +
     "justify-items:start;pointer-events:none;font:13px/1.4 'IBM Plex Sans',sans-serif";
-  element.append(picture, words);
+  // Not seen, but read out. The words themselves come and go with the playhead.
+  const status = document.createElement("div");
+  status.setAttribute("role", "status");
+  status.style.cssText =
+    "position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap";
+  /** When each line was last on the stage. */
+  const seenAt = new Map<string, number>();
+  element.append(picture, words, status);
 
   const tell = <Name extends keyof StageEvents>(event: Name, payload: StageEvents[Name]) => {
     for (const listener of [...(listeners.get(event) ?? [])]) listener(payload as never);
@@ -304,6 +311,7 @@ export function makeStage(
         if (line !== undefined && !lines.includes(line)) lines.push(line);
       }
     }
+    readOut(lines, now);
     if (lines.join("\n") === [...words.children].map((line) => line.textContent).join("\n")) return;
     words.replaceChildren(
       ...lines.map((line) => {
@@ -315,6 +323,16 @@ export function makeStage(
       }),
     );
   };
+  const readOut = (lines: string[], now: number) => {
+    const isNews = (line: string) => now - (seenAt.get(line) ?? -Infinity) > NEWS_AFTER_MS;
+    const news = lines.filter(isNews);
+    for (const line of lines) seenAt.set(line, now);
+    if (news.length === 0) return;
+    const said = document.createElement("div");
+    said.textContent = news.join(" ");
+    status.replaceChildren(said);
+  };
+
   /** Whether all that there is of a clip can be seen and heard. */
   const isRight = (clip: Clip, trackIndex: number) => {
     const { source } = clip;
@@ -502,6 +520,7 @@ export function makeStage(
       sounds?.close();
       picture.remove();
       words.remove();
+      status.remove();
     },
   };
 }

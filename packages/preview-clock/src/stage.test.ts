@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, expect, expectTypeOf, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, expectTypeOf, test, vi } from "vitest";
 import type { App, Clip, ProjectState } from "../../../apps/desktop/src/real-app.ts";
 import { createStage, type PreviewSource, type Stage } from "./index.ts";
 
@@ -22,9 +22,11 @@ const state = (...clips: Clip[]) =>
 const quiet = new Proxy({} as PreviewSource, { get: () => () => new Promise(() => {}) });
 
 let stage: Stage;
+let element: HTMLElement;
 beforeEach(() => {
   vi.useFakeTimers();
-  stage = createStage(document.createElement("div"), quiet);
+  element = document.createElement("div");
+  stage = createStage(element, quiet);
   stage.setProject(state(clip(60, 30), clip(0, 45)));
 });
 afterEach(() => {
@@ -116,6 +118,38 @@ test("ends the problem of a clip that is deleted, so that it does not come back 
   told.mockClear();
   stage.setProject(state(clip(60, 30)));
   expect(told.mock.calls).toEqual([[{ clipId: "0", message: null }]]);
+});
+
+describe("somebody who cannot see the stage", () => {
+  const spoken = () => element.querySelector("[role=status]")?.textContent;
+  const message = "The file of this clip is missing.";
+
+  test("hears what is written on it", () => {
+    vi.advanceTimersByTime(100);
+    expect(element.querySelector("p")?.textContent).toBe(message);
+    expect(spoken()).toBe(message);
+  });
+
+  test("does not hear the same words again and again", () => {
+    vi.advanceTimersByTime(100);
+    const said = vi.fn();
+    const watching = new MutationObserver(said);
+    const status = element.querySelector("[role=status]") as Element;
+    watching.observe(status, { childList: true, subtree: true, characterData: true });
+    // The playhead goes past the clip, and comes back to it.
+    for (const frame of [50, 10, 50, 10]) {
+      stage.seek(frame);
+      vi.advanceTimersByTime(300);
+      expect(element.querySelectorAll("p").length).toBe(frame === 10 ? 1 : 0);
+    }
+    expect(watching.takeRecords().flatMap(({ addedNodes }) => [...addedNodes])).toEqual([]);
+    // After a minute it is news again.
+    stage.seek(50);
+    vi.advanceTimersByTime(60_000);
+    stage.seek(10);
+    vi.advanceTimersByTime(300);
+    expect(watching.takeRecords().flatMap(({ addedNodes }) => [...addedNodes]).length).toBe(1);
+  });
 });
 
 test("tells a listener nothing once it has stopped listening, or the stage is closed", () => {
