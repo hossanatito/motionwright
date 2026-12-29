@@ -20,6 +20,11 @@ interface Start {
   /** Which refreshes those are. */
   beat?: number;
   stallAt?: number;
+  /** For how long it stands still then. Without this, for good. */
+  stallMs?: number;
+  /** How long a jump takes, and how long the one frame it gives stands before the others follow. */
+  seekMs?: number;
+  flowMs?: number;
 }
 
 let random = 1;
@@ -33,28 +38,41 @@ class SimulatedVideo {
   #place: number;
   #rate = 1;
   #refreshes = 0;
+  #seek: { doneAt: number; to: number } | null = null;
+  #heldUntil = 0;
   shown: number;
 
   constructor(start: Start) {
-    this.#start = { hz: 60, ahead: 0, misleading: 0, noise: 0, phase: 0, rhythm: 1, beat: 0, stallAt: Infinity, ...start };
+    this.#start = { hz: 60, ahead: 0, misleading: 0, noise: 0, phase: 0, rhythm: 1, beat: 0, stallAt: Infinity, stallMs: Infinity, seekMs: 0, flowMs: 0, ...start };
     this.steering = new Steering(this.#start.hz);
     this.#place = this.#start.ahead + this.#start.phase / FRAME_MS;
     this.shown = Math.floor(this.#place);
-    this.steering.restart(-1);
+    this.steering.begin(-1);
     this.steering.startCounting();
   }
 
   refresh(at: number): void {
-    const { hz, misleading, noise, rhythm, beat, stallAt } = this.#start;
+    const { hz, misleading, noise, rhythm, beat, stallAt, stallMs, seekMs, flowMs } = this.#start;
+    if (this.#seek) {
+      if (at < this.#seek.doneAt) return; // As a real one: nothing is shown, and nothing is asked of it.
+      this.#place = this.#seek.to;
+      this.shown = Math.floor(this.#place + 1e-6);
+      this.#seek = null;
+      this.#heldUntil = at + flowMs;
+      this.steering.sought(at - 0.01);
+      this.steering.announce(this.shown, at);
+    }
     const due = Math.floor(this.#place + 1e-6);
-    if (this.#refreshes++ % rhythm === beat && due > this.shown && at < stallAt) {
+    if (this.#refreshes++ % rhythm === beat && due > this.shown) {
       this.shown = due;
       this.steering.announce(due, at + upTo(noise) * FRAME_MS);
     }
     const next = this.steering.decide({ now: at, position: at / 1000, currentTime: (this.#place + misleading) / 30, rate: this.#rate });
     if (next !== this.#rate) this.decisions.push({ at, next });
     this.#rate = next === "seek" ? 1 : next;
-    this.#place += (1000 / hz / FRAME_MS) * this.#rate;
+    if (next === "seek") this.#seek = { doneAt: at + seekMs, to: at / FRAME_MS + this.steering.aimSeconds * 30 };
+    const standing = at < this.#heldUntil || (at >= stallAt && at < stallAt + stallMs);
+    if (!standing) this.#place += (1000 / hz / FRAME_MS) * this.#rate;
   }
 
   /** How far ahead of the clock it is, whatever is shown. */
@@ -189,7 +207,7 @@ describe("Steering", () => {
     it("without moving the second while the first is on its way", () => {
       const [first, second] = [new Steering(60), new Steering(60)];
       Steering.together([first, second]);
-      for (const steering of [first, second]) steering.restart(0);
+      for (const steering of [first, second]) steering.begin(0);
       show(first, 1, 6, 0.35);
       show(second, 1, 6, -0.35);
       expect([first.decide(at(5)), second.decide(at(5))]).toEqual([1, 1]);
@@ -202,7 +220,7 @@ describe("Steering", () => {
     it("and does not call one settled that is about to give way", () => {
       const [first, second] = [new Steering(60), new Steering(60)];
       Steering.together([first, second]);
-      for (const steering of [first, second]) steering.restart(0);
+      for (const steering of [first, second]) steering.begin(0);
       expect(first.settled).toBe(false); // Nothing is known of it yet.
       show(first, 1, 6, 0.5);
       show(second, 1, 6, -0.4);
@@ -216,7 +234,7 @@ describe("Steering", () => {
     it("without following one that stands still", () => {
       const [still, playing] = [new Steering(60), new Steering(60)];
       Steering.together([still, playing]);
-      for (const steering of [still, playing]) steering.restart(0);
+      for (const steering of [still, playing]) steering.begin(0);
       show(still, 1, 6, -0.35);
       show(playing, 1, 6, 0.3);
       expect([still.decide(at(5)), playing.decide(at(5))]).toEqual([1, 1]);
@@ -230,7 +248,7 @@ describe("Steering", () => {
   it("does not take a video for stalled after a pause of the page, while its next frame is waiting", () => {
     for (const pause of [90, 105, 130, 160, 400]) {
       const steering = new Steering(60);
-      steering.restart(0);
+      steering.begin(0);
       showFrames(steering, 1, 11);
       expect(steering.decide(at(10))).toBe(1);
       const now = 10 * FRAME_MS + 20 + pause;
@@ -243,11 +261,50 @@ describe("Steering", () => {
     }
   });
 
-  it("seeks a video that has stopped showing new frames, instead of trusting the old ones", () => {
+  describe("after a hiccup on a computer where jumping is slow", () => {
+    /** The video stands still once, early on in a minute. Counts the jumps, and says when the video was last more than a frame off. */
+    function hiccup(stallMs: number, seekMs: number, flowMs: number) {
+      const video = new SimulatedVideo({ stallAt: 430, stallMs, seekMs, flowMs });
+      let lastOff = 0;
+      for (let at = 0; at < 60_000; at += 1000 / 60) {
+        video.refresh(at);
+        if (Math.abs(video.shown - Math.floor(at / FRAME_MS + 1e-6)) > 1) lastOff = at;
+      }
+      return { jumps: video.decisions.filter(({ next }) => next === "seek").length, lastOff };
+    }
+
+    it.each([40, 500, 3000, 7000])("catches up without a jump, even if one would take %d ms", (seekMs) => {
+      const { jumps, lastOff } = hiccup(150, seekMs, 500);
+      expect(jumps).toBe(0);
+      expect(lastOff).toBeLessThan(1500);
+    });
+
+    it.each([40, 100, 500, 1000, 3000, 7000])("jumps no more often than needed after standing still for 1.5 seconds, when a jump takes %d ms", (seekMs) => {
+      for (const flowMs of [0, 50, 90, 120, 200, 500, 1000, 2000]) {
+        const { jumps, lastOff } = hiccup(1500, seekMs, flowMs);
+        // The first cannot know how long it will take. The second does.
+        expect(jumps, `jumps, flowing after ${flowMs} ms`).toBeLessThanOrEqual(2);
+        expect(lastOff, `last off, flowing after ${flowMs} ms`).toBeLessThan(4000 + 2 * (seekMs + flowMs));
+      }
+    });
+
+    it("jumps again when no frames flow for three seconds", () => {
+      const video = new SimulatedVideo({ stallAt: 430, seekMs: 100 });
+      for (let at = 0; at < 10_000; at += 1000 / 60) video.refresh(at);
+      const jumps = video.decisions.filter(({ next }) => next === "seek").map(({ at }) => at);
+      expect(jumps.length).toBe(3);
+      expect(jumps[1]! - jumps[0]!).toBeGreaterThan(3000);
+    });
+  });
+
+  it("speeds up a video that has stopped showing new frames, instead of trusting the old ones, and seeks it a second later", () => {
     const { decisions } = play({ stallAt: 2000 });
-    expect(decisions.at(-1)!.next).toBe("seek");
-    expect(decisions.at(-1)!.at).toBeGreaterThan(2050);
-    expect(decisions.at(-1)!.at).toBeLessThan(2200);
+    expect(decisions.map(({ next }) => next)).toEqual([1.5, "seek"]);
+    const [faster, seek] = decisions.map(({ at }) => at) as [number, number];
+    expect(faster).toBeGreaterThan(2050);
+    expect(faster).toBeLessThan(2200);
+    expect(seek).toBeGreaterThan(2950);
+    expect(seek).toBeLessThan(3100);
   });
 
   /** Frames shown exactly half a refresh after they were due, so on time, or `ahead` frames early. */
@@ -256,40 +313,41 @@ describe("Steering", () => {
   }
   const at = (frame: number, currentTime = frame) => ({ now: frame * FRAME_MS + 20, position: frame / 30 + 0.02, currentTime: currentTime / 30 + 0.02, rate: 1 });
 
-  it("leaves the rate alone until three frames have come, unless currentTime is more than three frames off", () => {
+  it("leaves the rate alone until three frames have come, unless currentTime is more than a second off", () => {
     const steering = new Steering(60);
-    steering.restart(0);
+    steering.begin(0);
     showFrames(steering, 1, 3, 2);
     expect(steering.decide(at(2))).toBe(1);
-    expect(steering.decide(at(2, 6))).toBe("seek");
-    steering.restart(0);
+    expect(steering.decide(at(2, 32))).toBe(1);
+    expect(steering.decide(at(2, 33))).toBe("seek");
+    steering.begin(0);
     showFrames(steering, 1, 4, 2);
     expect(steering.decide(at(3))).toBe(0.95);
   });
 
   it("uses only frames that came after a seek or the start", () => {
     const steering = new Steering(60);
-    steering.restart(0);
+    steering.begin(0);
     showFrames(steering, 1, 10, 2);
-    steering.restart(10 * FRAME_MS);
+    steering.begin(10 * FRAME_MS);
     showFrames(steering, 10, 13);
     expect(steering.decide(at(12))).toBe(1);
   });
 
   it("does not seek again because the frame from before a seek has become old", () => {
     const steering = new Steering(60);
-    steering.restart(0);
+    steering.begin(0);
     showFrames(steering, 1, 6);
     expect(steering.decide(at(5))).toBe(1);
-    expect(steering.decide(at(20))).toBe("seek");
-    expect(steering.decide(at(21))).toBe(1);
-    steering.restart(22 * FRAME_MS);
-    expect(steering.decide(at(23))).toBe(1);
+    expect(steering.decide(at(40))).toBe("seek");
+    expect(steering.decide(at(41))).toBe(1);
+    steering.sought(42 * FRAME_MS);
+    expect(steering.decide(at(43))).toBe(1);
   });
 
   it("uses only frames that came after a change of rate", () => {
     const steering = new Steering(60);
-    steering.restart(0);
+    steering.begin(0);
     showFrames(steering, 1, 6, 2);
     expect(steering.decide(at(5))).toBe(0.95);
     showFrames(steering, 6, 8);
@@ -300,7 +358,7 @@ describe("Steering", () => {
 
   it("does not count a frame before it is on the screen", () => {
     const steering = new Steering(60);
-    steering.restart(0);
+    steering.begin(0);
     showFrames(steering, 1, 3, 2);
     steering.announce(5, 3 * FRAME_MS + 25);
     expect(steering.decide(at(3))).toBe(1);
@@ -308,7 +366,7 @@ describe("Steering", () => {
 
   it("says how far off the video was and what was done, from when counting starts", () => {
     const steering = new Steering(60);
-    steering.restart(0);
+    steering.begin(0);
     showFrames(steering, 1, 6, 2);
     steering.decide(at(5));
     steering.startCounting();
@@ -318,7 +376,7 @@ describe("Steering", () => {
     showFrames(steering, 9, 10, -1);
     steering.decide(at(9));
     expect(steering.result()).toEqual({ averageOffsetFrames: -0.25, largestOffsetFrames: 1, seeks: 0, rateChanges: 1 });
-    steering.decide(at(20));
+    steering.decide(at(50));
     expect(steering.result()).toMatchObject({ seeks: 1 });
     expect(steering.result().largestOffsetFrames).toBeGreaterThan(10);
   });

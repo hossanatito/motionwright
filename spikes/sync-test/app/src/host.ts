@@ -5,6 +5,16 @@ import { invoke } from "@tauri-apps/api/core";
 
 import type { Machine } from "./report.ts";
 
+/** How the program answered the browser's requests for one file. */
+export interface FileAnswer {
+  file: string;
+  count: number;
+  /** From the request until the answer was handed over, at worst, in ms. */
+  slowestMs: number;
+  /** From the request until the program's window had time for the next thing: more means that the window was busy. */
+  slowestWindowMs: number;
+}
+
 export interface Host {
   /** Run without a click, save the report and quit. */
   auto: boolean;
@@ -15,6 +25,8 @@ export interface Host {
   machineInfo(): Promise<Omit<Machine, "gpu">>;
   /** A PNG of the whole window. */
   capture(): Promise<ArrayBuffer>;
+  /** The answers since the last time this was asked. */
+  fileAnswers(): Promise<FileAnswer[]>;
   /** Returns where the report was written. */
   saveReport(json: string): Promise<string>;
   finish(code: number): Promise<void>;
@@ -40,6 +52,7 @@ const app: Host = {
   materialAddress: addressOf("material"),
   machineInfo: () => invoke("machine_info"),
   capture: () => invoke("capture"),
+  fileAnswers: () => invoke("file_answers"),
   saveReport: (json) => invoke("save_report", { json }),
   finish: (code) => invoke("finish", { code }),
 };

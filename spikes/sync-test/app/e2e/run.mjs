@@ -4,6 +4,7 @@
 //       checks the test itself: that it measures, and that it can fail
 //   node app/e2e/run.mjs --material app/public/material --once <report.json>
 //       runs it once and writes the report
+//   --only <words> runs only the checks with these words in their name
 //   --pictures <folder> also keeps every picture taken of the window
 
 import assert from "node:assert/strict";
@@ -20,7 +21,7 @@ import { PREVIEW_POLICY } from "../../tools/check-preview.mjs";
 import { chromePath, ffmpeg } from "../../tools/lib.mjs";
 
 const { values: options } = parseArgs({
-  options: { material: { type: "string", default: "app/public/material" }, once: { type: "string" }, pictures: { type: "string" }, window: { type: "string", default: "1900,1000" } },
+  options: { material: { type: "string", default: "app/public/material" }, once: { type: "string" }, pictures: { type: "string" }, window: { type: "string", default: "1900,1000" }, only: { type: "string", default: "" } },
 });
 const APP = path.resolve(import.meta.dirname, "..");
 const MATERIAL = path.resolve(options.material);
@@ -40,16 +41,21 @@ const TYPES = {
 };
 
 /** Serves a folder with parts of files, as src-tauri does. `replace` may answer for a path first. */
-async function serve(folder, headers, replace = {}) {
+async function serve(folder, headers, replace = {}, answers = new Map()) {
   const server = http.createServer(async (request, response) => {
     const name = path.normalize(new URL(request.url, "http://x").pathname).slice(1) || "index.html";
+    const asked = performance.now();
+    response.on("finish", () => {
+      const { count, slowestMs } = answers.get(name) ?? { count: 0, slowestMs: 0 };
+      answers.set(name, { count: count + 1, slowestMs: Math.max(slowestMs, Math.round(performance.now() - asked)) });
+    });
     try {
       const body = replace[name] ?? (await readFile(path.join(folder, name)));
       const type = { "content-type": TYPES[path.extname(name)] ?? "application/octet-stream", "accept-ranges": "bytes" };
-      const asked = /^bytes=(\d+)-(\d*)$/.exec(request.headers.range ?? "");
-      if (!asked) return response.writeHead(200, { ...type, ...headers }).end(body);
-      const from = Number(asked[1]);
-      const to = Math.min(asked[2] ? Number(asked[2]) : Infinity, from + LARGEST_PART - 1, body.length - 1);
+      const part = /^bytes=(\d+)-(\d*)$/.exec(request.headers.range ?? "");
+      if (!part) return response.writeHead(200, { ...type, ...headers }).end(body);
+      const from = Number(part[1]);
+      const to = Math.min(part[2] ? Number(part[2]) : Infinity, from + LARGEST_PART - 1, body.length - 1);
       return response.writeHead(206, { ...type, ...headers, "content-range": `bytes ${from}-${to}/${body.length}` }).end(body.subarray(from, to + 1));
     } catch {
       return response.writeHead(404, headers).end();
@@ -72,10 +78,11 @@ const windowPolicy = (graphicPort, filesPort) =>
  * Runs the test once and gives back its report.
  * `click` starts it with the button; otherwise it starts itself, as with `--auto`.
  */
-async function runOnce({ material = MATERIAL, soundOutput = true, click = false, pages = {}, files = {}, app: appFiles = {}, inPage, during } = {}) {
+async function runOnce({ material = MATERIAL, soundOutput = true, click = false, pages = {}, files = {}, app: appFiles = {}, fileAnswers = null, inPage, during } = {}) {
   const open = { "access-control-allow-origin": "*" };
   const graphic = await serve(path.join(material, "preview"), { ...open, "content-security-policy": PREVIEW_POLICY }, pages);
-  const filesServer = await serve(material, open, files);
+  const answers = new Map();
+  const filesServer = await serve(material, open, files, answers);
   const app = await serve(path.join(APP, "dist"), { "content-security-policy": windowPolicy(graphic.port, filesServer.port) }, appFiles);
   const browser = await chromium.launch({
     executablePath: chromePath(),
@@ -100,6 +107,12 @@ async function runOnce({ material = MATERIAL, soundOutput = true, click = false,
       if (options.pictures) await writeFile(path.join(options.pictures, `${String(++pictures).padStart(3, "0")}.png`), picture);
       return picture.toString("base64");
     });
+    await page.exposeFunction("syncTestFileAnswers", () => {
+      fileAnswers?.();
+      const given = [...answers].map(([file, answer]) => ({ file, ...answer, slowestWindowMs: 0 }));
+      answers.clear();
+      return given;
+    });
     await page.exposeFunction("syncTestSave", (json) => {
       saved = JSON.parse(json);
       return "a file";
@@ -113,6 +126,7 @@ async function runOnce({ material = MATERIAL, soundOutput = true, click = false,
           materialAddress: `http://material.localhost:${filesPort}/`,
           machineInfo: async () => ({ cpu: "test", memoryGb: 1, os: "test", webview: navigator.userAgent, soundOutput, soundMuted: true, onBattery: null }),
           capture: async () => Uint8Array.from(atob(await window.syncTestCapture()), (letter) => letter.charCodeAt(0)).buffer,
+          fileAnswers: () => window.syncTestFileAnswers(),
           saveReport: (json) => window.syncTestSave(json),
           finish: (code) => window.syncTestFinish(code),
         };
@@ -140,14 +154,15 @@ async function runOnce({ material = MATERIAL, soundOutput = true, click = false,
   }
 }
 
-const summary = ({ refreshHz, shownAt, window, build, startedAt, verdict, invalidReasons, runs }) => ({
+const summary = ({ refreshHz, shownAt, window, build, startedAt, verdict, invalidReasons, runs, jumpTest }) => ({
   ...{ verdict, refreshHz, shownAt, window, build, startedAt, invalidReasons: invalidReasons.map(({ reason }) => reason) },
   ...Object.fromEntries(
     Object.entries(runs).map(([name, { pictureChecks, playingChecks, offStretches: { first, ...stretches }, ...run }]) => [
       name,
-      { ...run, spreads: playingChecks.map((check) => check.spread).join(" "), different: pictureChecks.map((check) => check.differentShare).join(" "), offStretches: { ...stretches, first: first.slice(0, 5) } },
+      { ...run, videos: Object.values(run.videos).map((video) => video.events.length), files: run.files.length, spreads: playingChecks.map((check) => check.spread).join(" "), different: pictureChecks.map((check) => check.differentShare).join(" "), offStretches: { ...stretches, first: first.slice(0, 5) } },
     ]),
   ),
+  jumps: jumpTest && { problem: jumpTest.problem, times: jumpTest.jumps.map((jump) => [jump.loaded, jump.seekedMs, jump.firstFrameMs, jump.flowingMs].join(" ")) },
 });
 
 /** Footage whose picture is 3 frames behind what its file says: every player will report it as on time. */
@@ -227,6 +242,18 @@ const checks = {
       assert.ok(run.soundClicks.worstOffMs < 1);
     }
     assert.deepEqual(Object.values(report.runs).map(({ steering }) => Object.keys(steering)), [["footage"], LAYERS]);
+    assert.deepEqual(Object.values(report.runs).map(({ videos }) => Object.keys(videos)), [["footage"], LAYERS]);
+    for (const { videos } of Object.values(report.runs)) {
+      for (const { events, framesDecoded } of Object.values(videos)) {
+        assert.ok(events.some(({ what }) => what === "playing"), JSON.stringify(events));
+        assert.ok(framesDecoded >= manifest.frames * 0.9, `${framesDecoded} frames decoded`);
+      }
+    }
+    const { jumps, footage, problem } = report.jumpTest;
+    assert.equal(problem, null);
+    assert.equal(jumps.length, 8);
+    for (const { seekedMs, firstFrameMs, flowingMs } of jumps) assert.ok(seekedMs !== null && firstFrameMs >= 0 && flowingMs >= firstFrameMs, JSON.stringify(jumps));
+    assert.equal(footage.events.filter(({ what }) => what === "seeked").length, 8);
     for (const { frame, markers, differentShare } of report.runs.swapped.pictureChecks) {
       assert.deepEqual(markers, { footage: frame, hyperframes: frame, remotion: frame });
       assert.ok(differentShare <= 0.01, `frame ${frame}: ${differentShare} of the picture differs`);
@@ -285,6 +312,57 @@ const checks = {
     } finally {
       await rm(material, { recursive: true, force: true });
     }
+  },
+
+  "footage that stops for a moment catches up without a jump, and slow jumps are found by the extra check": async () => {
+    const { report } = await runOnce({
+      inPage: () => {
+        // Each jump while playing takes 1.5 seconds, and the footage stands still once for 150 ms, early in each play.
+        const media = HTMLMediaElement.prototype;
+        const [time, seeking] = ["currentTime", "seeking"].map((name) => Object.getOwnPropertyDescriptor(media, name));
+        const { play, pause } = media;
+        const [playing, slow] = [new WeakSet(), new WeakSet()];
+        const isFootage = (video) => video.src.endsWith("footage.mp4");
+        media.play = function () {
+          if (isFootage(this) && !playing.has(this)) {
+            playing.add(this);
+            const stop = (_now, { mediaTime }) => {
+              if (mediaTime < 0.4) return this.requestVideoFrameCallback(stop);
+              pause.call(this);
+              setTimeout(() => playing.has(this) && !slow.has(this) && play.call(this), 150);
+            };
+            this.requestVideoFrameCallback(stop);
+          }
+          return play.call(this);
+        };
+        media.pause = function () {
+          playing.delete(this);
+          return pause.call(this);
+        };
+        Object.defineProperty(media, "seeking", { ...seeking, get() { return seeking.get.call(this) || slow.has(this); } });
+        Object.defineProperty(media, "currentTime", {
+          ...time,
+          set(value) {
+            if (!playing.has(this)) return time.set.call(this, value);
+            slow.add(this);
+            pause.call(this);
+            setTimeout(() => {
+              slow.delete(this);
+              time.set.call(this, value);
+              if (playing.has(this)) void play.call(this);
+            }, 1500);
+          },
+        });
+      },
+    });
+    console.log(JSON.stringify(summary(report), null, 2));
+    const { steering, videos, worstGapFrames, offStretches } = report.runs.live;
+    assert.equal(steering.footage.seeks, 0);
+    assert.ok(videos.footage.events.some(({ what }) => what === "speed 1.5"), JSON.stringify(videos.footage.events));
+    assert.ok(worstGapFrames.footage >= 2 && worstGapFrames.footage <= 8, `${worstGapFrames.footage} frames off`);
+    assert.ok(offStretches.longestMs < 1000, JSON.stringify(offStretches));
+    assert.equal(report.valid, true);
+    assert.ok(report.jumpTest.jumps.length > 0 && report.jumpTest.jumps.every(({ seekedMs, flowingMs }) => seekedMs >= 1500 && flowingMs >= 1500), JSON.stringify(report.jumpTest));
   },
 
   "a live page that answers its first moving frame late is waited for": async (manifest) => {
@@ -361,6 +439,30 @@ const checks = {
     assert.equal(report.runs.swapped.soundDriftMs, null);
   },
 
+  "trouble with the extra records and in the extra check leaves the result alone": async () => {
+    const { report } = await runOnce({
+      fileAnswers: () => {
+        throw new Error("No answers.");
+      },
+      during: async (page) => {
+        await page.getByText("Extra check").waitFor({ timeout: 120_000 });
+        await page.waitForTimeout(3000);
+        await page.evaluate(() => {
+          window.requestAnimationFrame = () => 0;
+        });
+      },
+    });
+    console.log(JSON.stringify(summary(report), null, 2));
+    assert.equal(report.valid, true);
+    assert.deepEqual(report.invalidReasons, []);
+    for (const run of Object.values(report.runs)) {
+      assert.ok(run.samples > 0);
+      assert.deepEqual(run.files, []);
+    }
+    assert.ok(report.jumpTest.jumps.length > 0, JSON.stringify(report.jumpTest));
+    assert.match(report.jumpTest.problem, /window was covered/);
+  },
+
   "a window that is no longer drawn ends the test and counts for nothing": async () => {
     const { report } = await runOnce({
       during: async (page) => {
@@ -384,7 +486,7 @@ if (options.once) {
   if (complaints.length > 0) console.log("The page complained:", complaints);
 } else {
   const manifest = JSON.parse(await readFile(path.join(MATERIAL, "manifest.json"), "utf8"));
-  for (const [name, check] of Object.entries(checks)) {
+  for (const [name, check] of Object.entries(checks).filter(([name]) => name.includes(options.only))) {
     console.log(`\n# ${name}`);
     try {
       await check(manifest);

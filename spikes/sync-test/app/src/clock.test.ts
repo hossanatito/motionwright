@@ -157,9 +157,20 @@ describe("nextRate", () => {
     expect(nextRate(-0.74, 1)).toBe(1);
   });
 
-  it("slows a video that is ahead and speeds up one that is behind, by 5% at most", () => {
+  it("slows a video that is ahead a little and speeds up one that is behind", () => {
     expect(nextRate(0.75, 1)).toBe(0.95);
-    expect(nextRate(-2.9, 1)).toBe(1.05);
+    expect(nextRate(-3, 1)).toBe(1.05);
+  });
+
+  it("hurries a video that is up to a second off, because a jump can take longer than that", () => {
+    expect(nextRate(-3.01, 1)).toBe(1.5);
+    expect(nextRate(-30, 1.05)).toBe(1.5);
+    expect(nextRate(30, 1)).toBe(0.5);
+    // And takes it easy over the last stretch.
+    expect(nextRate(-2.9, 1.5)).toBe(1.05);
+    expect(nextRate(-0.3, 1.5)).toBe(1.05);
+    expect(nextRate(0.3, 0.5)).toBe(0.95);
+    expect(nextRate(-0.05, 1.5)).toBe(1);
   });
 
   it("keeps correcting until the video is back in place", () => {
@@ -168,9 +179,8 @@ describe("nextRate", () => {
     expect(nextRate(0.2, 1.05)).toBe(1);
   });
 
-  it("asks for a seek when a video is more than 3 frames off", () => {
-    expect(nextRate(3, 1)).toBe(0.95);
-    expect(nextRate(3.01, 1)).toBe("seek");
-    expect(nextRate(-3.01, 1.05)).toBe("seek");
+  it("asks for a seek when a video is more than a second off", () => {
+    expect(nextRate(30.01, 1)).toBe("seek");
+    expect(nextRate(-30.01, 1.5)).toBe("seek");
   });
 });

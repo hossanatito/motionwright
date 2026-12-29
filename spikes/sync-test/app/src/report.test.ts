@@ -28,6 +28,8 @@ const good = (): Omit<RunResult, "pass"> => ({
   soundClicks: { expected: 59, heard: 59, worstOffMs: 0.1 },
   steering,
   stillCorrecting: false,
+  videos: {},
+  files: [],
   problems: [],
 });
 const run = (kind: "live" | "swapped", changes: Partial<RunResult> = {}): RunResult => {
@@ -292,6 +294,18 @@ describe("describeResult", () => {
     expect(text).toMatch(/^Passed\n/);
     expect(text).toMatch(/Live graphics: a video was still being brought to its place when measuring began/);
     expect(words({}, run("live"), run("swapped"))).not.toMatch(/still being brought/);
+  });
+
+  it("tells of the extra jumps, and never lets them change the verdict", () => {
+    const jump = (ms: number | null) => ({ from: 1, to: 2, loaded: true, seekedMs: ms, firstFrameMs: ms, flowingMs: ms });
+    const withJumps = (jumps: ReturnType<typeof jump>[], problem: string | null = null) =>
+      makeReport(machine, setting, fine, run("live"), run("swapped"), { jumps, footage: null, files: [], problem });
+    const text = (report: ReturnType<typeof withJumps>) => describeResult(report).measurements.join("\n");
+    expect(text(withJumps([jump(40), jump(7300)]))).toMatch(/does not count towards the result: 2 jumps.*at worst it took 7300 ms until the first picture/);
+    expect(text(withJumps([jump(40), jump(null)]))).toMatch(/more than 10 seconds until the first picture/);
+    expect(text(withJumps([], "It broke at C:\\Users\\someone\\x"))).toMatch(/towards the result: It broke at \(a file\)/);
+    for (const report of [withJumps([jump(null)]), withJumps([], "It broke.")]) expect(report.verdict).toBe("pass");
+    expect(text(makeReport(machine, setting, fine, run("live"), run("swapped")))).not.toMatch(/Extra check/);
   });
 
   it("says how each video was kept on time", () => {

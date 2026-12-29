@@ -4,6 +4,7 @@
 import { FRAME_RATE } from "./clock.ts";
 import { FramesOnScreen, type LayerName } from "./measure.ts";
 import { Steering } from "./steer.ts";
+import { type VideoAccount, VideoLog } from "./video-log.ts";
 
 const LOAD_LIMIT_MS = 30_000;
 const SHOW_LIMIT_MS = 5_000;
@@ -101,8 +102,9 @@ export class VideoLayer implements Layer {
   readonly element = document.createElement("video");
   readonly steering: Steering;
   readonly #frames = new FramesOnScreen();
-  /** How long the last seek while playing took. The clock moves on meanwhile, so the next one aims ahead by it. */
-  #seekSeconds = 0.1;
+  readonly #log = new VideoLog();
+  /** The clock when it last asked the video to follow. */
+  #clock: { position: number; at: number } | null = null;
 
   constructor(
     readonly name: LayerName,
@@ -124,6 +126,34 @@ export class VideoLayer implements Layer {
       video.requestVideoFrameCallback(onFrame);
     };
     video.requestVideoFrameCallback(onFrame);
+    for (const what of ["waiting", "stalled", "playing", "seeking", "seeked"]) video.addEventListener(what, () => this.note(what));
+  }
+
+  /** Notes what happens to the video from now on. */
+  beginLog(): void {
+    this.#clock = null;
+    this.#log.begin(performance.now(), this.#counts());
+  }
+
+  endLog(): VideoAccount {
+    return this.#log.result(this.#counts());
+  }
+
+  note(what: string): void {
+    const now = performance.now();
+    const { currentTime, readyState, buffered } = this.element;
+    const part = [...Array(buffered.length).keys()].find((index) => buffered.start(index) <= currentTime && currentTime <= buffered.end(index));
+    this.#log.add(now, this.#clock && Math.floor((this.#clock.position + (now - this.#clock.at) / 1000) * FRAME_RATE), what, {
+      currentTime,
+      shown: this.shown,
+      ready: readyState,
+      buffered: part === undefined ? null : [buffered.start(part), buffered.end(part)],
+    });
+  }
+
+  #counts() {
+    const { totalVideoFrames, droppedVideoFrames } = this.element.getVideoPlaybackQuality();
+    return { shown: totalVideoFrames, dropped: droppedVideoFrames };
   }
 
   get shown(): number {
@@ -171,18 +201,21 @@ export class VideoLayer implements Layer {
 
   follow(position: number, _due: number): void {
     const video = this.element;
-    if (video.seeking || video.ended) return;
     const now = performance.now();
+    this.#clock = { position, at: now };
+    if (video.seeking || video.ended) return;
     const next = this.steering.decide({ now, position, currentTime: video.currentTime, rate: video.playbackRate });
     if (next === "seek") {
       video.onseeked = () => {
-        this.#seekSeconds = (performance.now() - now) / 1000;
-        this.steering.restart(performance.now());
+        this.steering.sought(performance.now());
         video.onseeked = null;
       };
+      const to = position + this.steering.aimSeconds;
+      this.note(`jump asked, to ${to.toFixed(2)}, ${this.steering.jumpedBecause}`);
       video.playbackRate = 1;
-      video.currentTime = position + this.#seekSeconds;
+      video.currentTime = to;
     } else if (next !== video.playbackRate) {
+      if (Math.abs(next - 1) > 0.1) this.note(`speed ${next}`);
       video.playbackRate = next;
     }
   }
