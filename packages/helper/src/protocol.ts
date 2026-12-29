@@ -8,7 +8,10 @@ export const ErrorCode = {
   invalidRequest: -32600,
   unknownMethod: -32601,
   failed: -32603,
+  /** The work was cancelled and has stopped. */
   cancelled: -32001,
+  /** The work was cancelled and had not stopped in time, so it may still be running. */
+  notStopped: -32002,
 } as const;
 
 export type RequestId = number | string;

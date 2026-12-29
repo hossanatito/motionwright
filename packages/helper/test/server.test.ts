@@ -158,6 +158,11 @@ describe("helper server", () => {
     id,
     error: { code: -32001, message: "cancelled" },
   });
+  const gaveUpReply = (id: number) => ({
+    jsonrpc: "2.0",
+    id,
+    error: { code: -32002, message: "gave up waiting" },
+  });
 
   /** A handler that does not stop when told to: the test says when it is over. */
   function stubbornHandler() {
@@ -193,7 +198,7 @@ describe("helper server", () => {
     expect(t.received).toMatchObject([{ id: 1 }, { id: 2, result: "next" }]);
   });
 
-  it("answers after 6 seconds if a cancelled handler does not settle", async () => {
+  it("answers -32002 after 6 seconds if a cancelled handler does not settle", async () => {
     vi.useFakeTimers();
     const { running, handler } = stubbornHandler();
     const t = start({ echo, stubborn: handler });
@@ -205,7 +210,7 @@ describe("helper server", () => {
     await vi.advanceTimersByTimeAsync(2999);
     expect(t.received).toEqual([]);
     await vi.advanceTimersByTimeAsync(1);
-    expect(t.received).toEqual([cancelledReply(1)]);
+    expect(t.received).toEqual([gaveUpReply(1)]);
     running.finish("too late");
     t.send(cancel(1));
     t.send(request(2, "echo", "next"));
@@ -245,7 +250,7 @@ describe("helper server", () => {
     expect(closed).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
     expect(closed).toBe(true);
-    expect(t.received).toEqual([cancelledReply(1)]);
+    expect(t.received).toEqual([gaveUpReply(1)]);
   });
 
   it("is closed at once when no job is running", async () => {
