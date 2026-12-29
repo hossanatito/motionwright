@@ -5,7 +5,6 @@ mod helper_host;
 mod log_file;
 mod preview_server;
 mod programs;
-mod window;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -44,7 +43,6 @@ pub fn run() {
             if let Some(listener) = listener {
                 tauri::async_runtime::spawn(previews.serve(listener));
             }
-            window::open(app.handle());
             Ok(())
         })
         .build(context)
