@@ -1,97 +1,110 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { type AppStatus, commands, events, type HelperStatus } from "./generated/bindings.ts";
+import { Component, type ReactNode, useEffect, useState } from "react";
+import { EditorScreen } from "./editor/EditorScreen.tsx";
+import { isForBrowser } from "./editor/keys.ts";
+import { LeaveQuestion } from "./editor/LeaveQuestion.tsx";
+import type { App as TheApp } from "./real-app.ts";
+import { SetupScreen } from "./setup/SetupScreen.tsx";
+import { StartScreen } from "./start/StartScreen.tsx";
+import { Editor, EditorProvider, useEditor, useEditorState } from "./state.ts";
+import { HelperProblem, LateNote, Notices, Said } from "./ui/notices.tsx";
 
-export function App() {
-  const { appVersion, helper, retry } = useAppStatus();
-  return (
-    <main>
-      <h1>MotionWright</h1>
-      <HelperMessage helper={helper} onRetry={retry} />
-      {appVersion && <footer>Version {appVersion}</footer>}
-    </main>
-  );
-}
-
-function HelperMessage({ helper, onRetry }: { helper: HelperStatus; onRetry: () => void }) {
-  switch (helper.state) {
-    case "starting":
-      return <p role="status">Getting MotionWright ready…</p>;
-    case "ready":
-      return <p role="status">MotionWright is ready</p>;
-    case "failed":
-      return (
-        <div role="alert">
-          <p>MotionWright couldn't start its video engine</p>
-          <p className="reason">{helper.reason}</p>
-          <button type="button" onClick={onRetry}>
-            Try again
-          </button>
-        </div>
-      );
-  }
-}
-
-const UNREACHABLE =
-  "The window could not reach the rest of MotionWright. " +
-  "If this keeps happening, close MotionWright and open it again.";
-
-/** The app's status, kept up to date by the events the app sends. */
-function useAppStatus() {
-  const [appVersion, setAppVersion] = useState("");
-  const [helper, setHelper] = useState<HelperStatus>({ state: "starting" });
-  const eventCount = useRef(0);
-  const listening = useRef<Promise<() => void>>(undefined);
-
-  /** Listens to the app's events, unless that is already done. */
-  const listen = useCallback(() => {
-    if (listening.current) return listening.current;
-    const attempt = events.helperStatusChanged.listen(({ payload }) => {
-      eventCount.current += 1;
-      setHelper(payload);
-    });
-    listening.current = attempt;
-    // If it was refused, the next call tries again.
-    attempt.catch(() => {
-      if (listening.current === attempt) listening.current = undefined;
-    });
-    return attempt;
-  }, []);
-
-  /** Asks the app something that it answers with its status. */
-  const ask = useCallback(
-    async (question: () => Promise<AppStatus>) => {
-      const countBefore = eventCount.current;
-      // An answer can arrive after an event that is newer than it. The event wins.
-      const update = (helper: HelperStatus) => {
-        if (eventCount.current === countBefore) setHelper(helper);
-      };
-      try {
-        // Ask only once listening, so that no change is missed in between.
-        await listen();
-        const status = await question();
-        setAppVersion(status.appVersion);
-        update(status.helper);
-      } catch (error) {
-        console.error(error);
-        update({ state: "failed", reason: UNREACHABLE });
-      }
-    },
-    [listen],
-  );
-
+/** The window, over the real app or one that stands in for it. */
+export function App({ app }: { app: TheApp }) {
+  const [editor] = useState(() => new Editor(app));
   useEffect(() => {
-    void ask(commands.appStatus);
-    return () => {
-      const stopping = listening.current;
-      listening.current = undefined;
-      // If listening was refused, there is nothing to stop.
-      stopping?.then(
-        (stop) => stop(),
-        () => {},
-      );
-    };
-  }, [ask]);
+    void editor.start();
+    return () => editor.stop();
+  }, [editor]);
+  useEffect(keepBrowserOut, []);
+  return (
+    <LastResort>
+      <EditorProvider value={editor}>
+        <Screen />
+        <LeaveQuestion />
+        <Said />
+      </EditorProvider>
+    </LastResort>
+  );
+}
 
-  const retry = useCallback(() => void ask(commands.retryHelper), [ask]);
-  return { appVersion, helper, retry };
+function Screen() {
+  const editor = useEditor();
+  const connection = useEditorState(({ connection }) => connection);
+  const setup = useEditorState(({ setup }) => setup);
+  const folder = useEditorState(({ open }) => open?.folder);
+  if (connection === "failed") {
+    return (
+      <main className="only-message" role="alert">
+        <p>
+          The window could not reach the rest of MotionWright. If this keeps happening, close
+          MotionWright and open it again.
+        </p>
+        <button type="button" className="button is-main" onClick={() => void editor.start()}>
+          Try again
+        </button>
+      </main>
+    );
+  }
+  if (connection === "starting" || !setup) {
+    return (
+      <main className="only-message">
+        <p role="status">Getting MotionWright ready…</p>
+        <LateNote />
+      </main>
+    );
+  }
+  if (folder !== undefined) return <EditorScreen key={folder} />;
+  return (
+    <>
+      {setup.state === "ready" ? <StartScreen /> : <SetupScreen setup={setup} />}
+      <div className="start-notices">
+        <HelperProblem />
+        <Notices />
+      </div>
+    </>
+  );
+}
+
+/** Keeps out what a browser would do that makes no sense in an app's window. */
+function keepBrowserOut() {
+  const onKey = (event: KeyboardEvent) => {
+    if (isForBrowser(event)) event.preventDefault();
+  };
+  const onWheel = (event: WheelEvent) => {
+    if (event.ctrlKey) event.preventDefault();
+  };
+  const onMenu = (event: MouseEvent) => {
+    // In a field, the menu offers to copy and to paste.
+    const field = "input[type=text], textarea";
+    if (!(event.target instanceof Element && event.target.closest(field))) event.preventDefault();
+  };
+  addEventListener("keydown", onKey);
+  addEventListener("wheel", onWheel, { passive: false });
+  addEventListener("contextmenu", onMenu);
+  return () => {
+    removeEventListener("keydown", onKey);
+    removeEventListener("wheel", onWheel);
+    removeEventListener("contextmenu", onMenu);
+  };
+}
+
+/** What is left of the window if a mistake in it stops it from being drawn. */
+class LastResort extends Component<{ children: ReactNode }, { hasFailed: boolean }> {
+  override state = { hasFailed: false };
+
+  static getDerivedStateFromError() {
+    return { hasFailed: true };
+  }
+
+  override render() {
+    if (!this.state.hasFailed) return this.props.children;
+    return (
+      <main className="only-message" role="alert">
+        <p>Something in this window has gone wrong. Everything that was saved is still there.</p>
+        <button type="button" className="button is-main" onClick={() => location.reload()}>
+          Show the window again
+        </button>
+      </main>
+    );
+  }
 }

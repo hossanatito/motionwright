@@ -7,6 +7,11 @@ export default defineConfig({
   // The port is fixed because src-tauri/tauri.conf.json names it.
   server: { port: 1420, strictPort: true, watch: { ignored: ["**/src-tauri/**"] } },
   // WebView2 keeps itself up to date, so only recent browsers matter.
-  build: { target: "es2024" },
-  test: { environment: "jsdom" },
+  // Everything stays a file: the window's rules allow no addresses that hold their own content.
+  build: { target: "es2024", assetsInlineLimit: 0 },
+  test: {
+    environment: "jsdom",
+    include: ["src/**/*.test.{ts,tsx}"],
+    setupFiles: ["src/test-setup.ts"],
+  },
 });

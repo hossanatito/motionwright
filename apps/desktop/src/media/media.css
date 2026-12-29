@@ -1,0 +1,208 @@
+/* The panel at the side, with the files and the graphics */
+.library {
+  display: flex;
+  flex-direction: column;
+  grid-area: library;
+  min-width: 0;
+  min-height: 0;
+  background: var(--panel);
+}
+.tabs {
+  display: flex;
+  gap: 16px;
+  padding: 12px 12px 6px;
+}
+.tabs button {
+  padding: 1px 6px;
+  border: 0;
+  border-radius: 3px;
+  background: none;
+  color: var(--quiet);
+}
+.tabs button:hover,
+.tabs button[aria-selected="true"] {
+  color: var(--text);
+}
+.tabs button[aria-selected="true"] {
+  font-weight: 600;
+}
+.tab-panel {
+  flex: 1;
+  min-height: 0;
+  padding: 6px 12px 12px;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #5c5c5c transparent;
+}
+.import {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 30px;
+  margin-bottom: 12px;
+  border: 0;
+  border-radius: 3px;
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.import:hover {
+  background: #3a3a3a;
+}
+.media-hint {
+  margin-bottom: 12px;
+}
+.media-hint .button {
+  margin-top: 10px;
+}
+
+/* Files and graphics are listed in the same way. */
+.media {
+  display: grid;
+  gap: 8px;
+}
+.media > li {
+  touch-action: none;
+  user-select: none;
+}
+.media > li:not(:has(.graphic)),
+.graphic {
+  position: relative;
+  display: grid;
+  grid-template-columns: 66px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  border-radius: 3px;
+}
+.graphic {
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+}
+.media-name bdi,
+.media-name > span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.media-name small {
+  display: block;
+  color: var(--quiet);
+  font-size: 11px;
+}
+.media .is-problem small,
+.imports .is-problem p {
+  color: var(--problem);
+}
+.media em {
+  color: var(--quiet);
+}
+.media-actions {
+  position: absolute;
+  right: 0;
+  display: flex;
+  background: var(--panel);
+  opacity: 0;
+}
+.media-actions .icon-button {
+  width: 28px;
+  height: 28px;
+}
+.media-actions:focus-within,
+li:hover > .media-actions {
+  opacity: 1;
+}
+.thumbnail {
+  position: relative;
+  display: block;
+  height: 37px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: #34495a;
+}
+.thumbnail.is-sound {
+  background: var(--sound);
+  color: var(--waves);
+}
+.thumbnail.is-graphic {
+  background: var(--graphic);
+}
+.thumbnail svg,
+.thumbnail img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.thumbnail.is-sound svg {
+  padding: 5px 0;
+}
+.first-picture {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+}
+.graphic:hover .media-name > span {
+  color: #fff;
+}
+.graphic:hover .thumbnail {
+  box-shadow: 0 0 0 1.5px var(--accent);
+}
+
+/* Files on their way */
+.imports {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.imports li > div {
+  display: flex;
+  align-items: center;
+}
+.imports bdi {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.imports .icon-button {
+  width: 24px;
+  height: 22px;
+}
+.imports progress {
+  height: 3px;
+  margin-top: 5px;
+}
+.drag-label {
+  position: fixed;
+  z-index: 30;
+  max-width: 220px;
+  overflow: hidden;
+  padding: 4px 9px;
+  border-radius: 3px;
+  background: var(--accent);
+  color: #1c1c1c;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+@media (forced-colors: active) {
+  .import {
+    border: 1px solid ButtonBorder;
+  }
+  .tabs button[aria-selected="true"] {
+    text-decoration: underline 2px Highlight;
+    text-underline-offset: 4px;
+  }
+  .thumbnail,
+  .drag-label {
+    border: 1px solid CanvasText;
+  }
+  .graphic:hover .thumbnail {
+    border-color: Highlight;
+  }
+}

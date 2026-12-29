@@ -1,0 +1,253 @@
+.editor {
+  --timeline-height: max(200px, 34vh, min(42.5vh, 306px));
+
+  display: grid;
+  grid-template: 44px minmax(0, 1fr) var(--timeline-height) / 250px minmax(0, 1fr) 264px;
+  grid-template-areas: "top top top" "library stage settings" "timeline timeline timeline";
+  gap: 2px;
+  height: 100vh;
+  overflow: hidden;
+}
+.editor-notices {
+  right: 14px;
+  bottom: calc(var(--timeline-height) + 14px);
+  width: min(400px, calc(100vw - 28px));
+}
+
+/* The bar at the top */
+.top-bar {
+  display: flex;
+  grid-area: top;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 0 14px;
+  background: var(--panel);
+}
+.top-bar h1 {
+  min-width: 0;
+  font-size: inherit;
+}
+.project-name {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 420px;
+  margin: 0 -6px;
+  padding: 5px 6px;
+  border: 0;
+  border-radius: 3px;
+  background: none;
+  font-weight: 600;
+}
+.project-name:hover {
+  background: #ffffff14;
+}
+.project-name bdi {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.project-name .icon {
+  color: var(--quiet);
+}
+.saved {
+  flex: none;
+  color: var(--quiet);
+}
+.saved.is-problem {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--problem);
+}
+.saved.is-problem > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.export-button.button {
+  flex: none;
+  min-height: 28px;
+  padding: 5px 16px;
+}
+
+/* The picture. It is as large as fits, in the project's shape. */
+.stage-panel {
+  display: grid;
+  grid-area: stage;
+  grid-template-rows: minmax(0, 1fr) 44px;
+  min-width: 0;
+  background: var(--stage);
+}
+.stage-room {
+  display: grid;
+  place-content: center;
+  container-type: size;
+}
+.stage {
+  position: relative;
+  width: min(100cqw - 32px, (100cqh - min(46px, 9cqh)) * var(--ratio));
+  aspect-ratio: var(--ratio);
+  background: #000;
+}
+.stage-picture {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+.stage-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  padding: 16px;
+  color: var(--quiet);
+  text-align: center;
+  text-wrap: balance;
+}
+.transport {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+.time {
+  display: flex;
+  gap: 10px;
+  margin-left: 10px;
+}
+.time-total {
+  color: var(--quiet);
+}
+
+/* The timeline and its buttons */
+.timeline-panel {
+  display: grid;
+  grid-area: timeline;
+  grid-template-rows: 40px minmax(0, 1fr);
+  min-width: 0;
+  background: var(--panel);
+}
+.tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 8px;
+  border-bottom: 1px solid #232323;
+}
+.tools hr {
+  width: 1px;
+  height: 18px;
+  margin: 0 8px;
+  border: 0;
+  background: var(--line);
+}
+/* What can be done with a track shows itself when the pointer or the focus is there. */
+.track-actions {
+  position: absolute;
+  right: 0;
+  display: flex;
+  background: var(--panel);
+}
+.track-actions .icon-button {
+  width: 24px;
+  height: 28px;
+  color: var(--quiet);
+}
+.track-actions .is-more {
+  opacity: 0;
+}
+.track-actions:not(:has(.is-on)) {
+  background: none;
+}
+.track-actions:focus-within,
+.track-actions:has([aria-expanded="true"]),
+.tl-head:hover .track-actions {
+  background: var(--panel);
+}
+.is-more:focus-visible,
+.is-more[aria-expanded="true"],
+.tl-head:hover .is-more {
+  opacity: 1;
+}
+
+/* The list of keys */
+.dialog:has(.keys) {
+  width: min(720px, calc(100vw - 32px));
+}
+.keys {
+  columns: 2;
+  column-gap: 32px;
+  margin-bottom: 14px;
+}
+.keys section {
+  break-inside: avoid;
+  margin-bottom: 14px;
+}
+.keys h3 {
+  margin-bottom: 4px;
+  color: var(--quiet);
+  font-size: inherit;
+  font-weight: 400;
+}
+.keys dl > div {
+  display: grid;
+  grid-template-columns: 104px 1fr;
+  gap: 10px;
+  padding: 2px 0;
+}
+.keys dt {
+  font-weight: 600;
+}
+
+/* In a small window, one panel at the side holds everything, and can be folded away. */
+@media (max-width: 1079px) {
+  .editor {
+    grid-template: 44px minmax(0, 1fr) var(--timeline-height) / 240px minmax(0, 1fr);
+    grid-template-areas: "top top" "library stage" "timeline timeline";
+  }
+  .editor.is-folded {
+    grid-template-columns: 0 minmax(0, 1fr);
+  }
+  .top-bar {
+    padding-left: 6px;
+  }
+}
+@media (max-height: 560px) {
+  .stage-panel {
+    grid-template-rows: minmax(0, 1fr) 38px;
+  }
+  .timeline-panel {
+    grid-template-rows: 34px minmax(0, 1fr);
+  }
+}
+/* Room for the ruler and two tracks, and all the rest for the picture. */
+@media (max-height: 440px) {
+  .editor {
+    --timeline-height: 178px;
+  }
+}
+@media (forced-colors: active) {
+  .top-bar {
+    border-bottom: 1px solid CanvasText;
+  }
+  .timeline-panel {
+    border-top: 1px solid CanvasText;
+  }
+  .stage-panel {
+    border: solid CanvasText;
+    border-width: 0 1px;
+  }
+  .tools hr {
+    background: none;
+    border-left: 1px solid CanvasText;
+  }
+  /* The room around the picture is black in the finished video too. */
+  .stage {
+    forced-color-adjust: none;
+    outline: 1px solid CanvasText;
+  }
+}
