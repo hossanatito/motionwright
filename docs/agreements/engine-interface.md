@@ -194,6 +194,10 @@ default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval'; object-src 'none';
 
 A test in `packages/engine-api/test/follow.test.ts` counts the UDP packets and name lookups that WebRTC gets out of Chrome with and without them. The similar switch `--force-webrtc-ip-handling-policy` had no effect in Chrome 159. None of the three has been tried in WebView2, whose version changes on its own: the app needs the same test there.
 
+The app's window is started with these three and a fourth, `--proxy-bypass-list=<-loopback>;127.0.0.1:<port>`, where the port is that of the preview server. Without it Chrome goes straight to every address of this computer, so a graphic could reach any server on it. All four are in `apps/desktop/src-tauri/browser-args.json`.
+
+`packages/preview-clock/safety` lets a graphic loose that tries every way out we know, and tries to read what is not its own. `safety.test.ts` does it in Chrome, once with and once without protection. `window.ts` does it in the window of a built app on Windows, and says how to start it. A new way out belongs in `hostile.html`.
+
 Renders run with the same limits.
 
 ## Testing an engine

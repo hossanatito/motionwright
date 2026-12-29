@@ -80,7 +80,8 @@ What the types alone do not say:
 - **A strip** is one image of many small pictures, in rows from left to right. Each is `width` by `height`, so the number in a row is the image's width divided by `width`. Picture `n` shows source frame `n × every_frames`. Rows keep a long video's strip within the size browsers can show.
 - **Waves** (`peaks_url`) are bytes, one for each hundredth of a second at 100% speed: how loud its loudest moment is, from 0 for silence to 255.
 - **A `key` names what a graphic looks like.** No two graphics have the same one, so a copy has its own. An event whose key is not the newest one is out of date and is ignored.
-- **`prepare_graphic` also has the graphic rendered.** If that key is rendered already, `rendered_url` is filled and no event follows. Otherwise `GraphicRendered` or `GraphicFailed` is sent once for the key, and never before `prepare_graphic` has answered. After a failure, asking again tries again.
+- **`prepare_graphic` also has the graphic rendered.** If that key is rendered already, `rendered_url` is filled and no event follows. Otherwise `GraphicRendered` or `GraphicFailed` is sent for the key, normally after `prepare_graphic` has answered; one that comes while the window still waits belongs to that answer. Asking again before it has come starts nothing new. After a failure, asking again tries again.
+- **A `live_url` works until the graphic is prepared with a new key**, the project is closed, or 24 other graphics have been asked for since. Asking again always answers with one that works.
 - **The graphic asked for last is rendered first.** The window asks for one as the playhead comes near it, so Rust is not told where the playhead is. When a graphic is asked for with a new key, the render of its old key is given up. A render that is given up, for that or because the project was closed, sends nothing.
 - **A `share`** goes from 0 to 1.
 
@@ -133,4 +134,4 @@ The window can call only what steps 3 and 4 name. Tests fail if the places disag
 
 ## Who may call them
 
-Only the app's own window. A graphic's preview runs in a sandboxed frame on an address of its own and must not be able to reach any command, because graphics may be written by an AI tool or come from a stranger. That still has to be [proved in WebView2](../notes/for-phase-1.md).
+Only the app's own window. A graphic's preview runs in a sandboxed frame on an address of its own and must not be able to reach any command, because graphics may be written by an AI tool or come from a stranger. That still has to be [proved in WebView2](../notes/for-phase-1.md), with the [safety test](engine-interface.md#the-sandbox).
