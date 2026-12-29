@@ -20,7 +20,7 @@ import type {
   Size,
 } from "./types.js";
 
-export { browserScript, launchChrome, testContext } from "./test-tools.js";
+export { browserScript, launchChrome, openPreview, testContext } from "./test-tools.js";
 
 const FRAME_RATE = { num: 30, den: 1 };
 /** 29.97 frames a second, which no whole number of milliseconds a frame can give. */
@@ -71,11 +71,16 @@ export function defineEngineTests(
       engine = given.engine;
       template = given.template;
       root = await mkdtemp(join(tmpdir(), "mw-engine-"));
-      const log = (message: string) => {
-        logged.push(message);
-        given.ctx.log(message);
+      const noting = (write: (text: string) => void) => (text: string) => {
+        logged.push(text);
+        write(text);
       };
-      ctx = { ...given.ctx, workDir: await newFolder("work"), log };
+      ctx = {
+        ...given.ctx,
+        workDir: await newFolder("work"),
+        log: noting(given.ctx.log),
+        logGraphic: noting(given.ctx.logGraphic),
+      };
       browser = await launchChrome(ctx.chromePath);
       projectFolder = await newFolder("project");
       folder = join(projectFolder, "graphics", "title");
@@ -153,12 +158,15 @@ export function defineEngineTests(
       return cancel;
     }
 
-    /** Expects cancelled work to end as it should, in time, with nothing in `outputs`. */
+    /**
+     * Expects cancelled work to end as it should, in time, with nothing in `outputs`. Answers with
+     * whether the engine says that everything has stopped.
+     */
     async function expectCancelled(
       cancel: ReturnType<typeof newCancel>,
       work: Promise<unknown>,
       outputs: string,
-    ): Promise<void> {
+    ): Promise<boolean> {
       // Gives an engine that carries on a chance to end before the next test looks for its programs.
       onTestFinished(async () => {
         await Promise.race([Promise.allSettled([work]), wait(20_000)]);
@@ -173,9 +181,13 @@ export function defineEngineTests(
       ]);
       const seconds = (performance.now() - cancel.askedAt) / 1000;
       const story = `after ${seconds.toFixed(1)} seconds; the engine logged: ${logged.join("; ")}`;
-      expect(outcome, story).toMatchObject({ name: "RenderCancelled" });
+      expect(outcome, story).toMatchObject({
+        name: "RenderCancelled",
+        stopped: expect.any(Boolean),
+      });
       expect(seconds, `seconds to stop, ${story}`).toBeLessThan(CANCEL_LIMIT);
       expect(await readdir(outputs), "files left behind").toEqual([]);
+      return outcome.stopped;
     }
 
     async function settingId(type: Setting["type"]): Promise<string> {
@@ -394,6 +406,7 @@ export function defineEngineTests(
       const began = Date.now();
       await still(10);
       const usual = Date.now() - began;
+      const stopped: boolean[] = [];
 
       for (const share of [0, 0.25, 0.5, 0.75, 0.9]) {
         const output = join(outputs, "graphic.png");
@@ -416,8 +429,10 @@ export function defineEngineTests(
           continue;
         }
         cancel.abort();
-        await expectCancelled(cancel, picture, outputs);
+        stopped.push(await expectCancelled(cancel, picture, outputs));
       }
+      // A busy machine can be too slow for one of them, but not for them all.
+      expect(stopped, "whether everything had stopped").toContain(true);
     });
 
     test.each(["finished", "cancelled", "failed"])(
@@ -431,6 +446,7 @@ export function defineEngineTests(
           await writeFile(join(outputs, "file"), "");
           output = join(outputs, "file", "graphic.mov");
         }
+        let saysStopped = false;
         const outcome = await engine
           .render(
             ctx,
@@ -444,15 +460,19 @@ export function defineEngineTests(
           )
           .then(
             () => "finished",
-            (error) => (error.name === "RenderCancelled" ? "cancelled" : "failed"),
+            (error) => {
+              saysStopped = error.stopped === true;
+              return error.name === "RenderCancelled" ? "cancelled" : "failed";
+            },
           );
         expect(outcome).toBe(how);
 
-        // A program that has been stopped can take a moment to go.
+        // A program that has been stopped can take a moment to go, unless the engine says that all
+        // have gone. The app deletes their files then.
         const own = browser.process()?.pid;
         const deadline = Date.now() + 5000;
         let running = await childPrograms(own);
-        while (running.length > 0 && Date.now() < deadline) {
+        while (running.length > 0 && !saysStopped && Date.now() < deadline) {
           await wait(250);
           running = await childPrograms(own);
         }
@@ -471,7 +491,7 @@ export function defineEngineTests(
         output: join(outputs, "graphic.mov"),
       };
       const picture = { ...target(), frame: 0, output: join(outputs, "graphic.png") };
-      const cancelled = { name: "RenderCancelled" };
+      const cancelled = { name: "RenderCancelled", stopped: true };
       await expect(engine.render(ctx, render, { signal, progress() {} })).rejects.toMatchObject(
         cancelled,
       );

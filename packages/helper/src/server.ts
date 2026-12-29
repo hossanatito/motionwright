@@ -27,6 +27,12 @@ const hello: Handler = async (): Promise<HelloResult> => ({
  */
 const CANCEL_LIMIT_MS = 6000;
 
+/** Whether this is an engine's `RenderCancelled` that says that something may still be running. */
+function isStillRunning(error: unknown): boolean {
+  const { name, stopped } = Object(error);
+  return name === "RenderCancelled" && stopped === false;
+}
+
 /** Answers requests read from `input`. `helper/hello` is always answered. */
 export function createServer(options: {
   input: Readable;
@@ -83,7 +89,8 @@ export function createServer(options: {
       // JSON has no `undefined`, and a reply must carry a result.
       send({ jsonrpc: "2.0", id, result: result ?? null });
     } catch (error) {
-      if (gaveUp) sendError(id, ErrorCode.notStopped, "gave up waiting");
+      if (gaveUp || (signal.aborted && isStillRunning(error)))
+        sendError(id, ErrorCode.notStopped, "gave up waiting");
       else if (signal.aborted) sendError(id, ErrorCode.cancelled, "cancelled");
       else sendError(id, ErrorCode.failed, error instanceof Error ? error.message : String(error));
     } finally {

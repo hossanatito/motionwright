@@ -38,7 +38,13 @@ export interface EngineContext {
    * between runs. An engine deletes its temporary files when a call ends, but never a preview.
    */
   workDir: string;
-  log(message: string): void;
+  /** For the engine's own words: what failed, which program, exit codes, times, file names. */
+  log(text: string): void;
+  /**
+   * For words that are not the engine's own: what a page or a tool said, setting values. They can
+   * hold a user's text, which the app never keeps.
+   */
+  logGraphic(text: string): void;
 }
 
 /** Frames per second as a fraction: 30 is `30/1`, 29.97 is `30000/1001`. */

@@ -8,7 +8,7 @@ The interface version is 1 (`ENGINE_API_VERSION`). An engine's manifest names th
 
 - **Frame.** Time is counted in whole frames, starting at 0. A graphic of length 90 has frames 0 to 89. A frame rate is a fraction: 30 is `{ "num": 30, "den": 1 }`.
 - **The graphic's folder.** The folder in `graphics/` that holds one graphic. The app owns `graphic.json` in it. Everything else in it belongs to the graphic; the engine writes only in `src/`.
-- **The context.** Every call that does work receives the app's own Chrome, FFmpeg and ffprobe, the folder of the fonts shipped with the app (`fontsDir`), a folder to work in (`workDir`), and `log`.
+- **The context.** Every call that does work receives the app's own Chrome, FFmpeg and ffprobe, the folder of the fonts shipped with the app (`fontsDir`), a folder to work in (`workDir`), and two ways to log, `log` and `logGraphic`.
 
 ## What an engine provides
 
@@ -36,6 +36,15 @@ The app calls all of this through its helper. [Helper methods](helper-methods.md
 - Any path may contain spaces and non-English letters.
 - Calls may overlap, for the same graphic or for different ones.
 - When a call ends, whether it finished, failed or was cancelled, it leaves no program running. An engine that keeps a pool of browsers must turn it off or empty it.
+
+### What may be logged
+
+The app keeps a small log file, which must hold no text from a user's project. So the context has two functions:
+
+- `ctx.log(text)` is for the engine's own words: what failed, which program, exit codes, times, file names.
+- `ctx.logGraphic(text)` is for everything else: what a page writes to its console, script errors with their messages, setting values, and the output of Chrome, FFmpeg or the engine inside, which can quote paths and titles. Beside a tool's output goes one `ctx.log` of the engine's own that says what happened, with the exit code.
+
+What `render`, `still` and `preparePreview` reject with is shown to the user, so its message is a plain sentence. Paths and a tool's own words go to the log.
 
 ### Templates
 
@@ -82,6 +91,7 @@ The value of an `image` setting is a path with forward slashes:
 
 - `progress(done, total)` counts frames. `total` is the number asked for, `done` never goes down, and the last report is `total` of `total`.
 - When `signal` is aborted, `render` and `still` reject with an error whose `name` is `RenderCancelled`, within 5 seconds, and leave nothing at `output`. This holds until the moment they end, so also while the last frame is being stored. If the signal is already aborted, they do not begin. Trouble with cleaning up, such as a file Windows still holds, is logged and does not replace that error. `RenderCancelled` is exported from `@motionwright/engine-api`. It is recognised by name because a plugin may carry its own copy of the class.
+- **`RenderCancelled` has a `stopped`, which is true or false.** True is a promise: every program the call started has ended, and nothing uses its files or `output` any more. False means that the 5 seconds were up first, so a program may still be running or something may be left at `output`. The app reuses and deletes files on the strength of it, so an engine that does not know says false. The helper passes it on as two different answers: see [Helper methods](helper-methods.md).
 
 A person who presses Cancel should see it work at once. 5 seconds is the limit for a slow machine, not the aim. What makes an engine slow to answer, and what to do about it:
 
@@ -93,7 +103,7 @@ A person who presses Cancel should see it work at once. 5 seconds is the limit f
 - **The waits add up.** Limits of 2 seconds each for Chrome, FFmpeg and files can pass 5 seconds together. Start one clock at the cancel and let it end every wait, the one for Chrome to start included.
 - **A dropped step finishes later.** A picture still being written when the engine gives up on it can appear at `output` after `output` was deleted. Do not begin a write after a cancel. If one is under way, wait for it, then delete.
 
-`packages/engine-api/test/plain-engine/engine.ts` is an example. From the cancel, it gives programs and unfinished work 2 seconds and its files 3 seconds, then answers whatever happens. What has not stopped or been deleted by then is logged and left, so a program that cannot be ended, or a disk that takes over 2 seconds to write a picture, can still leave something behind.
+`packages/engine-api/test/plain-engine/engine.ts` is an example. From the cancel, it gives programs and unfinished work 2 seconds and its files 3 seconds, then answers whatever happens. What has not stopped or been deleted by then is logged and left, and `stopped` is false. So a program that cannot be ended, or a disk that takes over 2 seconds to write a picture, can still leave something behind, but the app is told. When nobody has cancelled there is no such hurry: wait longer, and try again at a later call to delete a temporary folder that had to be left.
 
 ## The preview page
 
