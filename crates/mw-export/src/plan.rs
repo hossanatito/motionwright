@@ -5,7 +5,7 @@ use mw_project::{
     MediaKind, Track, TrackKind,
 };
 
-use crate::timing::{fade, source_frame};
+use crate::timing::{fade, ramp, source_frame};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Size {
@@ -287,15 +287,8 @@ impl SoundPiece {
     /// crossfade. 1 leaves the sound as it is.
     pub fn gain(&self, time: f64) -> f64 {
         let i = time - f64::from(self.clip.start);
-        let mut gain = fade(&self.clip, i) * f64::from(self.clip.volume_percent) / 100.0;
-        let (overlap_in, overlap_out) = (f64::from(self.overlap_in), f64::from(self.overlap_out));
-        if i < overlap_in {
-            gain *= i / overlap_in;
-        }
         let left = f64::from(self.clip.length) - i;
-        if left < overlap_out {
-            gain *= left / overlap_out;
-        }
-        gain.max(0.0)
+        let crossfade = ramp(i, self.overlap_in) * ramp(left, self.overlap_out);
+        fade(&self.clip, i) * crossfade * f64::from(self.clip.volume_percent) / 100.0
     }
 }

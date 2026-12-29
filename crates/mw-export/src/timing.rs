@@ -12,19 +12,20 @@ pub fn source_frame(clip: &Clip, i: Frames) -> u64 {
     u64::from(clip.trim_start) + u64::from(i) * u64::from(clip.speed_percent) / 100
 }
 
+/// How much is there `at` a time in something that comes evenly within `length`: from 0 to 1. What
+/// takes no time is there at once, also a hair before its time, which is where the first sample of
+/// a clip can lie.
+pub fn ramp(at: f64, length: Frames) -> f64 {
+    if length == 0 {
+        return 1.0;
+    }
+    (at / f64::from(length)).clamp(0.0, 1.0)
+}
+
 /// What the fades leave of a clip at its own time `i`, in frames: from 0 to 1. For the sound, `i`
 /// also falls between frames.
 pub fn fade(clip: &Clip, i: f64) -> f64 {
-    let (fade_in, fade_out) = (f64::from(clip.fade_in), f64::from(clip.fade_out));
-    let left = f64::from(clip.length) - i;
-    let mut share = 1.0;
-    if i < fade_in {
-        share *= i / fade_in;
-    }
-    if left < fade_out {
-        share *= left / fade_out;
-    }
-    share.clamp(0.0, 1.0)
+    ramp(i, clip.fade_in) * ramp(f64::from(clip.length) - i, clip.fade_out)
 }
 
 /// When a frame begins, in units of which there are so many a second, rounded down.

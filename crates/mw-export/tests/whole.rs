@@ -332,11 +332,11 @@ fn clicks(at: &[usize], samples: usize) -> Vec<i16> {
     sound
 }
 
-/// Where clicks begin.
+/// Where clicks begin. Coding a sound puts a faint trace of a click before it, which does not count.
 fn found(sound: &[i16]) -> Vec<usize> {
     let mut found: Vec<usize> = Vec::new();
     for (at, sample) in sound.iter().enumerate() {
-        if sample.unsigned_abs() > 8000 && found.last().is_none_or(|last| at - last > 7000) {
+        if sample.unsigned_abs() > 16_000 && found.last().is_none_or(|last| at - last > 7000) {
             found.push(at);
         }
     }
@@ -382,20 +382,36 @@ async fn every_click_is_heard_at_its_time() {
         let a_frame = 48_000.0 * f64::from(rate.den) / f64::from(rate.num);
         let mut expected = Vec::new();
         for clip in &clips {
+            // Where they are at this speed, which moves some of them a bit, but the same way in
+            // the preview.
+            let mut sound = film.sound_at(clip.source, clip.speed_percent);
+            for sample in &mut sound {
+                *sample = (i32::from(*sample) * clip.volume_percent as i32 / 100) as i16;
+            }
+            let starts = found(&sound);
+            assert_eq!(starts.len(), 10);
             let speed = f64::from(clip.speed_percent) / 100.0;
-            for start in &starts {
-                let frame = (*start as f64 / a_frame - f64::from(clip.trim_start)) / speed;
+            let begins = f64::from(clip.trim_start) / speed;
+            for start in starts {
+                let frame = start as f64 / a_frame - begins;
                 if (0.0..f64::from(clip.length)).contains(&frame) {
-                    expected.push((f64::from(clip.start) + frame) * a_frame);
+                    // Coding the sound takes off the sharpest edge, but moves nothing. After a
+                    // change of speed the edges are soft, so where they are is not as clear.
+                    let most = if clip.speed_percent == 100 {
+                        6.0
+                    } else {
+                        150.0
+                    };
+                    expected.push(((f64::from(clip.start) + frame) * a_frame, most));
                 }
             }
         }
         let heard = heard(&made);
         let found = found(&heard);
         assert_eq!(found.len(), expected.len(), "{found:?}, not {expected:?}");
-        for (found, expected) in found.iter().zip(&expected) {
+        for (found, (expected, most)) in found.iter().zip(&expected) {
             let off = (*found as f64 - expected).abs();
-            assert!(off < a_frame, "{found} is not {expected}");
+            assert!(off <= *most, "{found} is not {expected}");
         }
         // Nothing is heard where nothing is.
         let gap = |from: f64, to: f64| &heard[(from * a_frame) as usize..(to * a_frame) as usize];
@@ -407,6 +423,73 @@ async fn every_click_is_heard_at_its_time() {
             .parse()
             .unwrap();
         assert!((duration * 48_000.0 - length).abs() < 2.0, "{duration}");
+    }
+}
+
+/// A tone that goes on over the cuts of its clip is heard as one, and all of it.
+#[tokio::test]
+async fn a_tone_is_whole_across_cuts() {
+    // A wave takes so many samples, so about a millisecond. With 48, the file has the pattern of a
+    // recording from a disc, and FFmpeg 9 takes it for one.
+    const WAVE: usize = 50;
+    let helper = helper(&[]).await;
+    for rate in [
+        NTSC,
+        FrameRate {
+            num: 24_000,
+            den: 1001,
+        },
+        FrameRate {
+            num: 60_000,
+            den: 1001,
+        },
+        RATE,
+    ] {
+        let mut film = Film::new();
+        film.document.project.frame_rate = rate;
+        let tone = film.file("tone.wav", MediaKind::Audio, |to| {
+            let wave = |n: usize| (n as f64 / WAVE as f64 * std::f64::consts::TAU).sin();
+            let tone = (0..240_000).map(|n| (wave(n) * 12_000.0) as i16);
+            write_wav(to, &tone.collect::<Vec<_>>());
+        });
+        film.document.project.media[0].has_audio = true;
+        let mut start = 5;
+        let mut clips = Vec::new();
+        for length in [20, 7, 1, 13, 22] {
+            clips.push(Clip {
+                trim_start: start + 3,
+                ..clip(tone, start, length)
+            });
+            start += length;
+        }
+        // Then a gap, and one more.
+        clips.push(clip(tone, start + 5, 9));
+        film.track(TrackKind::Sound, clips);
+        let made = film.export_with(&helper).await.unwrap();
+        let heard = heard(&made);
+
+        let at = |frame: Frames| {
+            (f64::from(frame) * 48_000.0 * f64::from(rate.den) / f64::from(rate.num)) as usize
+        };
+        // How loud each wave is, beside what it is in the file.
+        let loudness = |part: &[i16]| {
+            let sum: f64 = part.iter().map(|sample| f64::from(*sample).powi(2)).sum();
+            (sum / part.len() as f64).sqrt() / (12_000.0 / 2.0_f64.sqrt())
+        };
+        for (from, to) in [(5, start), (start + 5, start + 14)] {
+            let whole = &heard[at(from)..at(to)];
+            for (n, part) in whole.chunks_exact(WAVE).enumerate() {
+                let found = loudness(part);
+                // At its ends the sound begins and stops at once, which coding makes softer.
+                let is_end = n < 2 || n + 3 > whole.len() / WAVE;
+                let least = if is_end { 0.6 } else { 0.9 };
+                assert!((least..1.1).contains(&found), "{found} in {n} at {from}");
+            }
+        }
+        for (from, to) in [(0, 5), (start, start + 5)] {
+            let silence = &heard[at(from) + 2 * WAVE..at(to) - 2 * WAVE];
+            assert!(loudness(silence) < 0.02, "it should be still from {from}");
+        }
     }
 }
 

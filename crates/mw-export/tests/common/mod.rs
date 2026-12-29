@@ -424,6 +424,18 @@ pub fn heard(file: &Path) -> Vec<i16> {
         .collect()
 }
 
+impl Film {
+    /// The left side of an item's sound at a speed, as the preview plays it too. An export has to
+    /// have been made before.
+    pub fn sound_at(&mut self, source: ClipSource, speed_percent: u32) -> Vec<i16> {
+        let ClipSource::Media { media_id } = source else {
+            panic!("a graphic has no sound");
+        };
+        let name = format!("{}-{speed_percent}.wav", media_id.0);
+        heard(&self.folder().join(".motionwright/cache/media").join(name))
+    }
+}
+
 /// Writes a WAV file at 48 kHz that has the same on both sides.
 pub fn write_wav(file: &Path, samples: &[i16]) {
     let bytes = samples.len() as u32 * 4;

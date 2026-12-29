@@ -164,3 +164,81 @@ fn open_wav(file: &Path) -> io::Result<(BufReader<File>, u64)> {
         place += length + length % 2;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use mw_project::{Clip, ClipId, ClipSource, Fit, MediaId};
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::plan::Size;
+
+    /// A sound that stays as loud as it is, cut into clips that touch.
+    #[test]
+    fn a_cut_in_a_steady_sound_is_not_heard() {
+        let folder = tempfile::tempdir().unwrap();
+        let steady = folder.path().join("steady.wav");
+        let mut wav = Vec::from(*b"RIFF\0\0\0\0WAVEdata\0\0\0\0");
+        wav.extend([1000_i16.to_le_bytes(); 480_000].as_flattened());
+        std::fs::write(&steady, wav).unwrap();
+        for (num, den) in [
+            (30_000, 1001),
+            (24_000, 1001),
+            (60_000, 1001),
+            (30, 1),
+            (24, 1),
+        ] {
+            let mut start = 0;
+            let mut voices = Vec::new();
+            for length in [1, 2, 7, 1, 13, 29, 3, 50, 1] {
+                voices.push(Voice {
+                    piece: SoundPiece {
+                        clip: Clip {
+                            id: ClipId(Uuid::new_v4()),
+                            source: ClipSource::Media {
+                                media_id: MediaId(Uuid::nil()),
+                            },
+                            start,
+                            length,
+                            trim_start: 0,
+                            speed_percent: 100,
+                            volume_percent: 100,
+                            fade_in: 0,
+                            fade_out: 0,
+                            fit: Fit::Cover,
+                            transition_in: None,
+                        },
+                        media: MediaId(Uuid::nil()),
+                        overlap_in: 0,
+                        overlap_out: 0,
+                    },
+                    file: steady.clone(),
+                });
+                start += length;
+            }
+            let plan = ExportPlan {
+                size: Size {
+                    width: 2,
+                    height: 2,
+                },
+                scale: 1,
+                frame_rate: FrameRate { num, den },
+                length: start,
+                layers: Vec::new(),
+                sounds: Vec::new(),
+                graphics: Vec::new(),
+                media: Vec::new(),
+                missing: Vec::new(),
+            };
+            let made = folder.path().join("made");
+            mix(&plan, voices, &made, &CancellationToken::new(), |_| {}).unwrap();
+            let bytes = std::fs::read(&made).unwrap();
+            let samples = bytes.as_chunks::<2>().0.iter();
+            let mut other = samples
+                .map(|bytes| i16::from_le_bytes(*bytes))
+                .enumerate()
+                .filter(|(_, sample)| *sample != 1000);
+            assert_eq!(other.next(), None, "{num}/{den}");
+        }
+    }
+}
