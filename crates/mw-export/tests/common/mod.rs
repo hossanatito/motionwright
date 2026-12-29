@@ -425,14 +425,15 @@ pub fn heard(file: &Path) -> Vec<i16> {
 }
 
 impl Film {
-    /// The left side of an item's sound at a speed, as the preview plays it too. An export has to
-    /// have been made before.
-    pub fn sound_at(&mut self, source: ClipSource, speed_percent: u32) -> Vec<i16> {
-        let ClipSource::Media { media_id } = source else {
-            panic!("a graphic has no sound");
-        };
-        let name = format!("{}-{speed_percent}.wav", media_id.0);
-        heard(&self.folder().join(".motionwright/cache/media").join(name))
+    /// The left side of an item's sound at a speed, as the preview plays it too.
+    pub async fn sound_at(&mut self, source: ClipSource, speed_percent: u32) -> Vec<i16> {
+        let folder = self.folder();
+        let mut items = self.document.project.media.iter();
+        let item = items.find(|item| source == ClipSource::Media { media_id: item.id });
+        let (tools, go) = (tools(), CancellationToken::new());
+        let item = item.expect("a graphic has no sound");
+        let sound = mw_media::sound_at_speed(&tools, &folder, item, speed_percent, go);
+        heard(&sound.await.unwrap())
     }
 }
 

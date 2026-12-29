@@ -9,9 +9,9 @@ use std::fmt::Write;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use mw_media::{Clock, PictureFormat, Video, input_arguments};
 use mw_project::{Fit, FrameRate, Frames};
 
-use crate::media::{PictureFormat, Video, input_arguments};
 use crate::plan::{ExportPlan, Layer, Matte, Size, Source};
 use crate::timing::{micros_at, source_frame};
 
@@ -37,7 +37,8 @@ pub enum Material {
         file: PathBuf,
         /// Upright and with square pixels, as all sizes here.
         size: Size,
-        video: Video,
+        video: Box<Video>,
+        clock: Clock,
         /// How long before a moment to begin reading, in millionths of a second.
         run_up: u64,
     },
@@ -321,8 +322,7 @@ struct Reading<'a> {
     file: &'a Path,
     stream: &'a str,
     run_up: u64,
-    /// In millionths of a second.
-    file_start: i64,
+    clock: Clock,
 }
 
 impl Reading<'_> {
@@ -332,7 +332,7 @@ impl Reading<'_> {
             file,
             stream: "v:0",
             run_up: RUN_UP,
-            file_start: 0,
+            clock: Clock::default(),
         }
     }
 }
@@ -469,6 +469,7 @@ impl Artist {
                 file,
                 size,
                 video,
+                clock,
                 run_up,
             } => {
                 let fitted = fitted(*size, self.canvas, fit);
@@ -483,7 +484,7 @@ impl Artist {
                     file,
                     stream: &stream,
                     run_up: *run_up,
-                    file_start: video.file_start,
+                    clock: clock.clone(),
                 };
                 let steps = self.moving(&reading, first, pace);
                 let look = format!(
@@ -532,14 +533,16 @@ impl Artist {
             file,
             stream,
             run_up,
-            file_start,
+            ref clock,
         } = *reading;
         let start = micros_at(pace.source_from, self.frame_rate);
         let mut arguments = Vec::new();
         if start > run_up {
-            // It then begins at a key frame before that. What comes too early is dropped below.
+            // It then begins at a key frame before that, and in rare files far earlier. What
+            // comes too early is dropped below, however much it is.
             arguments.extend(["-noaccurate_seek", "-ss"].map(OsString::from));
-            arguments.push(seconds(start - run_up).into());
+            let place = clock.seek((start - run_up) as f64 / 1_000_000.0);
+            arguments.push(format!("{place:.6}").into());
         }
         arguments.extend(input_arguments(file, None));
         let last = pace.source_last();
@@ -547,11 +550,11 @@ impl Artist {
 
         let rate = self.rate();
         // As for the copy that the preview plays: a frame shows the last picture at or before its
-        // time, and a millisecond later is still in time. Times count from the file's own start.
+        // time, and a millisecond later is still in time. Times count from the file's own start,
+        // without what its clock leaves out.
         let mut steps = format!(
-            "[{input}:{stream}]{first}settb=1/1000000,setpts=PTS-({}),\
-             fps=fps={rate}:round=up,{}",
-            file_start + 1000,
+            "[{input}:{stream}]{first}{},setpts=PTS-1000,fps=fps={rate}:round=up,{}",
+            clock.picture(),
             told(input)
         );
         let Pace {

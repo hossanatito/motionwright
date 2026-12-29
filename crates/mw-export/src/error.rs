@@ -2,10 +2,10 @@
 
 use std::io;
 
+use mw_media::MediaError;
 use mw_runtime::ToolError;
 
 use crate::files::is_gone;
-use crate::media::MediaError;
 
 /// The messages are shown to users. They can hold the names of files and graphics, so log
 /// `for_log` instead.
@@ -38,6 +38,9 @@ pub enum ExportError {
     /// `reason` is a sentence for the user.
     #[error("“{name}” could not be used. {reason}")]
     Media { name: String, reason: MediaError },
+    /// The project's disk has no room for the sound of a file. `reason` is a sentence for the user.
+    #[error("The sound of “{name}” could not be prepared. {reason}")]
+    NoRoom { name: String, reason: MediaError },
     /// `reason` is a sentence for the user, from the engine. It can quote the graphic.
     #[error("The graphic “{name}” could not be rendered. {reason}")]
     Graphic { name: String, reason: String },
@@ -90,6 +93,7 @@ impl ExportError {
             Self::FileMissing { .. } => "A file of the project is missing.".into(),
             Self::FileCut { .. } => "A file of the project breaks off.".into(),
             Self::Media { reason, .. } => format!("A file could not be used: {}", reason.for_log()),
+            Self::NoRoom { reason, .. } => reason.for_log(),
             Self::Graphic { .. } => "A graphic could not be rendered.".into(),
             Self::TargetInUse { .. } => "The file to replace is in use.".into(),
             Self::TargetIsFolder { .. } => "The file to replace is a folder.".into(),

@@ -15,6 +15,7 @@ use tauri_specta::Event;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
+use super::engines::Engines;
 use super::project::{CurrentProject, ProjectHandle, in_background};
 use crate::programs::Programs;
 
@@ -247,6 +248,7 @@ pub async fn start_export(
     exports: State<'_, Arc<Exports>>,
     current: State<'_, Arc<CurrentProject>>,
     programs: State<'_, Arc<Programs>>,
+    engines: State<'_, Arc<Engines>>,
 ) -> Result<(), String> {
     // Whatever can be refused is refused before the user has to choose a place.
     let project = current.get()?;
@@ -273,7 +275,7 @@ pub async fn start_export(
     // They can have changed while the user was choosing.
     let tools = programs.tools()?;
     let helper = programs.helper().await?;
-    let engine_context = engine_context()?;
+    let engine_context = engines.context(&tools).await?;
     let (scale, cancel) = (request.scale, turn.cancel.clone());
     let exports = exports.inner().clone();
     let work = async move {
@@ -302,11 +304,6 @@ pub async fn show_export(exports: State<'_, Arc<Exports>>) -> Result<(), String>
 pub async fn cancel_export(exports: State<'_, Arc<Exports>>) -> Result<(), String> {
     exports.cancel();
     Ok(())
-}
-
-/// A stand-in until the graphics commands are merged. This is then `Engines::context`.
-fn engine_context() -> Result<Value, String> {
-    Ok(Value::Null)
 }
 
 fn places(

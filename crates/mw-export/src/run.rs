@@ -10,7 +10,8 @@ use std::sync::Arc;
 use std::thread::available_parallelism;
 use std::time::{Duration, Instant};
 
-use mw_project::{Frames, Graphic, GraphicId, MediaItem};
+use mw_media::{MediaError, original, probe, sound_at_speed};
+use mw_project::{Frames, Graphic, GraphicId, MediaId, MediaItem};
 use mw_runtime::{Helper, HelperError, Tools, run_tool};
 use serde_json::{Value, json};
 use tokio::task::spawn_blocking;
@@ -21,7 +22,6 @@ use crate::awake::Awake;
 use crate::cache::{Cache, Recipe, Work, copy_graphic, sync};
 use crate::files::{HELD, is_in_use, patiently, try_replacing};
 use crate::graph::{Material, Need, RUN_UP, Reached, draw, stretches};
-use crate::media::{self, MediaError, original, sound_at_speed};
 use crate::plan::{ExportPlan, Size, Source};
 use crate::sound::{Voice, mix};
 use crate::timing::{SAMPLE_RATE, micros_at};
@@ -264,12 +264,12 @@ impl<P: FnMut(Progress) + Send> Export<'_, P> {
     async fn run(&mut self) -> Result<PathBuf, ExportError> {
         self.teller.tell(Progress::Rendering(0.0));
         let copied = self.copy_graphics().await?;
-        let mut materials = self.look_at_media().await?;
+        let (mut materials, starts) = self.look_at_media().await?;
         for (id, file) in self.render(copied).await? {
             materials.insert(Source::Graphic(id), Material::Graphic { file });
         }
         self.teller.tell(Progress::Combining(0.0));
-        let sound = self.sound().await?;
+        let sound = self.sound(&starts).await?;
         let stretches = self.picture(&materials).await?;
         self.join(&stretches, &sound).await?;
         self.put_in_place().await?;
@@ -454,10 +454,13 @@ impl<P: FnMut(Progress) + Send> Export<'_, P> {
     }
 
     /// Finds out what the project's files are, and refuses those that are not there.
-    async fn look_at_media(&self) -> Result<HashMap<Source, Material>, ExportError> {
+    /// The second part of the answer is when each file begins, in seconds by its own clock.
+    async fn look_at_media(
+        &self,
+    ) -> Result<(HashMap<Source, Material>, HashMap<MediaId, f64>), ExportError> {
         let layers = self.plan.layers.iter();
         let seen = Vec::from_iter(layers.map(|layer| layer.source));
-        let mut materials = HashMap::new();
+        let (mut materials, mut starts) = (HashMap::new(), HashMap::new());
         for item in &self.plan.media {
             let file = original(&self.places.project, item);
             let is_there = tokio::fs::metadata(&file).await;
@@ -466,7 +469,7 @@ impl<P: FnMut(Progress) + Send> Export<'_, P> {
                     name: name_of(item),
                 });
             }
-            let probe = media::probe(self.tools, &file, &self.cancel).await;
+            let probe = probe(self.tools, &file, &self.cancel).await;
             let probe = probe.map_err(|error| self.media_trouble(item, error))?;
             let rate = self.plan.frame_rate;
             let has = probe.frames(f64::from(rate.num) / f64::from(rate.den));
@@ -475,6 +478,7 @@ impl<P: FnMut(Progress) + Send> Export<'_, P> {
                     name: name_of(item),
                 });
             }
+            starts.insert(item.id, probe.clock.start);
             let source = Source::Media(item.id);
             if !seen.contains(&source) {
                 continue;
@@ -489,30 +493,34 @@ impl<P: FnMut(Progress) + Send> Export<'_, P> {
                     run_up: run_up(&file).await,
                     file,
                     size,
-                    video,
+                    video: Box::new(video),
+                    clock: probe.clock,
                 },
                 (None, None) => return Err(self.media_trouble(item, MediaError::Unknown)),
             };
             materials.insert(source, material);
         }
-        Ok(materials)
+        Ok((materials, starts))
     }
 
     fn media_trouble(&self, item: &MediaItem, reason: MediaError) -> ExportError {
         if reason.is_cancelled() || self.cancel.is_cancelled() {
             return ExportError::Cancelled;
         }
-        if matches!(reason, MediaError::DiskFull) {
-            return ExportError::ProjectDiskFull;
-        }
-        ExportError::Media {
-            name: name_of(item),
-            reason,
+        let name = name_of(item);
+        match reason {
+            MediaError::DiskFull => ExportError::ProjectDiskFull,
+            MediaError::NoRoom { .. } => ExportError::NoRoom { name, reason },
+            MediaError::CannotWrite(kind) => ExportError::ProjectFolder(kind),
+            MediaError::Missing => ExportError::FileMissing { name },
+            // It does not tell which one, or why.
+            MediaError::CannotStart => ExportError::CannotStart(String::new()),
+            reason => ExportError::Media { name, reason },
         }
     }
 
     /// Mixes the sound, and tells where it is.
-    async fn sound(&mut self) -> Result<PathBuf, ExportError> {
+    async fn sound(&mut self, starts: &HashMap<MediaId, f64>) -> Result<PathBuf, ExportError> {
         let mut files: HashMap<_, PathBuf> = HashMap::new();
         let mut voices = Vec::new();
         let plan = self.plan.clone();
@@ -539,6 +547,7 @@ impl<P: FnMut(Progress) + Send> Export<'_, P> {
                 self.tools,
                 &source,
                 &file,
+                starts[&piece.media],
                 &piece.clip,
                 rate,
                 &self.cancel,

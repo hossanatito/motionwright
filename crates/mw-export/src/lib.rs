@@ -8,7 +8,6 @@ mod cache;
 mod error;
 mod files;
 mod graph;
-mod media;
 mod plan;
 mod run;
 mod sound;

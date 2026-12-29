@@ -386,7 +386,7 @@ async fn every_click_is_heard_at_its_time() {
         for clip in &clips {
             // Where they are at this speed, which moves some of them a bit, but the same way in
             // the preview.
-            let mut sound = film.sound_at(clip.source, clip.speed_percent);
+            let mut sound = film.sound_at(clip.source, clip.speed_percent).await;
             for sample in &mut sound {
                 *sample = (i32::from(*sample) * clip.volume_percent as i32 / 100) as i16;
             }
@@ -704,6 +704,111 @@ async fn a_stream_whose_picture_begins_later_keeps_its_time() {
     assert!(found[0].abs_diff(24_000) < 1600, "{found:?}");
 }
 
+/// Two recordings in one file, as somebody makes who copies them one behind the other. Its clock
+/// jumps ahead at the seam, or back, which FFmpeg takes for a clock that has begun again.
+#[tokio::test]
+async fn joined_recordings_go_on_where_their_clock_jumps() {
+    let helper = helper(&[]).await;
+    // How many pictures there are, ten a second, and where the second recording begins.
+    const ALL: usize = 700;
+    const SEAM: usize = 300;
+    let slow = FrameRate { num: 10, den: 1 };
+    for (first, second) in [("1.4", "95"), ("1000", "1.4")] {
+        let mut film = Film::new();
+        let folder = film.folder().join("media");
+        film.numbered("all.mp4", ALL, slow, X264);
+        film.document.project.media.pop();
+        // A click with the picture 55, and with 355, 415 and 605.
+        let sound = folder.join("sound.wav");
+        let seen = [55, 355, 415, 605];
+        write_wav(&sound, &clicks(&seen.map(|n| n * 4800), ALL * 4800));
+        let joined = film.file("joined.ts", MediaKind::Video, |to| {
+            let mut both = Vec::new();
+            for (from, until, start) in [(0, SEAM, first), (SEAM, ALL, second)] {
+                let part = folder.join("part.ts");
+                let (begin, end) = (from as f64 / 10.0, until as f64 / 10.0);
+                let look = format!(
+                    "-filter_complex [0:v]trim=start_frame={from}:end_frame={until},\
+                     setpts=PTS-STARTPTS[v];[1:a]atrim=start={begin}:end={end},\
+                     asetpts=PTS-STARTPTS[a] -map [v] -map [a] {X264} -c:a mp2 -b:a 320k \
+                     -output_ts_offset {start}"
+                );
+                ffmpeg(&[&folder.join("all.mp4"), &sound], &look, &part);
+                both.extend(std::fs::read(part).unwrap());
+            }
+            std::fs::write(to, both).unwrap();
+        });
+        film.document.project.media.last_mut().unwrap().has_audio = true;
+        // From the beginning, across the seam, and in the middle of each recording.
+        let begins = [150, 880, 1050, 1230, 1800];
+        let clips = (0..).zip(begins).map(|(n, trim_start)| Clip {
+            trim_start,
+            ..clip(joined, n * 60, 60)
+        });
+        film.track(TrackKind::Footage, clips.collect());
+        let made = film.export_with(&helper).await.unwrap();
+        let pictures = Pictures::of(&made);
+        let heard = found(&heard(&made));
+        let mut clicks = Vec::new();
+        for (n, begin) in begins.into_iter().enumerate() {
+            for i in 0..60 {
+                let frame = n * 60 + i;
+                // The sound of a recording lasts a bit longer than its picture, and the next one
+                // begins after it.
+                let source = begin as usize + i;
+                let shown = pictures.number(frame, VIDEO_BAND);
+                let expected = (source.saturating_sub(2) / 3)..=(source / 3);
+                assert!(expected.contains(&shown), "{second}: {shown} at {source}");
+                let is_new = i > 0 && shown != pictures.number(frame - 1, VIDEO_BAND);
+                if seen.contains(&shown) && is_new {
+                    clicks.push(frame * 1600);
+                }
+            }
+        }
+        assert_eq!((clicks.len(), heard.len()), (4, 4), "{clicks:?} {heard:?}");
+        for (seen, heard) in clicks.iter().zip(&heard) {
+            assert!(seen.abs_diff(*heard) < 3200, "{clicks:?} {heard:?}");
+        }
+    }
+}
+
+/// Phones film upright by saying so in the file, and FFmpeg turns the picture.
+#[tokio::test]
+async fn an_upright_video_stands_upright() {
+    let mut film = Film::new();
+    let folder = film.folder().join("media");
+    let lying = folder.join("lying.mp4");
+    // The upper half is white once it is turned.
+    let look = "-f lavfi -i color=white:s=320x180:r=30:d=1,drawbox=w=160:t=fill:c=black";
+    ffmpeg(&[], &format!("{look} -pix_fmt yuv420p {X264}"), &lying);
+    let phone = film.file("phone.mov", MediaKind::Video, |to| {
+        let mut turned = std::process::Command::new(tools().ffmpeg);
+        turned.args(["-v", "error", "-display_rotation", "90", "-i"]);
+        turned.arg(&lying).args(["-c", "copy"]).arg(to);
+        assert!(turned.status().unwrap().success());
+    });
+    let contained = Clip {
+        fit: Fit::Contain,
+        ..clip(phone, 0, 30)
+    };
+    film.track(TrackKind::Footage, vec![contained]);
+    let helper = helper(&[]).await;
+    let made = film.export_with(&helper).await.unwrap();
+    let pictures = Pictures::of(&made);
+    let (black, white) = ([16, 128, 128], [235, 128, 128]);
+    for (x, y, expected) in [
+        (0.5, 0.2, white),
+        (0.5, 0.8, black),
+        // Beside a narrow picture there is nothing.
+        (0.2, 0.2, black),
+        (0.8, 0.2, black),
+        (0.4, 0.2, white),
+        (0.6, 0.2, white),
+    ] {
+        assert_colour(pictures.at(15, x, y), expected, 3, &format!("{x} {y}"));
+    }
+}
+
 /// The picture that is held has to be the last one, also after the drawing has begun anew.
 #[tokio::test]
 async fn a_graphic_at_any_speed_holds_its_last_frame() {
@@ -766,7 +871,10 @@ async fn whole_files_whose_ends_are_uneven_are_exported() {
         film.document.project.media.pop();
         // The sound is much shorter than the picture.
         let source = film.file(name, MediaKind::Video, |to| {
-            ffmpeg(&[&picture, &sound], "-c:v copy -c:a aac", to);
+            // Everything in one of them begins late, by the clock of the file.
+            let start = if name == "late.mp4" { 5 } else { 0 };
+            let look = format!("-c:v copy -c:a aac -output_ts_offset {start}");
+            ffmpeg(&[&picture, &sound], &look, to);
         });
         let item = film.document.project.media.last_mut().unwrap();
         (item.length, item.has_audio) = (Some(length), true);
@@ -782,6 +890,7 @@ async fn whole_files_whose_ends_are_uneven_are_exported() {
     let slow = with_sound(&mut film, "slow.mp4", cinema, 75);
     let slow_too = with_sound(&mut film, "slow.mkv", cinema, 76);
     let fast = with_sound(&mut film, "fast.mov", fifty, 36);
+    let late = with_sound(&mut film, "late.mp4", RATE, 60);
     // Between its last two pictures lie two seconds, as in a recording of a screen.
     film.numbered("few.mkv", 4, RATE, X264);
     film.document.project.media.pop();
@@ -798,6 +907,8 @@ async fn whole_files_whose_ends_are_uneven_are_exported() {
         (slow, 75, 59),
         (slow_too, 76, 59),
         (fast, 36, 58),
+        // Its sound begins 24 ms before the picture, so each picture comes a frame later.
+        (late, 60, 58),
         (rare, 62, 3),
     ] {
         // One to its last frame, and one that shows only that.

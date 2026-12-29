@@ -10,13 +10,13 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+use mw_media::{MediaError, input_arguments};
 use mw_project::{Clip, FrameRate, Frames, MediaId};
 use mw_runtime::{Tools, run_tool};
 use serde_json::Value;
 use tokio::task::spawn_blocking;
 use tokio_util::sync::CancellationToken;
 
-use crate::media::{MediaError, input_arguments};
 use crate::plan::{ExportPlan, Source};
 use crate::sound::samples_in;
 use crate::timing::{SAMPLE_RATE, source_frame};
@@ -53,11 +53,13 @@ pub fn has_lost(had: Option<Frames>, has: Option<Frames>, used: u64, rate: Frame
 }
 
 /// Whether the sound at a clip's speed ends before the clip does, although the file tells that it
-/// has more. A sound that is just shorter than the picture is whole.
+/// has more. A sound that is just shorter than the picture is whole. `file_start` is when the file
+/// begins, in seconds by its own clock.
 pub async fn sound_breaks_off(
     tools: &Tools,
     file: &Path,
     at_speed: &Path,
+    file_start: f64,
     clip: &Clip,
     rate: FrameRate,
     cancel: &CancellationToken,
@@ -73,15 +75,16 @@ pub async fn sound_breaks_off(
     if used <= has + SLACK {
         return Ok(false);
     }
-    let told = told_length(tools, file, cancel).await?;
+    let told = told_length(tools, file, file_start, cancel).await?;
     Ok(told.is_some_and(|told| used.min(told) > has + SLACK))
 }
 
-/// How long the sound of a file is, in seconds, if the file really tells that. For many kinds
+/// When the sound of a file ends, in seconds from the start of the file, if the file really tells that. For many kinds
 /// FFprobe only guesses.
 async fn told_length(
     tools: &Tools,
     file: &Path,
+    file_start: f64,
     cancel: &CancellationToken,
 ) -> Result<Option<f64>, MediaError> {
     let mut arguments = Vec::from(["-loglevel", "error", "-of", "json", "-select_streams"]);
@@ -107,7 +110,8 @@ async fn told_length(
     };
     let number = |name: &str| answer["streams"][0][name].as_str()?.parse::<f64>().ok();
     let length = number("duration").filter(|_| tells);
-    Ok(length.map(|length| length + number("start_time").unwrap_or(0.0).max(0.0)))
+    let begins = number("start_time").map_or(0.0, |start| (start - file_start).max(0.0));
+    Ok(length.map(|length| begins + length))
 }
 
 /// Whether an MP3 begins with the frame that says how many there are.

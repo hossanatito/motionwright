@@ -513,6 +513,29 @@ async fn a_file_that_goes_away_during_the_export_is_named() {
     assert_clean(&mut film, &[]);
 }
 
+/// The sound of a file takes room, which is looked for before it is made.
+#[tokio::test]
+async fn too_little_room_for_a_sound_is_told_with_numbers() {
+    let mut film = Film::new();
+    let sound = film.file("a.wav", MediaKind::Audio, |to| {
+        write_wav(to, &vec![1000; 48_000 * 60]);
+    });
+    film.document.project.media[0].has_audio = true;
+    film.track(TrackKind::Sound, vec![clip(sound, 0, 40)]);
+    let folder = film.folder();
+    mw_media::pretend_free_space(&folder, Some(1024 * 1024));
+    let failed = film.export_with(&helper(&[]).await).await;
+    mw_media::pretend_free_space(&folder, None);
+    let error = failed.unwrap_err();
+    let told = error.to_string();
+    let begins =
+        "The sound of “a.wav” could not be prepared. There is not enough room on the disk.";
+    assert!(told.starts_with(begins), "{told}");
+    assert!(told.ends_with("and 1 MB is free."), "{told}");
+    assert!(!error.for_log().contains("a.wav"));
+    assert_clean(&mut film, &[]);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_full_disk_is_told_apart_and_leaves_nothing() {
