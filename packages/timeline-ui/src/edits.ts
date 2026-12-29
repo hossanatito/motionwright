@@ -40,7 +40,7 @@ export function endOfProject(project: Project): number {
   return Math.max(0, ...project.tracks.flatMap(({ clips }) => clips.map(endOf)));
 }
 
-function mediaOf(project: Project, { source }: Clip): MediaItem | undefined {
+function mediaOf(project: Project, { source }: Pick<Clip, "source">): MediaItem | undefined {
   return source.type === "media"
     ? project.media.find(({ id }) => id === source.mediaId)
     : undefined;
@@ -177,7 +177,7 @@ function nearest(points: readonly number[], value: number): number[] {
 
 // ---- Moving ----
 
-function canHold(project: Project, track: Track, clip: Clip): boolean {
+function canHold(project: Project, track: Track, clip: Pick<Clip, "source">): boolean {
   const item = mediaOf(project, clip);
   if (track.kind !== "sound") return item?.kind !== "audio";
   return item !== undefined && item.kind !== "image" && item.hasAudio;
@@ -455,6 +455,21 @@ export function hasRoom(
   return [...track.clips, ...taken.filter(({ trackId }) => trackId === track.id)].every(
     (other) => endOf(other) <= start || other.start >= start + length,
   );
+}
+
+/** The start nearest to the one wanted at which something of this length lies on nothing else. */
+export function nearestStart(
+  taken: readonly Pick<Clip, "start" | "length">[],
+  wanted: number,
+  length: number,
+): number {
+  const isFree = (start: number) =>
+    start >= 0 && taken.every((one) => endOf(one) <= start || one.start >= start + length);
+  const choices = [Math.max(0, Math.round(wanted))];
+  for (const one of taken) choices.push(endOf(one), one.start - length);
+  return choices
+    .filter(isFree)
+    .reduce((best, one) => (Math.abs(one - wanted) < Math.abs(best - wanted) ? one : best));
 }
 
 /** A free place at a frame, on the topmost track of the kind with room, or on a new one above. */

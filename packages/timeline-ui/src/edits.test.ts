@@ -9,6 +9,7 @@ import {
   freePlace,
   gapsOf,
   moveClips,
+  nearestStart,
   planMove,
   snap,
   snapPoints,
@@ -390,6 +391,16 @@ describe("finding a place for something new", () => {
     expect(freePlace(project, "graphics", 260, 40, taken)).toEqual({
       ...{ trackId: GRAPHICS, start: 260 },
     });
+  });
+
+  test("a dropped clip goes to the free place nearest to the pointer", () => {
+    const clips = [clip(1, 50, 50), clip(2, 120, 50)];
+    expect(nearestStart(clips, 200, 30)).toBe(200);
+    expect(nearestStart(clips, 60, 30)).toBe(20);
+    expect(nearestStart(clips, 95, 20)).toBe(100);
+    expect(nearestStart(clips, 100, 30)).toBe(170);
+    expect(nearestStart(clips, -40, 30)).toBe(0);
+    expect(nearestStart([...clips, { start: 0, length: 50 }], -40, 30)).toBe(170);
   });
 
   test("a new clip shows the whole file, or a picture for five seconds", () => {

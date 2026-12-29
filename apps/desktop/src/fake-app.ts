@@ -538,11 +538,11 @@ const text = (id: string, label: string, words: string): Setting => ({
 const colour = (id: string, label: string, value: string): Setting => ({
   ...{ id, label, group: "colour", type: "colour", default: value },
 });
-const valueOf = (label: string) => label.toLowerCase().replace(" ", "-");
+const asValue = (label: string) => label.toLowerCase().replace(" ", "-");
 const choice = (id: string, label: string, ...values: string[]): Setting => ({
-  ...{ id, label, group: "other", type: "choice", default: valueOf(values[0] ?? "") },
+  ...{ id, label, group: "other", type: "choice", default: asValue(values[0] ?? "") },
   options: values.map((value) => ({
-    value: valueOf(value),
+    value: asValue(value),
     label: value,
   })),
 });
