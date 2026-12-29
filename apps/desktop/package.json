@@ -9,15 +9,19 @@
     "build": "vite build",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
+    "e2e": "playwright test",
     "prepare-runtime": "node scripts/prepare-runtime.mjs",
     "tauri": "tauri"
   },
   "dependencies": {
+    "@motionwright/preview-clock": "workspace:*",
+    "@motionwright/timeline-ui": "workspace:*",
     "@tauri-apps/api": "^2.13.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@playwright/test": "1.63.0",
     "@tauri-apps/cli": "^2.13.1",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",

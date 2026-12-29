@@ -452,3 +452,59 @@ test("sends any event it is told to, until the listener stops", async () => {
   app.send("saveChanged", { state: "saved" });
   expect(listener.mock.calls).toEqual([[{ state: "failed", reason: "The disk is full." }]]);
 });
+
+test("can have other projects on its disk, and other files in them", async () => {
+  const { project } = await app.openProject(LAUNCH);
+  const folder = "D:\\Films\\Ferry";
+  app = createFakeApp({
+    pace: 0,
+    projects: [
+      { folder, project: { ...project, name: "Ferry" }, graphics: [], openedAt: 5 },
+      { folder: "E:\\Gone", project: { ...project, name: "Gone" }, graphics: [], missing: true },
+    ],
+    views: ({ kind }) => (kind === "image" ? { pictureUrl: "mine.png" } : {}),
+  });
+  expect(await app.recentProjects()).toEqual([
+    { name: "Ferry", folder, openedAt: 5, missing: false },
+    { name: "Gone", folder: "E:\\Gone", openedAt: expect.any(Number), missing: true },
+  ]);
+  await expect(app.openProject("E:\\Gone")).rejects.toThrow("There is no project");
+  expect((await app.chooseProject())?.folder).toBe(folder);
+  expect((await app.mediaView(project.media[2]?.id ?? "")).pictureUrl).toBe("mine.png");
+  expect((await app.mediaView(project.media[0]?.id ?? "")).videoUrl).toMatch(/clip\.mp4/);
+});
+
+test("takes its time to make and to copy a graphic, if it is told to", async () => {
+  vi.useFakeTimers();
+  try {
+    app = createFakeApp({ pace: 0, makePace: 1000 });
+    const { graphics } = await app.openProject(LAUNCH);
+    const done = vi.fn();
+    void app.copyGraphic(graphics[0]?.id ?? "").then(done);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(done).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(done).toHaveBeenCalledOnce();
+    const late = app.copyGraphic(graphics[0]?.id ?? "");
+    await app.closeProject(false);
+    const refused = expect(late).rejects.toThrow("closed");
+    await vi.advanceTimersByTimeAsync(1000);
+    await refused;
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("every choice, colour and font of a starter graphic has a default that fits", async () => {
+  const { project } = await app.createProject("Spring", "wide");
+  const track = project.tracks[3]?.id ?? "";
+  for (const [n, { id }] of (await app.graphicTemplates()).entries()) {
+    const { settings = [] } = (await app.addGraphic(id, track, n * 200)).graphics.at(-1) ?? {};
+    for (const setting of settings) {
+      if (setting.type === "choice") {
+        expect(setting.options.map(({ value }) => value)).toContain(setting.default);
+      }
+      if (setting.type === "font") expect(setting.default).toBe("Figtree");
+    }
+  }
+});
