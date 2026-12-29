@@ -10,7 +10,7 @@
   "scripts": {
     "build": "node --disable-warning=ExperimentalWarning build.mjs",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "vitest run"
+    "test": "vitest run --maxWorkers=2"
   },
   "devDependencies": {
     "@fontsource/pacifico": "^6.0.1",

@@ -269,6 +269,19 @@ describe("describing a graphic with a fault", () => {
     expect(length).toBe(90);
   });
 
+  // HyperFrames waits for a graphic that has said that it is still building its timelines.
+  test("does not wait long for a graphic that failed while it was being built", async () => {
+    const began = performance.now();
+    const { problems } = await describeChanged("unready", (source) =>
+      source.replace(
+        "const timeline",
+        "window.__hfTimelinesBuilding = true; nothing.here(); const timeline",
+      ),
+    );
+    expect(problems[0]?.message).toContain("nothing is not defined");
+    expect(performance.now() - began).toBeLessThan(10_000);
+  });
+
   test("says when there is no graphic in the page", async () => {
     const found = await describeChanged("empty", () => "<!doctype html><p>Hello</p>");
     expect(found).toEqual({

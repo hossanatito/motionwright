@@ -76,6 +76,9 @@
     return undefined;
   };
 
+  /** How long a graphic whose script has failed may still take to get ready, in milliseconds. */
+  const AFTER_A_FAULT = 2000;
+
   const isReady = () => window.__renderReady && window.__player;
   const wait = (milliseconds) => new Promise((done) => setTimeout(done, milliseconds));
 
@@ -84,13 +87,13 @@
 
     /** Waits until any frame can be drawn. Answers with what stopped that, or nothing. */
     async ready(limit) {
-      const end = performance.now() + limit;
+      const began = performance.now();
       for (;;) {
         const problem = obstacle();
         if (problem) return problem;
         if (document.readyState === "complete" && isReady()) break;
-        if (performance.now() > end) {
-          const cause = problems.find(({ kind }) => kind === "script");
+        const cause = problems.find(({ kind }) => kind === "script");
+        if (performance.now() - began > (cause ? AFTER_A_FAULT : limit)) {
           const message = "The graphic did not get ready to be drawn. Does it register a timeline?";
           return cause ?? { kind: "graphic", message };
         }
