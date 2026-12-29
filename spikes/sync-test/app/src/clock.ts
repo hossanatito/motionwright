@@ -104,6 +104,14 @@ export class PlayClock {
 }
 
 const NUDGE = 0.05;
+const HURRY = 0.5;
+/** Further off than this, a nudge would take many seconds. */
+const HURRY_FROM_FRAMES = 3;
+/**
+ * Up to here a video hurries to its place within two seconds. A jump empties the decoder and can take
+ * longer on some computers, and one jump that misses asks for the next.
+ */
+export const JUMP_FROM_FRAMES = 30;
 /**
  * Chrome shows a video in a fixed rhythm of refreshes, so a correction moves what is seen by a whole
  * frame at once. Within half a frame it could only make things worse, and at just over half it would
@@ -120,8 +128,9 @@ export const nudge = (aheadFrames: number): number => (aheadFrames > 0 ? 1 - NUD
  * clock, or "seek" when it is too far off for that.
  */
 export function nextRate(aheadFrames: number, rate: number): number | "seek" {
-  if (Math.abs(aheadFrames) > 3) return "seek";
-  if (Math.abs(aheadFrames) >= CORRECT_FROM_FRAMES) return nudge(aheadFrames);
-  const stillCatchingUp = (rate > 1 && aheadFrames < -0.1) || (rate < 1 && aheadFrames > 0.1);
-  return stillCatchingUp ? rate : 1;
+  const off = Math.abs(aheadFrames);
+  if (off > JUMP_FROM_FRAMES) return "seek";
+  if (off > HURRY_FROM_FRAMES) return aheadFrames > 0 ? 1 - HURRY : 1 + HURRY;
+  const stillCorrecting = (rate > 1 && aheadFrames < -0.1) || (rate < 1 && aheadFrames > 0.1);
+  return off >= CORRECT_FROM_FRAMES || stillCorrecting ? nudge(aheadFrames) : 1;
 }

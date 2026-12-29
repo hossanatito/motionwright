@@ -12,9 +12,10 @@ mod files;
 mod state;
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{env, fs, process, thread};
 
+use files::{Answered, Answers};
 use serde::Serialize;
 use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
 use tauri::{
@@ -27,7 +28,7 @@ const WINDOW: &str = "main";
 /// Wry's own arguments, which these replace, with sound allowed to start without a click.
 const BROWSER_ARGUMENTS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required";
 
-/// An `--auto` run that has written nothing by now never will. The test takes about three minutes.
+/// An `--auto` run that has written nothing by now never will. The test takes three to four minutes.
 const AUTO_LIMIT: Duration = Duration::from_secs(9 * 60);
 
 /// Where `--auto` asked for the report, or nothing when a person runs the test.
@@ -120,6 +121,12 @@ fn free_name(folder: &Path) -> PathBuf {
         .expect("some number is free")
 }
 
+/// How the browser's requests for files were answered since this was last asked.
+#[tauri::command(async)]
+fn file_answers(answers: State<Answers>) -> Vec<Answered> {
+    answers.take()
+}
+
 #[tauri::command]
 fn finish(app: AppHandle, code: i32) {
     app.exit(code);
@@ -146,11 +153,22 @@ fn serve_folder(
     builder.register_asynchronous_uri_scheme_protocol(
         scheme,
         move |context: UriSchemeContext<'_, Wry>, request, responder| {
-            let resources = context.app_handle().path().resource_dir();
+            let asked = Instant::now();
+            let app = context.app_handle().clone();
+            let resources = app.path().resource_dir();
             tauri::async_runtime::spawn_blocking(move || {
                 // Without a resource folder every file is simply missing, and the page says so.
                 let folder = resources.unwrap_or_default().join(folder);
+                let file = request.uri().path().to_owned();
                 responder.respond(files::serve(&folder, &request, policy));
+                app.state::<Answers>().answered(&file, asked.elapsed());
+                let window = app.clone();
+                // This fails only when the program is ending.
+                let _ = app.run_on_main_thread(move || {
+                    window
+                        .state::<Answers>()
+                        .window_had_time(&file, asked.elapsed());
+                });
             });
         },
     )
@@ -180,10 +198,12 @@ fn main() {
     );
     builder
         .manage(AutoReport(auto))
+        .manage(Answers::default())
         .invoke_handler(tauri::generate_handler![
             machine_info,
             capture,
             save_report,
+            file_answers,
             finish
         ])
         .on_window_event(|window, event| {

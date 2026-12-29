@@ -2,7 +2,7 @@
 // A video's own `currentTime` does not say what is shown: Chrome can show a frame most of a
 // frame earlier or later than it, and go on doing so.
 
-import { CORRECT_FROM_FRAMES, FRAME_RATE, nextRate, nudge } from "./clock.ts";
+import { CORRECT_FROM_FRAMES, FRAME_RATE, JUMP_FROM_FRAMES, nextRate, nudge } from "./clock.ts";
 
 const FRAME_MS = 1000 / FRAME_RATE;
 /** One frame says little, because it can only come with a refresh. These are averaged. */
@@ -10,8 +10,8 @@ const FRAMES_NEEDED = 3;
 const FRAMES_AVERAGED = 6;
 /** Without a new frame for this long, the video stands still and what it showed before says nothing. */
 const STALLED_AFTER_MS = 3 * FRAME_MS;
-/** Further off than this is a matter for a seek. The same as in `nextRate`. */
-const FAR_OFF_FRAMES = 3;
+/** Without enough frames for this long after a seek, they will not come by themselves. */
+const FLOWING_AFTER_MS = 3000;
 
 /** How a video was kept on time during a run. Frames ahead of the clock are positive. */
 export interface SteeringNumbers {
@@ -43,6 +43,12 @@ export class Steering {
   #since = 0;
   /** How far ahead the frames shown last were on average. Null when that is not known, or is being changed. */
   #average: number | null = null;
+  /** Since a seek: not enough frames have come yet to tell where it led. */
+  #judging = false;
+  /** How far ahead of the clock the next seek should go, because the clock moves on until frames flow again. */
+  aimSeconds = 0.1;
+  /** Why the last seek was asked for, for the report. */
+  jumpedBecause: "no new frames" | "no frames after the last jump" | "too far off" = "too far off";
   #others: Steering[] = [];
   #counted = nothingCounted();
 
@@ -60,8 +66,18 @@ export class Steering {
     return this.#average !== null && !this.#mustJoinAnother(this.#average);
   }
 
-  /** Forgets every frame up to `now`: the video starts, or has sought. */
-  restart(now: number): void {
+  /** The video starts to follow the clock. */
+  begin(now: number): void {
+    this.#forget(now);
+    this.#judging = false;
+  }
+
+  /** The seek that `decide` asked for has ended. */
+  sought(now: number): void {
+    this.#forget(now);
+  }
+
+  #forget(now: number): void {
     this.#since = now;
     this.#recent = [];
     this.#newest = null;
@@ -92,7 +108,8 @@ export class Steering {
     const next = this.#next(now, (currentTime - position) * FRAME_RATE, rate, position, aheadOf);
     if (next === "seek") {
       this.#counted.seeks++;
-      this.restart(now);
+      this.#forget(now);
+      this.#judging = true;
     } else if (next !== rate) {
       this.#counted.rateChanges++;
       this.#since = now;
@@ -103,23 +120,38 @@ export class Steering {
 
   #next(now: number, claimed: number, rate: number, position: number, aheadOf: (shown: { frame: number; at: number }) => number): number | "seek" {
     this.#average = null;
+    if (this.#judging) {
+      // A seek empties the decoder, so its first frame can stand alone for a while. Another seek now
+      // would only do the same again, and could go on for ever.
+      this.jumpedBecause = "no frames after the last jump";
+      if (this.#recent.length < FRAMES_NEEDED) return now - this.#since > FLOWING_AFTER_MS ? "seek" : rate;
+      this.#judging = false;
+      // As far as it missed by, the next one has to go further, or less far.
+      this.aimSeconds = Math.max(0, this.aimSeconds - this.#mean(aheadOf) / FRAME_RATE);
+    }
     // After a pause of the page the newest frame is old too, but then the next one is waiting to be shown.
     if (this.#newest !== null && now - this.#newest.at > STALLED_AFTER_MS && this.#coming.length === 0) {
       // It still shows its newest frame, so that is how far behind it really is.
       const ahead = this.#newest.frame - position * FRAME_RATE + this.#usualDelay;
       this.#noteOffset(ahead);
+      this.jumpedBecause = "no new frames";
       return nextRate(ahead, rate);
     }
+    this.jumpedBecause = "too far off";
     if (this.#recent.length < FRAMES_NEEDED) {
       // Until there are enough, `currentTime` is good only for noticing that a video is far off.
-      return Math.abs(claimed) > FAR_OFF_FRAMES ? "seek" : rate;
+      return Math.abs(claimed) > JUMP_FROM_FRAMES ? "seek" : rate;
     }
-    const average = this.#recent.reduce((sum, shown) => sum + aheadOf(shown), 0) / this.#recent.length;
+    const average = this.#mean(aheadOf);
     const next = nextRate(average, rate);
     if (rate !== 1 || next !== 1) return next;
     if (this.#mustJoinAnother(average)) return nudge(average);
     this.#average = average;
     return 1;
+  }
+
+  #mean(aheadOf: (shown: { frame: number; at: number }) => number): number {
+    return this.#recent.reduce((sum, shown) => sum + aheadOf(shown), 0) / this.#recent.length;
   }
 
   /**

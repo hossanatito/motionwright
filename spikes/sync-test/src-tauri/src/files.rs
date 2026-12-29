@@ -4,7 +4,10 @@
 use std::fs::File;
 use std::io::{Read, Result, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
+use serde::Serialize;
 use tauri::http::{Request, Response, StatusCode, header};
 
 /// What a graphic's page may load. The same text as `PREVIEW_POLICY` in `tools/check-preview.mjs`;
@@ -36,6 +39,57 @@ pub fn serve(folder: &Path, request: &Request<Vec<u8>>, policy: Option<&str>) ->
         );
     }
     response
+}
+
+/// How the requests for one file were answered.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Answered {
+    file: String,
+    count: u32,
+    /// From the request until the answer was handed over, at worst.
+    slowest_ms: u64,
+    /// From the request until the window's thread had time for the next thing.
+    slowest_window_ms: u64,
+}
+
+/// The answers given since somebody last asked.
+#[derive(Default)]
+pub struct Answers(Mutex<Vec<Answered>>);
+
+impl Answers {
+    fn change(&self, file: &str, change: impl FnOnce(&mut Answered)) {
+        let mut answers = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let place = answers.iter().position(|one| one.file == file);
+        let place = place.unwrap_or_else(|| {
+            answers.push(Answered {
+                file: file.to_owned(),
+                count: 0,
+                slowest_ms: 0,
+                slowest_window_ms: 0,
+            });
+            answers.len() - 1
+        });
+        change(&mut answers[place]);
+    }
+
+    pub fn answered(&self, file: &str, after: Duration) {
+        self.change(file, |one| {
+            one.count += 1;
+            one.slowest_ms = one.slowest_ms.max(after.as_millis() as u64);
+        });
+    }
+
+    pub fn window_had_time(&self, file: &str, after: Duration) {
+        self.change(file, |one| {
+            one.slowest_window_ms = one.slowest_window_ms.max(after.as_millis() as u64);
+        });
+    }
+
+    /// Gives what was noted, and starts again from nothing.
+    pub fn take(&self) -> Vec<Answered> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
 }
 
 /// The file an address names. Only plain names are followed, so nothing outside `folder` can be.
@@ -119,10 +173,35 @@ fn content_type(path: &Path) -> &'static str {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::time::Duration;
 
     use tauri::http::{Request, Response, StatusCode};
 
-    use super::{LARGEST_PART, PREVIEW_POLICY, serve};
+    use super::{Answered, Answers, LARGEST_PART, PREVIEW_POLICY, serve};
+
+    #[test]
+    fn notes_the_count_and_the_slowest_answer_of_each_file_and_starts_again() {
+        let answers = Answers::default();
+        for ms in [3, 40, 7] {
+            answers.answered("/footage.mp4", Duration::from_millis(ms));
+            answers.window_had_time("/footage.mp4", Duration::from_millis(ms + 1));
+        }
+        answers.answered("/sound.wav", Duration::ZERO);
+        let noted = |file: &str, count, slowest_ms, slowest_window_ms| Answered {
+            file: file.into(),
+            count,
+            slowest_ms,
+            slowest_window_ms,
+        };
+        assert_eq!(
+            answers.take(),
+            [
+                noted("/footage.mp4", 3, 40, 41),
+                noted("/sound.wav", 1, 0, 0)
+            ]
+        );
+        assert_eq!(answers.take(), []);
+    }
 
     fn ask(address: &str, range: Option<&str>) -> Response<Vec<u8>> {
         let outer = tempfile::tempdir().unwrap();

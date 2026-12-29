@@ -1,6 +1,8 @@
 // The report: what a pass is, the verdict, and how to say it in plain words.
 
 import type { SoundClicks } from "./clicks.ts";
+import type { FileAnswer } from "./host.ts";
+import type { JumpTest } from "./jumps.ts";
 import {
   FRAMES_ALLOWED,
   LAYERS,
@@ -17,6 +19,7 @@ import {
   invalidReasons,
 } from "./measure.ts";
 import type { SteeringNumbers } from "./steer.ts";
+import type { VideoAccount } from "./video-log.ts";
 
 /** How long the version is played again for pictures, after the run that is measured. */
 export const REPLAY_SECONDS = 15;
@@ -75,6 +78,9 @@ export interface RunResult extends Measured {
   steering: Partial<PerLayer<SteeringNumbers>>;
   /** Measuring had to begin while a video was still being corrected. */
   stillCorrecting: boolean;
+  /** What each video went through in the measured minute, and how its files were answered meanwhile. */
+  videos: Partial<PerLayer<VideoAccount>>;
+  files: FileAnswer[];
   pictureChecks: PictureCheck[];
   playingChecks: PlayingCheck[];
   /** What broke, in words. Any entry fails the run. */
@@ -91,6 +97,8 @@ export interface Report extends Setting {
   valid: boolean;
   invalidReasons: Reason[];
   runs: Record<RunKind, RunResult>;
+  /** Made after both runs. Null when the test ended before. The verdict does not depend on it. */
+  jumpTest: JumpTest | null;
   verdict: Verdict;
 }
 
@@ -115,6 +123,8 @@ export const emptyRun = (problems: string[] = []): RunResult => ({
   soundClicks: null,
   steering: {},
   stillCorrecting: false,
+  videos: {},
+  files: [],
   pictureChecks: [],
   playingChecks: [],
   problems,
@@ -225,7 +235,7 @@ export function judge(reasons: unknown[], live: RunResult, swapped: RunResult): 
 /** Error messages of the system can name files. The report is pasted into a chat, so it must not name the user's. */
 const withoutPaths = (text: string) => text.replace(/(file:\/\/|\\\\|\b[a-z]:[\\/]|\/(home|users)\/).*/gi, "(a file)");
 
-export function makeReport(machine: Machine, setting: Setting, trouble: Trouble, live: RunResult, swapped: RunResult): Report {
+export function makeReport(machine: Machine, setting: Setting, trouble: Trouble, live: RunResult, swapped: RunResult, jumpTest: JumpTest | null = null): Report {
   const reasons = invalidReasons(trouble).map(({ reason, advice }) => ({ reason: withoutPaths(reason), advice }));
   const cleaned = (run: RunResult) => ({ ...run, problems: run.problems.map(withoutPaths) });
   return {
@@ -236,6 +246,7 @@ export function makeReport(machine: Machine, setting: Setting, trouble: Trouble,
     valid: reasons.length === 0,
     invalidReasons: reasons,
     runs: { live: cleaned(live), swapped: cleaned(swapped) },
+    jumpTest: jumpTest && { ...jumpTest, problem: jumpTest.problem && withoutPaths(jumpTest.problem) },
     verdict: judge(reasons, live, swapped),
   };
 }
@@ -325,6 +336,21 @@ function describeRun(kind: RunKind, run: RunResult): string[] {
   return lines.map((line) => `${name}: ${line}`);
 }
 
+function describeJumps(test: JumpTest | null): string[] {
+  if (!test) return [];
+  const { jumps, problem } = test;
+  const slowest = (times: (number | null)[]) => (times.includes(null) ? "more than 10 seconds" : `${Math.max(...(times as number[]))} ms`);
+  const lines = [];
+  if (jumps.length > 0) {
+    lines.push(
+      `${jumps.length} jumps in the footage while it played: at worst it took ${slowest(jumps.map((jump) => jump.firstFrameMs))} until the first picture, ` +
+        `and ${slowest(jumps.map((jump) => jump.flowingMs))} until it ran evenly again.`,
+    );
+  }
+  if (problem) lines.push(problem);
+  return lines.map((line) => `Extra check, which does not count towards the result: ${line}`);
+}
+
 const MORE_RUNS = "One hiccup is enough to cause this. Please run the test twice more and send every result.";
 
 const VERDICTS: Record<Verdict, { title: string; lead: string[] }> = {
@@ -352,7 +378,7 @@ export interface Description {
 }
 
 /** The result for the person who ran the test. */
-export function describeResult({ verdict, invalidReasons, runs }: Report): Description {
+export function describeResult({ verdict, invalidReasons, runs, jumpTest }: Report): Description {
   const { title, lead } = VERDICTS[verdict];
   const hadSound = Object.values(runs).some((run) => run.soundClicks !== null);
   const question =
@@ -361,7 +387,7 @@ export function describeResult({ verdict, invalidReasons, runs }: Report): Descr
     title,
     lead: hadSound ? [...lead, question] : lead,
     reasons: invalidReasons,
-    measurements: [...describeRun("live", runs.live), ...describeRun("swapped", runs.swapped)],
+    measurements: [...describeRun("live", runs.live), ...describeRun("swapped", runs.swapped), ...describeJumps(jumpTest)],
   };
 }
 
