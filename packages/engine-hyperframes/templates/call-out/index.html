@@ -238,7 +238,7 @@
         const height = () => Number.parseFloat(style.height);
         words.classList.remove("wraps");
         words.classList.toggle("arabic", /\p{Script=Arabic}/u.test(words.textContent));
-        const high = /\p{Extended_Pictographic}|\p{Lu}\p{M}|\p{M}{2}/u;
+        const high = /\p{Extended_Pictographic}|\p{Regional_Indicator}|\p{Lu}\p{M}|\p{M}{2}/u;
         words.classList.toggle("high", high.test(words.textContent.normalize("NFD")));
         words.style.width = "";
         words.style.maxWidth = "none";
