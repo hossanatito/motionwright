@@ -9,7 +9,7 @@ use std::fmt::Display;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use tauri::{AppHandle, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, WebviewWindowBuilder};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
 /// How long a browser of the last run may take to end.
@@ -31,10 +31,7 @@ pub fn open(app: &AppHandle) {
         } else {
             Duration::ZERO
         };
-        if let Ok(window) = keep_trying(patience, PAUSE, || make(&app)) {
-            // These fail only when the app is ending already.
-            let _ = window.show();
-            let _ = window.set_focus();
+        if keep_trying(patience, PAUSE, |is_first| make(&app, is_first)).is_ok() {
             return;
         }
         if has_browser {
@@ -49,25 +46,34 @@ pub fn open(app: &AppHandle) {
 }
 
 /// The browser gets every argument each time. With fewer, a graphic could reach the network.
-fn make(app: &AppHandle) -> tauri::Result<WebviewWindow> {
+///
+/// The first window is there at once and still empty, because on a computer's first start the
+/// browser takes up to ten seconds, and it would seem that nothing happens. The later ones are
+/// shown only when they have their browser, so that no empty windows come and go.
+fn make(app: &AppHandle, is_first: bool) -> tauri::Result<()> {
     let config = &app.config().app.windows[0];
-    // It is shown only when it has its browser, so that no empty windows come and go.
-    WebviewWindowBuilder::from_config(app, config)?
-        .visible(false)
-        .build()
+    let window = WebviewWindowBuilder::from_config(app, config)?
+        .visible(is_first)
+        .build()?;
+    if !is_first {
+        // These fail only when the app is ending already.
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+    Ok(())
 }
 
-/// Calls `attempt` until it works or the time is over. The first and the last reason go to the
-/// log, and `scripts/smoke.mjs` looks for the first one there.
+/// Calls `attempt` until it works or the time is over, and tells it whether it is the first try. The
+/// first and the last reason go to the log, and `scripts/smoke.mjs` looks for the first one there.
 fn keep_trying<T, E: Display>(
     patience: Duration,
     pause: Duration,
-    mut attempt: impl FnMut() -> Result<T, E>,
+    mut attempt: impl FnMut(bool) -> Result<T, E>,
 ) -> Result<T, E> {
     let start = Instant::now();
     let mut is_logged = false;
     loop {
-        let error = match attempt() {
+        let error = match attempt(!is_logged) {
             Ok(done) => return Ok(done),
             Err(error) => error,
         };
@@ -93,7 +99,7 @@ mod tests {
     #[test]
     fn a_window_that_is_refused_at_first_is_made_again() {
         let mut tries = 0;
-        let made = keep_trying(LONG, SHORT, || {
+        let made = keep_trying(LONG, SHORT, |_| {
             tries += 1;
             if tries < 4 { Err("in use") } else { Ok(tries) }
         });
@@ -101,10 +107,24 @@ mod tests {
     }
 
     #[test]
+    fn only_the_first_try_is_told_to_show_the_window_at_once() {
+        let mut shown = Vec::new();
+        let _ = keep_trying(LONG, SHORT, |is_first| {
+            shown.push(is_first);
+            if shown.len() < 3 {
+                Err("in use")
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(shown, [true, false, false]);
+    }
+
+    #[test]
     fn a_window_that_can_never_be_made_is_given_up() {
         let (start, patience) = (Instant::now(), Duration::from_millis(50));
         let mut tries = 0;
-        let made: Result<(), _> = keep_trying(patience, SHORT, || {
+        let made: Result<(), _> = keep_trying(patience, SHORT, |_| {
             tries += 1;
             Err(format!("refused {tries}"))
         });
@@ -116,7 +136,7 @@ mod tests {
     #[test]
     fn a_window_that_is_made_at_once_is_made_once() {
         let mut tries = 0;
-        let made = keep_trying(LONG, LONG, || {
+        let made = keep_trying(LONG, LONG, |_| {
             tries += 1;
             Ok::<_, String>(())
         });
