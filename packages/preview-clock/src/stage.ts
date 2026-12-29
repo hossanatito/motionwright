@@ -362,7 +362,9 @@ export function makeStage(
   const findSounds = () => {
     if (sounds || typeof AudioContext === "undefined" || !state) return;
     const hasSound = state.project.media.some(({ hasAudio }) => hasAudio);
-    if (hasSound) sounds = new Sounds(app, new SoundOutput(), redraw);
+    if (!hasSound) return;
+    sounds = new Sounds(app, new SoundOutput(), redraw);
+    if (!run) sounds.output.rest();
   };
   const updateSounds = () => {
     findSounds();
