@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::cache::{self, Content, Work, blocking, folder_of, lock};
 use crate::editing_copy::{self, Played};
-use crate::ffmpeg::{Lane, PictureFormat};
+use crate::ffmpeg::Lane;
 use crate::picture;
 use crate::probe::{Probe, original, picture_format, probe};
 use crate::room::Room;
@@ -148,8 +148,8 @@ fn look_at_picture(project: &Path, item: &MediaItem, own: String, id: ProjectId)
     let bytes = fs::metadata(&file).map_or(0, |found| found.len());
     let format = picture_format(&file);
     let size = format.and_then(|format| picture::size(&file, format).ok());
-    let can_lie_wrong = format.is_some_and(|format| picture::can_lie_wrong(&file, format));
-    if !can_lie_wrong && !picture::needs_copy(size.unwrap_or_default(), bytes) {
+    let can_lie_wrong = || format.is_some_and(|format| picture::can_lie_wrong(&file, format));
+    if !picture::needs_copy(size.unwrap_or_default(), bytes) && !can_lie_wrong() {
         view.picture = Some(own);
         return (view, false);
     }
@@ -177,11 +177,10 @@ pub(crate) struct Footage<'a> {
 }
 
 /// About how many bytes everything takes that is made of a file of this size.
-pub(crate) fn expected_bytes(probe: &Probe, size: u64, rate: FrameRate) -> u64 {
+pub(crate) fn expected_bytes(file: &Path, probe: &Probe, size: u64, rate: FrameRate) -> u64 {
     if let Some(format) = probe.picture {
         let sides = (probe.width.unwrap_or(0), probe.height.unwrap_or(0));
-        // Some of these need one, whatever their size is.
-        let has_copy = format == PictureFormat::Webp || picture::needs_copy(sides, size);
+        let has_copy = picture::needs_copy(sides, size) || picture::can_lie_wrong(file, format);
         return if has_copy {
             picture::expected_bytes(probe)
         } else {
@@ -219,7 +218,7 @@ pub(crate) async fn prepare(
     if let Some(format) = probe.picture {
         let bytes = fs::metadata(source).map_err(MediaError::reading)?.len();
         let size = (probe.width.unwrap_or(0), probe.height.unwrap_or(0));
-        if picture::can_lie_wrong(source, format) || picture::needs_copy(size, bytes) {
+        if picture::needs_copy(size, bytes) || picture::can_lie_wrong(source, format) {
             picture::make(work, source, content, probe).await?;
         }
         step(1.0, true);
