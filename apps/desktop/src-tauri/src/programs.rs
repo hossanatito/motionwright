@@ -111,8 +111,7 @@ impl Programs {
 
     /// Where Chrome and FFmpeg are. It answers at once, and fails if they are not ready.
     pub fn tools(&self) -> Result<Tools, String> {
-        let tools = self.now.borrow().tools.clone();
-        tools.ok_or_else(|| {
+        self.tools_that_are_there().ok_or_else(|| {
             "MotionWright does not have all the programs it needs yet. Finish setting it up, and \
              try again."
                 .into()
@@ -124,7 +123,8 @@ impl Programs {
     pub async fn tools_when_ready(&self) -> Tools {
         let mut now = self.now.subscribe();
         loop {
-            if let Some(tools) = now.borrow_and_update().tools.clone() {
+            now.mark_unchanged();
+            if let Some(tools) = self.tools_that_are_there() {
                 return tools;
             }
             // `self` holds the sender, so this cannot fail.
@@ -154,12 +154,26 @@ impl Programs {
         self.now.borrow().state.clone()
     }
 
+    /// Where the programs are, if they were ready and still are. They are looked at again each
+    /// time, because antivirus software may have taken one away. The window is then told.
+    fn tools_that_are_there(&self) -> Option<Tools> {
+        let tools = self.now.borrow().tools.clone()?;
+        let files = [&tools.chrome, &tools.ffmpeg, &tools.ffprobe];
+        if files.iter().all(|file| file.is_file()) {
+            return Some(tools);
+        }
+        log::warn!("A program that was there has gone");
+        let new = self.source.look();
+        self.change_if(|now| now.tools.as_ref() == Some(&tools), new);
+        None
+    }
+
     /// Fetches what is missing, unless that is under way already.
     pub async fn set_up(&self) {
         let Ok(_fetching) = self.fetching.try_lock() else {
             return;
         };
-        if self.setup_state() == SetupState::Ready {
+        if self.tools_that_are_there().is_some() {
             return;
         }
         let Source::Downloads(folder) = &self.source else {
@@ -200,13 +214,21 @@ impl Programs {
         self.set(now);
     }
 
+    fn set(&self, new: Now) {
+        self.change_if(|_| true, new);
+    }
+
     /// Sends the change while the state is still locked, so that changes arrive in the order they
     /// happen.
-    fn set(&self, new: Now) {
-        self.now.send_modify(|now| {
+    fn change_if(&self, wanted: impl FnOnce(&Now) -> bool, new: Now) {
+        self.now.send_if_modified(|now| {
+            if !wanted(now) {
+                return false;
+            }
             // This fails only if nobody listens.
             let _ = self.changes.send(new.state.clone());
             *now = new;
+            true
         });
     }
 }
@@ -346,6 +368,41 @@ mod tests {
         // There is nothing left to do.
         programs.set_up().await;
         assert_eq!(all(&mut changes), []);
+    }
+
+    /// Antivirus software may take a program away, or a user may delete it.
+    #[tokio::test]
+    async fn a_program_that_has_gone_is_noticed_and_fetched_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let (folder, files) = unreachable_downloads(temp.path());
+        let put_there = |index: usize| {
+            let (name, file) = &files[index];
+            std::fs::write(temp.path().join(name), file).unwrap();
+        };
+        put_there(0);
+        put_there(1);
+        let (programs, mut changes) = programs(Source::Downloads(Box::new(folder)));
+        programs.set_up().await;
+        let tools = programs.tools().unwrap();
+        all(&mut changes);
+
+        // Whoever asks for the programs hears of it, and so does the window.
+        std::fs::remove_file(&tools.chrome).unwrap();
+        assert!(programs.tools().is_err());
+        let bytes = files[0].1.len() as u64;
+        assert_eq!(all(&mut changes), [SetupState::Needed { bytes }]);
+        put_there(0);
+        let (again, ()) = tokio::join!(programs.tools_when_ready(), programs.set_up());
+        assert_eq!(again, tools);
+        assert!(tools.chrome.is_file());
+        all(&mut changes);
+
+        // It is fetched also if nobody has asked for the programs in between.
+        std::fs::remove_file(&tools.ffprobe).unwrap();
+        put_there(1);
+        programs.set_up().await;
+        assert!(tools.ffprobe.is_file());
+        assert_eq!(all(&mut changes).last(), Some(&SetupState::Ready));
     }
 
     #[tokio::test]
