@@ -6,16 +6,16 @@
 //
 // The port has to be opened from outside before this runs, as for apps/desktop/scripts/smoke.mjs,
 // which says how. In the same way the browser needs --log-net-log=<file>, with the full path of
-// that file. It holds every name that was looked up. MW_CHROME_PATH has to name a real Chrome, because the app looks at a new graphic
-// with it. It adds a project named "Safety test" to the user's MotionWright folder, so it
-// belongs on a test computer.
+// that file. It holds every name that was looked up. MW_CHROME_PATH has to name a real Chrome,
+// because the app looks at a new graphic with it. It adds a project named "Safety test" to the
+// user's MotionWright folder, so it belongs on a test computer.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import puppeteer, { type Browser, type Page } from "puppeteer-core";
-import { APP_DATA, type StartedApp, startApp } from "../../../apps/desktop/scripts/started-app.ts";
+import type { Page } from "puppeteer-core";
+import { APP_DATA } from "../../../apps/desktop/scripts/started-app.ts";
 import type {
   GraphicPreview,
   GraphicTemplate,
@@ -37,9 +37,8 @@ import {
   whatGotThrough,
   whatWasSaid,
 } from "./kit.ts";
+import { LIMIT_MS, needPrograms, openApp } from "./real-window.ts";
 
-const OPEN_LIMIT_MS = 120_000;
-const LIMIT_MS = 30_000;
 /** What the project is called that a graphic would make if it could give the app an order. */
 const TAKEN_OVER = "Taken over";
 
@@ -51,33 +50,7 @@ const [program, port, netLog] = [positionals[0], values["devtools-port"], values
 if (!program || !port || !netLog) {
   throw new Error("Name the program to test, --devtools-port and --net-log.");
 }
-const chrome = process.env.MW_CHROME_PATH;
-if (!chrome || !existsSync(chrome)) {
-  throw new Error(
-    "Set MW_CHROME_PATH to a real Chrome, because the app needs it for new graphics.",
-  );
-}
-
-/** Tries until `attempt` returns something, or the app has ended. */
-async function until<T>(
-  what: string,
-  attempt: () => T | Promise<T>,
-  limit = LIMIT_MS,
-): Promise<NonNullable<T>> {
-  const end = Date.now() + limit;
-  let reason: unknown;
-  while (Date.now() < end) {
-    app.checkRunning();
-    try {
-      const result = await attempt();
-      if (result) return result;
-    } catch (error) {
-      reason = error;
-    }
-    await sleep(200);
-  }
-  throw new Error(`${what} did not come in ${limit / 1000} seconds`, { cause: reason });
-}
+needPrograms("MW_CHROME_PATH");
 
 /** The command lines of the browsers that are running for the app. */
 function commandLines(): string[] {
@@ -106,22 +79,6 @@ function checkSwitches(): void {
     `The window's browser was started without ${missing.join(" and ")}. ` +
       `This is there:\n${lines.join("\n")}`,
   );
-}
-
-/** Calls one of the app's commands, as the window does. */
-async function command<T>(page: Page, name: string, args: object = {}): Promise<T> {
-  const call = async (name: string, args: object) => {
-    type Invoke = (name: string, args: object) => Promise<unknown>;
-    const { __TAURI_INTERNALS__: app } = window as unknown as {
-      __TAURI_INTERNALS__: { invoke: Invoke };
-    };
-    try {
-      return await app.invoke(name, args);
-    } catch (reason) {
-      throw new Error(`${name}: ${reason}`);
-    }
-  };
-  return (await page.evaluate(call, name, args)) as T;
 }
 
 /** Makes two graphics in a new project, and answers with the addresses of their previews. */
@@ -253,36 +210,14 @@ async function checkNames(file: string): Promise<void> {
   console.log("No name was looked up.");
 }
 
-function start(): StartedApp {
-  // No render has to work here, so any program will do for FFmpeg. The app takes all three or none.
-  const names = ["MW_FFMPEG_PATH", "MW_FFPROBE_PATH"];
-  const named = Object.fromEntries(
-    names.map((name) => [name, process.env[name] ?? process.execPath]),
-  );
-  return startApp(resolve(program ?? ""), named);
-}
-
-if (process.platform !== "win32") throw new Error("This test is for Windows.");
-const app = start();
-let browser: Browser | undefined;
-try {
-  browser = await until(
-    "The app's window",
-    () => puppeteer.connect({ browserURL: `http://127.0.0.1:${port}`, defaultViewport: null }),
-    OPEN_LIMIT_MS,
-  );
-  const page = await until("The app's page", async () => {
-    const pages = (await browser?.pages()) ?? [];
-    return pages.find((page) => page.url().includes("tauri.localhost"));
-  });
-  await until("The app", () => page.evaluate("'__TAURI_INTERNALS__' in window"));
+// Nothing here has to be rendered, so any program will do for FFmpeg. The app takes all three or none.
+const names = ["MW_FFMPEG_PATH", "MW_FFPROBE_PATH"];
+const named = Object.fromEntries(
+  names.map((name) => [name, process.env[name] ?? process.execPath]),
+);
+const { app, command, until, withPage } = openApp(program, port, named);
+await withPage(async (page, browser) => {
   await test(page);
   await browser.disconnect();
   await checkNames(resolve(netLog));
-} catch (error) {
-  console.error(await app.words());
-  throw error;
-} finally {
-  await browser?.disconnect();
-  await app.stop();
-}
+});
