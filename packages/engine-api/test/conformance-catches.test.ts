@@ -20,8 +20,8 @@ const TESTS = {
 };
 
 /**
- * For one engine, so that every engine added brings its own time. A test may take 60 seconds, so
- * one that hangs is reported as such before this runs out.
+ * For one engine, so that every engine added brings its own time. A test that hangs is given up
+ * after 60 seconds, and there is time left to run the others and report them all.
  */
 const LIMIT = Object.keys(TESTS).length * 20_000;
 
@@ -68,10 +68,10 @@ async function verdicts(
   signal: AbortSignal,
 ): Promise<Record<string, string>> {
   const folder = await mkdtemp(join(tmpdir(), "mw-broken-"));
-  // Starting a Chrome for each picture took much of the time. It is started here and not by the
-  // suite, which would take it for a program that the engine has left running. Out of time, it is
-  // ended, so that the rest of the suite soon fails and still closes what it opened. Ending the
-  // second Vitest instead would leave the suite's own Chrome running.
+  // One Chrome for all the engine's work, as starting one for each picture took much of the time.
+  // It is started here and not by the suite, which would take it for a program that the engine has
+  // left running. If the time runs out, `signal` ends this Chrome, and the suite then fails and
+  // closes the Chrome it started itself. Ending the second Vitest would leave that one running.
   const chrome = await launchChrome(testContext().chromePath, { signal });
   try {
     const report = join(folder, "report.json");
