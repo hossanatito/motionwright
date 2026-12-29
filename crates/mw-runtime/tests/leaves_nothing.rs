@@ -59,10 +59,9 @@ fn script(text: String) -> [OsString; 2] {
 async fn helper_with_a_child(watched: &Watched) -> Helper {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let config = HelperConfig {
-        node: "node".into(),
-        script: fixtures.join("good.mjs"),
         env: vec![("CHILD_PORT".into(), watched.port().to_string())],
         start_timeout: PATIENCE,
+        ..HelperConfig::new("node".into(), fixtures.join("good.mjs"))
     };
     Helper::start(config).await.unwrap()
 }
@@ -134,6 +133,25 @@ async fn a_dropped_helper_takes_what_it_started_with_it() {
     ended(child).await;
 }
 
+#[tokio::test]
+async fn a_stuck_helper_takes_what_it_started_with_it() {
+    let watched = Watched::new().await;
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let config = HelperConfig {
+        env: vec![("CHILD_PORT".into(), watched.port().to_string())],
+        start_timeout: PATIENCE,
+        ping_every: Duration::from_millis(100),
+        ping_limit: Duration::from_secs(1),
+        ..HelperConfig::new("node".into(), fixtures.join("good.mjs"))
+    };
+    let helper = Helper::start(config).await.unwrap();
+    let child = watched.next().await;
+    let stuck = timeout(PATIENCE, helper.request("get-stuck", Value::Null)).await;
+    let stuck = stuck.expect("it should be noticed");
+    assert!(matches!(stuck, Err(HelperError::Stuck)), "{stuck:?}");
+    ended(child).await;
+}
+
 /// A helper that leaves without cleaning up, because of a fault or because the 6 seconds it
 /// gives its jobs are over, may leave Chrome behind.
 #[tokio::test]
@@ -176,10 +194,9 @@ mod on_windows {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
         let ports = ["PORT", "CHILD_PORT"].map(|name| (name.to_string(), port.to_string()));
         let _helper = Helper::start(HelperConfig {
-            node: "node".into(),
-            script: fixtures.join("good.mjs"),
             env: ports.into(),
             start_timeout: PATIENCE,
+            ..HelperConfig::new("node".into(), fixtures.join("good.mjs"))
         })
         .await
         .unwrap();

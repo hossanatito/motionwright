@@ -22,6 +22,7 @@ const cancelled = [];
 let held;
 let working;
 let stopped = false;
+let pings = 0;
 
 const input = createInterface({ input: process.stdin });
 input.on("close", () => {
@@ -62,6 +63,14 @@ input.on("line", (text) => {
     // Stays running, but can no longer answer.
     closeSync(1);
     setInterval(() => {}, 1000);
+  } else if (method === "helper/ping") {
+    pings++;
+    send({ id, result: null });
+  } else if (method === "pings-so-far") {
+    send({ id, result: pings });
+  } else if (method === "get-stuck") {
+    // Never comes back, as a loop without an end does not.
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
   } else if (method === "leave") {
     process.exit(1);
   } else if (method === "noisy") {

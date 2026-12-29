@@ -19,10 +19,8 @@ fn fixture(name: &str) -> PathBuf {
 
 fn config(name: &str) -> HelperConfig {
     HelperConfig {
-        node: PathBuf::from("node"),
-        script: fixture(name),
-        env: Vec::new(),
         start_timeout: PATIENCE,
+        ..HelperConfig::new("node".into(), fixture(name))
     }
 }
 
@@ -426,6 +424,70 @@ async fn dropping_helper_ends_process() {
     let connection = timeout(PATIENCE, listener.accept()).await.unwrap().unwrap();
     drop(helper);
     closed(connection.0).await;
+}
+
+/// A helper that is asked often whether it is stuck, and soon taken to be.
+fn impatient() -> HelperConfig {
+    HelperConfig {
+        ping_every: Duration::from_millis(100),
+        ping_limit: Duration::from_millis(1500),
+        ..config("good.mjs")
+    }
+}
+
+#[tokio::test]
+async fn a_stuck_helper_is_ended_and_its_jobs_fail() {
+    let (listener, port) = listen().await;
+    let mut config = impatient();
+    config.env.push(port);
+    let helper = start(config).await;
+    let connection = timeout(PATIENCE, listener.accept()).await.unwrap().unwrap();
+
+    let waiting = helper.job("wait", Value::Null);
+    let asked = Instant::now();
+    let stuck = helper.job("get-stuck", Value::Null);
+    for job in [waiting, stuck] {
+        let error = finish(job).await.unwrap_err();
+        assert!(matches!(error, HelperError::Stuck), "{error:?}");
+        assert_eq!(error.to_string(), "The graphics helper stopped answering.");
+    }
+    assert!(asked.elapsed() >= Duration::from_millis(1400));
+    closed(connection.0).await;
+    timeout(PATIENCE, helper.stopped()).await.unwrap();
+    let later = ask(&helper, "echo", Value::Null).await;
+    assert!(matches!(later, Err(HelperError::Stuck)), "{later:?}");
+}
+
+/// A cancel is no way out for a helper that is stuck: it does not hear it.
+#[tokio::test]
+async fn a_cancelled_job_of_a_stuck_helper_ends_too() {
+    let helper = start(impatient()).await;
+    let job = helper.job("get-stuck", Value::Null);
+    job.cancel();
+    let outcome = finish(job).await;
+    assert!(matches!(outcome, Err(HelperError::Stuck)), "{outcome:?}");
+}
+
+/// A render can take many minutes without a word. The helper still answers pings.
+#[tokio::test]
+async fn a_long_job_is_not_taken_for_a_stuck_helper() {
+    let helper = start(impatient()).await;
+    let long = timeout(
+        Duration::from_secs(4),
+        helper.job("wait", Value::Null).finished(),
+    );
+    assert!(long.await.is_err(), "the job ended");
+    let pings = ask(&helper, "pings-so-far", Value::Null).await.unwrap();
+    assert!(pings.as_u64() >= Some(10), "{pings}");
+}
+
+#[tokio::test]
+async fn a_helper_without_work_is_left_alone() {
+    let helper = start(impatient()).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    // Asking this is work, so one ping may have come with it.
+    let pings = ask(&helper, "pings-so-far", Value::Null).await.unwrap();
+    assert!(pings.as_u64() <= Some(1), "{pings}");
 }
 
 /// The app runs these on any thread. This fails to compile if that stops being possible.
