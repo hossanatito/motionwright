@@ -35,7 +35,7 @@
         height: 100vh;
         overflow: hidden;
         color: var(--text-colour);
-        font-family: var(--font), "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif;
+        font-family: var(--family), Figtree, "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif;
         font-synthesis: none;
       }
       /* A leaf starts a little past edge-on, where it cannot be seen. */
@@ -55,6 +55,10 @@
         white-space: normal;
         overflow-wrap: anywhere;
         text-wrap: balance;
+      }
+      /* Emoji, capitals with marks and letters with two marks need more room than others. */
+      .fit.high {
+        line-height: 1.4;
       }
       /* Arabic letters reach higher and lower than the others do. */
       .fit.arabic {
@@ -109,8 +113,10 @@
         grid-row: 1;
         padding-top: 5.5vmin;
       }
-      #logo:not([src]) {
-        display: none;
+      /* Out of the way, but not gone, as only pictures on the page are waited for. */
+      #logo:not(.there) {
+        position: absolute;
+        visibility: hidden;
       }
       #headline {
         --size: 18vmin;
@@ -180,18 +186,28 @@
       // the words on it stand out more, unless the paper is nearly black or white already.
       const paper = lightness(values["background-colour"]);
       const darker = lightness(values["text-colour"]) > paper ? paper > 0.02 : paper > 0.85;
-      const tone = `color-mix(in oklab, var(--background-colour), ${darker ? "#000 18%" : "#fff 30%"})`;
-      stage.style.setProperty("--second-tone", tone);
+      const opaque = values["background-colour"].slice(0, 7);
+      const opacity = Number.parseInt(values["background-colour"].slice(7) || "ff", 16) / 255;
+      const tone = `color-mix(in oklab, ${opaque}, ${darker ? "#000 18%" : "#fff 30%"})`;
+      stage.style.setProperty("--second-tone", `oklab(from ${tone} l a b / ${opacity})`);
+      // The halves of a see-through card must not lie over each other.
+      if (opacity < 1) document.querySelector("#lower").style.boxShadow = "none";
       // Logos come in all proportions. All get about the same area, so that a wide one does not look
-      // larger than a square one, as long as they fit.
+      // larger than a square one, as long as they fit. The headline gets the height that is left.
       const logo = document.querySelector("#logo");
+      const headline = document.querySelector("#headline");
       const fitLogo = () => {
-        if (logo.naturalWidth > 0) {
+        // A file that is not a picture is as good as none.
+        const isThere = logo.naturalWidth > 0;
+        logo.classList.toggle("there", isThere);
+        if (isThere) {
           const shape = logo.naturalWidth / logo.naturalHeight;
           const unit = Math.min(innerWidth, innerHeight) / 100;
           const height = Math.min((22 * unit) / Math.sqrt(shape), 30 * unit, (innerWidth * 0.7) / shape);
           logo.style.height = `${height}px`;
           logo.style.width = `${height * shape}px`;
+          const left = (0.65 * innerHeight - 18.5 * unit - height) / innerHeight;
+          headline.style.setProperty("--most", Math.min(0.42, left));
         }
         requestAnimationFrame(fitLogo);
       };
@@ -206,6 +222,8 @@
         const height = () => Number.parseFloat(style.height);
         words.classList.remove("wraps");
         words.classList.toggle("arabic", /\p{Script=Arabic}/u.test(words.textContent));
+        const high = /\p{Extended_Pictographic}|\p{Lu}\p{M}|\p{M}{2}/u;
+        words.classList.toggle("high", high.test(words.textContent.normalize("NFD")));
         words.style.width = "";
         words.style.maxWidth = "none";
         words.style.setProperty("--fit", 1);
@@ -221,7 +239,7 @@
         if (fit > 0.5) return;
         // Only the longest words in the widest fonts get here.
         const most = innerHeight * Number.parseFloat(style.getPropertyValue("--most"));
-        while (height() > most && fit > 0.1) {
+        while (words.offsetHeight > most && fit > 0.1) {
           fit *= 0.94;
           words.style.setProperty("--fit", fit);
         }
@@ -236,6 +254,11 @@
         }
         words.style.width = `${Math.ceil(wide)}px`;
       };
+      // In quotes, a name may have any sign in it. Figtree stands in for a font that is not there.
+      const family = String(values.font).replace(/["\\\p{Cc}]/gu, (sign) => {
+        return `\\${sign.codePointAt(0).toString(16)} `;
+      });
+      stage.style.setProperty("--family", `"${family}"`);
       const everyFit = document.querySelectorAll(".fit");
       for (const words of everyFit) {
         // Without its words, a leaf is not there either.
@@ -246,7 +269,8 @@
       // This runs for each frame that is drawn. Fonts and words may come later than this script.
       const beforeFrame = () => {
         const fonts = [...document.fonts].filter(({ status }) => status === "loaded").length;
-        const state = [fonts, innerWidth, innerHeight, ...[...everyFit].map((e) => e.textContent)];
+        const words = [...everyFit].map((e) => e.style.getPropertyValue("--most") + e.textContent);
+        const state = [fonts, innerWidth, innerHeight, ...words];
         if (state.join("\n") !== fitted) {
           fitted = state.join("\n");
           everyFit.forEach(fitWords);

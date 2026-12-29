@@ -44,7 +44,7 @@
         height: 100vh;
         overflow: hidden;
         color: var(--text-colour);
-        font-family: var(--font), "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif;
+        font-family: var(--family), Figtree, "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif;
         font-synthesis: none;
       }
       /* A leaf starts a little past edge-on, where it cannot be seen. */
@@ -64,6 +64,10 @@
         white-space: normal;
         overflow-wrap: anywhere;
         text-wrap: balance;
+      }
+      /* Emoji, capitals with marks and letters with two marks need more room than others. */
+      .fit.high {
+        line-height: 1.4;
       }
       /* Arabic letters reach higher and lower than the others do. */
       .fit.arabic {
@@ -220,8 +224,10 @@
       // the words on it stand out more, unless the paper is nearly black or white already.
       const paper = lightness(values["panel-colour"]);
       const darker = lightness(values["text-colour"]) > paper ? paper > 0.02 : paper > 0.85;
-      const tone = `color-mix(in oklab, var(--panel-colour), ${darker ? "#000 18%" : "#fff 30%"})`;
-      stage.style.setProperty("--second-tone", tone);
+      const opaque = values["panel-colour"].slice(0, 7);
+      const opacity = Number.parseInt(values["panel-colour"].slice(7) || "ff", 16) / 255;
+      const tone = `color-mix(in oklab, ${opaque}, ${darker ? "#000 18%" : "#fff 30%"})`;
+      stage.style.setProperty("--second-tone", `oklab(from ${tone} l a b / ${opacity})`);
 
       // Shared from here: all four starter graphics have this same part. It makes words fit. They shrink
       // down to half their size, and only then take more lines.
@@ -232,6 +238,8 @@
         const height = () => Number.parseFloat(style.height);
         words.classList.remove("wraps");
         words.classList.toggle("arabic", /\p{Script=Arabic}/u.test(words.textContent));
+        const high = /\p{Extended_Pictographic}|\p{Lu}\p{M}|\p{M}{2}/u;
+        words.classList.toggle("high", high.test(words.textContent.normalize("NFD")));
         words.style.width = "";
         words.style.maxWidth = "none";
         words.style.setProperty("--fit", 1);
@@ -247,7 +255,7 @@
         if (fit > 0.5) return;
         // Only the longest words in the widest fonts get here.
         const most = innerHeight * Number.parseFloat(style.getPropertyValue("--most"));
-        while (height() > most && fit > 0.1) {
+        while (words.offsetHeight > most && fit > 0.1) {
           fit *= 0.94;
           words.style.setProperty("--fit", fit);
         }
@@ -262,6 +270,11 @@
         }
         words.style.width = `${Math.ceil(wide)}px`;
       };
+      // In quotes, a name may have any sign in it. Figtree stands in for a font that is not there.
+      const family = String(values.font).replace(/["\\\p{Cc}]/gu, (sign) => {
+        return `\\${sign.codePointAt(0).toString(16)} `;
+      });
+      stage.style.setProperty("--family", `"${family}"`);
       const everyFit = document.querySelectorAll(".fit");
       for (const words of everyFit) {
         // Without its words, a leaf is not there either.
@@ -272,7 +285,8 @@
       // This runs for each frame that is drawn. Fonts and words may come later than this script.
       const beforeFrame = () => {
         const fonts = [...document.fonts].filter(({ status }) => status === "loaded").length;
-        const state = [fonts, innerWidth, innerHeight, ...[...everyFit].map((e) => e.textContent)];
+        const words = [...everyFit].map((e) => e.style.getPropertyValue("--most") + e.textContent);
+        const state = [fonts, innerWidth, innerHeight, ...words];
         if (state.join("\n") !== fitted) {
           fitted = state.join("\n");
           everyFit.forEach(fitWords);
