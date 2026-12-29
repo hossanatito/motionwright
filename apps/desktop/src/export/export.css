@@ -14,6 +14,7 @@
 }
 .export-sizes label:has(:checked) {
   background: #363636;
+  --quiet: #a9a9a9;
   box-shadow: inset 0 0 0 1.5px var(--accent);
 }
 .export-sizes label:has(:focus-visible) {

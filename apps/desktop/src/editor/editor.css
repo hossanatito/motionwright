@@ -68,9 +68,10 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.export-button {
+.export-button.button {
   flex: none;
-  padding: 6px 16px;
+  min-height: 28px;
+  padding: 5px 16px;
 }
 
 /* The picture. It is as large as fits, in the project's shape. */

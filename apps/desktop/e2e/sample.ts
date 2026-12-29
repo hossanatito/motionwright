@@ -172,7 +172,7 @@ async function odd(pictureWidth: number): Promise<Sample> {
   const long =
     "a very long file name that somebody gave to the footage of the crossing on a Tuesday, take 2.mp4";
   const film = video(long, 20);
-  const html = video("<img src=x onerror=alert(1)>.mp4".replaceAll("<", "‹").replace(">", "›"), 20);
+  const html = video("<img src=x onerror=alert(1)>.mp4", 20);
   const arabic = sound("العبور الأول في الصباح.mp3", 60);
   const eighty = "Twelve boats, forty minutes, one very cold morning and nobody who wants to leave";
   const graphics = [

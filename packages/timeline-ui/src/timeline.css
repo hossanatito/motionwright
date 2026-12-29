@@ -106,9 +106,13 @@
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding: 7px 10px;
+  padding: 6px 0;
   background: var(--graphic);
   color: #eef0fa;
+}
+/* The room beside the words belongs to the words, so that a short clip can be narrower than it. */
+.tl-graphic > :is(b, span) {
+  padding: 0 10px;
 }
 .tl-graphic b {
   overflow: hidden;
@@ -170,7 +174,6 @@
 }
 .tl-note {
   font-style: normal;
-  opacity: 0.86;
 }
 .tl-name .tl-note {
   margin-left: 8px;
@@ -186,9 +189,16 @@
   background: var(--problem);
   content: "";
 }
-[data-tone="problem"] .tl-note {
+[data-tone="problem"] .tl-note,
+.tl-graphic .tl-note svg {
   color: var(--problem);
-  opacity: 1;
+}
+/* On the colour of the graphics, only something this light can be read. */
+.tl-graphic[data-tone="problem"] .tl-note {
+  color: #ffe3d9;
+}
+.tl-video[data-tone="problem"] .tl-name {
+  background: #0c1319e6;
 }
 
 /* The chosen clip has a light edge. The focus adds a second line inside it, for the keyboard. */
@@ -229,7 +239,8 @@
 
 /* Places that are kept for something */
 .tl-waiting {
-  padding: 7px 10px;
+  padding: 7px 0;
+  text-indent: 10px;
   border: 1px dashed #9aa5cb;
   background: #5a669059;
   color: var(--text);

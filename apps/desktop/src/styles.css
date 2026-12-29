@@ -183,7 +183,8 @@ button[aria-disabled="true"] {
   text-overflow: ellipsis;
 }
 .input:focus {
-  outline: 0;
+  /* Windows shows this one in its high contrast colours, where shadows are gone. */
+  outline: 2px solid transparent;
   box-shadow: 0 0 0 1.5px var(--accent);
 }
 select.input {
@@ -256,6 +257,7 @@ progress:indeterminate::-webkit-progress-bar {
   border: 1px solid #5e5e5e;
   border-radius: 4px;
   background: #383838;
+  --quiet: #a9a9a9;
   box-shadow: 0 8px 24px #0006;
 }
 .notice > .icon,
@@ -351,7 +353,8 @@ progress:indeterminate::-webkit-progress-bar {
 }
 .menu button:hover,
 .menu button:focus-visible {
-  outline: 0;
+  outline: 2px solid transparent;
+  outline-offset: -2px;
   background: #474747;
 }
 .menu button[aria-disabled="true"] {

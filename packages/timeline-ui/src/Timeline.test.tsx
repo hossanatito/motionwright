@@ -129,6 +129,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -337,4 +338,25 @@ test("zooms around the playhead", () => {
   expect(300 * PX * 1.5 - scroller.scrollLeft).toBeCloseTo(400);
   act(() => timeline.current?.zoom("fit"));
   expect(clipNamed(/0:13\.00 to/).style.left).toBe(`${390 * PX}px`);
+});
+
+test("draws a wave anew once the user has stopped zooming, not at each step", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("fetch", async () => new Response(new Uint8Array(3000).fill(200)));
+  const setTransform = vi.fn();
+  const context = { setTransform, fillRect() {} } as unknown as CanvasRenderingContext2D;
+  vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(context as never);
+  const views = {
+    song: { strip: null, pictureUrl: null, peaksUrl: "http://a/song", preparing: false },
+  } as unknown as ComponentProps<typeof Timeline>["views"];
+  show({ views });
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(setTransform).toHaveBeenCalledTimes(1);
+  for (let n = 0; n < 5; n++) {
+    act(() => timeline.current?.zoom("in"));
+    await act(() => vi.advanceTimersByTimeAsync(50));
+  }
+  expect(setTransform).toHaveBeenCalledTimes(1);
+  await act(() => vi.advanceTimersByTimeAsync(200));
+  expect(setTransform).toHaveBeenCalledTimes(2);
 });

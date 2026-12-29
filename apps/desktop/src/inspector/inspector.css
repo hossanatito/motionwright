@@ -33,6 +33,7 @@
   padding: 10px 12px;
   border-left: 2px solid var(--problem);
   background: #383838;
+  --quiet: #a9a9a9;
   overflow-wrap: anywhere;
 }
 .facts {
@@ -124,7 +125,7 @@
   background: #383838;
 }
 .slider input[type="text"]:focus {
-  outline: 0;
+  outline: 2px solid transparent;
   background: var(--field);
   box-shadow: 0 0 0 1.5px var(--accent);
 }

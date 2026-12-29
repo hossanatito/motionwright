@@ -210,7 +210,9 @@ function SmallWave({ url }: { url: string }) {
           const part = peaks.subarray(Math.floor(n * each), Math.ceil((n + 1) * each));
           return part.reduce((sum, one) => sum + one, 0) / (part.length || 1) / 255;
         });
-        if (isWanted) setBars(next);
+        // The loudest part fills the place, so that a soft sound has a shape too.
+        const loudest = Math.max(...next, 0.01);
+        if (isWanted) setBars(next.map((bar) => bar / loudest));
       },
       () => {
         // The place stays plain. If the file is missing, the row says so.

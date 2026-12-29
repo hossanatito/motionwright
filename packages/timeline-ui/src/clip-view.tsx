@@ -137,10 +137,14 @@ const NoteText = ({ note }: { note: Note }) => (
 const [WAVE_TOP, WAVE_BOTTOM] = [19, 3];
 const WAVE_COLOUR = "#9cc4ab";
 const [BAR, BAR_WITH_SPACE] = [1.5, 2.4];
+/** While the user zooms, what is drawn is stretched. After so many milliseconds it is drawn anew. */
+const ZOOM_REST = 120;
 
 function Drawing(props: ClipViewProps & { width: number }) {
   const { clip, face, height, rate, mediaLength, view, pixelsPerFrame, from, width } = props;
   const canvas = useRef<HTMLCanvasElement>(null);
+  /** How large the frames were in what is drawn, once something is. */
+  const drawnFor = useRef<number>(undefined);
   const to = Math.min(props.to, width);
   const shown = Math.max(0, to - from);
   const isSound = face.type === "audio" || (face.type === "video" && props.trackKind === "sound");
@@ -151,10 +155,19 @@ function Drawing(props: ClipViewProps & { width: number }) {
 
   useEffect(() => {
     let isWanted = shown > 0;
+    let rest: ReturnType<typeof setTimeout> | undefined;
     const draw = (paint: (context: CanvasRenderingContext2D) => void) => {
+      if (drawnFor.current !== undefined && drawnFor.current !== pixelsPerFrame) {
+        rest = setTimeout(() => {
+          drawnFor.current = pixelsPerFrame;
+          draw(paint);
+        }, ZOOM_REST);
+        return;
+      }
       const element = canvas.current;
       const context = isWanted ? element?.getContext("2d") : null;
       if (!element || !context) return;
+      drawnFor.current = pixelsPerFrame;
       const scale = devicePixelRatio || 1;
       element.width = Math.ceil(shown * scale);
       element.height = Math.ceil(height * scale);
@@ -207,6 +220,7 @@ function Drawing(props: ClipViewProps & { width: number }) {
     }
     return () => {
       isWanted = false;
+      clearTimeout(rest);
     };
   }, [
     strip,
