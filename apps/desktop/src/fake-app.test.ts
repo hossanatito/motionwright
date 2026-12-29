@@ -98,7 +98,7 @@ test("lists a graphic only while something uses it, or if it was copied just now
   const { graphics, project } = await app.openProject(LAUNCH);
   const track = project.tracks[1]?.id ?? "";
   const names = (state: ProjectState) => state.graphics.map(({ name }) => name);
-  expect(names(await app.addGraphic("end-card", track, 900))).toEqual([
+  expect(names(await app.addGraphic("end-card", track, 900, null))).toEqual([
     "Title",
     "Wipe",
     "End card",
@@ -172,7 +172,7 @@ test("adds a graphic from each template, as one step", async () => {
   const track = project.tracks[3]?.id ?? "";
   let start = 0;
   for (const { id, name, seconds } of templates) {
-    const state = await app.addGraphic(id, track, start);
+    const state = await app.addGraphic(id, track, start, null);
     const graphic = state.graphics.at(-1);
     expect(graphic).toMatchObject({ name, length: seconds * 30 });
     expect(graphic?.settings[0]?.type).toBe(name === "End card" ? "image" : "text");
@@ -215,6 +215,23 @@ test("imports files and tells how each one goes", async () => {
   const files = ["C:\\Videos\\talk.MP4", "/home/you/song.wav", "logo.png", "talk.mp4", "notes.txt"];
   await app.importMedia(files);
   const ends = () => imports().filter(({ state }) => state === "done" || state === "failed");
+test("adds a graphic with its track, as one step", async () => {
+  const { project } = await app.createProject("Spring", "wide");
+  const id = crypto.randomUUID();
+  const track = { id, kind: "graphics" as const, name: "Graphics 2", clips: [] };
+  const state = await app.addGraphic("end-card", id, 40, { index: 4, track });
+  expect(state.undo).toBe("Add end card");
+  expect(state.project.tracks[4]).toMatchObject({ id, name: "Graphics 2", clips: [{ start: 40 }] });
+  const undone = await app.undo();
+  expect(undone).toMatchObject({ project, graphics: [], undo: null });
+
+  const tooHigh = app.addGraphic("end-card", id, 40, { index: 5, track });
+  await expect(tooHigh).rejects.toThrow("There is no such place for a track.");
+  const another = app.addGraphic("end-card", project.tracks[3]?.id ?? "", 40, { index: 4, track });
+  await expect(another).rejects.toThrow("That change could not be made.");
+  expect((await app.undo()).project).toEqual(project);
+});
+
   await vi.waitFor(() => expect(ends()).toHaveLength(5));
 
   expect(

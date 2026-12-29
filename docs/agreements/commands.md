@@ -36,7 +36,7 @@ Every command is `async` and can fail with a sentence for the user.
 | `quit_blocked_shown()` | Nothing |
 | `apply_edit(request)`, `undo()`, `redo()` | `ProjectState` |
 | `graphic_templates()` | A list of `{ engine, id, name, seconds }` |
-| `add_graphic(template, track_id, start)` | `ProjectState` |
+| `add_graphic(template, track_id, start, new_track)` | `ProjectState` |
 | `copy_graphic(graphic_id)` | The copy's id |
 | `choose_media()`, `import_media(files)` | Nothing. `ImportChanged` tells the rest |
 | `media_view(media_id)` | `MediaView` |
@@ -81,6 +81,7 @@ What the types alone do not say:
 - **Waves** (`peaks_url`) are bytes, one for each hundredth of a second at 100% speed: how loud its loudest moment is, from 0 for silence to 255.
 - **A `key` names what a graphic looks like.** No two graphics have the same one, so a copy has its own. An event whose key is not the newest one is out of date and is ignored.
 - **`prepare_graphic` also has the graphic rendered.** If that key is rendered already, `rendered_url` is filled and no event follows. Otherwise `GraphicRendered` or `GraphicFailed` is sent once for the key, and never before `prepare_graphic` has answered. After a failure, asking again tries again.
+- **`new_track` makes the track of a new graphic in the same undo step.** It is empty, or `{ index, track }` as in the edit [`addTrack`](project-format.md#addtrack), and `track_id` is then the id of that track. If the place, the track or its id is refused, no graphic is made. If the graphic cannot be made, there is no track either.
 - **The graphic asked for last is rendered first.** The window asks for one as the playhead comes near it, so Rust is not told where the playhead is. When a graphic is asked for with a new key, the render of its old key is given up. A render that is given up, for that or because the project was closed, sends nothing.
 - **A `share`** goes from 0 to 1.
 
@@ -101,7 +102,7 @@ The screens call no generated binding directly. They are given an `App`, from `a
 1. Rust picks the id, and `new_graphic` of the open project makes the folder.
 2. The engine's `create` fills `src/`.
 3. Rust writes `graphic.json` from what `describe` reports.
-4. The graphic is added to the project, with an `addClip` for its clip in the same step.
+4. The graphic is added to the project, with an `addClip` for its clip in the same step, and an `addTrack` before it if the track is new.
 
 If a step fails, or `describe` reports an error, the new folder is deleted. That happens by itself when `new_graphic`'s answer goes away without having been added. Copying a graphic makes a new folder and id in the same way; its `graphic.json` is written from the open project, because the file in the first folder can be a little older. `setClipGraphic` then points a clip at the copy.
 

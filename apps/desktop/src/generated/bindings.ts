@@ -40,8 +40,11 @@ export const commands = {
 	/** Does the last undone step again. With nothing to redo, the state stays as it is. */
 	redo: (options?: InvokeOptions) => __TAURI_INVOKE<ProjectState_Serialize>("redo", undefined, options),
 	graphicTemplates: (options?: InvokeOptions) => __TAURI_INVOKE<GraphicTemplate[]>("graphic_templates", undefined, options),
-	/** Makes a graphic from a template and puts a clip with it on a track. That is one undo step. */
-	addGraphic: (template: string, trackId: TrackId, start: number, options?: InvokeOptions) => __TAURI_INVOKE<ProjectState_Serialize>("add_graphic", { template, trackId, start }, options),
+	/**
+	 * Makes a graphic from a template and puts a clip with it on a track. With `new_track`, that
+	 * track is made first, and `track_id` has to be its id. All of it is one undo step.
+	 */
+	addGraphic: (template: string, trackId: TrackId, start: number, newTrack: NewTrack_Deserialize | null, options?: InvokeOptions) => __TAURI_INVOKE<ProjectState_Serialize>("add_graphic", { template, trackId, start, newTrack }, options),
 	/**
 	 * Makes a copy of a graphic, which no clip uses yet, and answers with the copy's id. It is not
 	 * an undo step. `setClipGraphic` then points a clip at the copy.
@@ -504,6 +507,23 @@ export type Problem = {
 	path: string,
 	message: string,
 };
+/**  A track to make for a new graphic, as the edit `addTrack` makes one. */
+export type NewTrack = NewTrack_Serialize | NewTrack_Deserialize;
+
+/**  A track to make for a new graphic, as the edit `addTrack` makes one. */
+export type NewTrack_Deserialize = {
+	/**  Its place in the list of tracks, where 0 is the back. */
+	index: number,
+	track: Track_Deserialize,
+};
+
+/**  A track to make for a new graphic, as the edit `addTrack` makes one. */
+export type NewTrack_Serialize = {
+	/**  Its place in the list of tracks, where 0 is the back. */
+	index: number,
+	track: Track_Serialize,
+};
+
 
 export type Project = Project_Serialize | Project_Deserialize;
 

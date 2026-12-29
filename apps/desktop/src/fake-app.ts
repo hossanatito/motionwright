@@ -6,19 +6,21 @@ import graphicWipe from "../../../crates/mw-project/tests/fixtures/launch-video/
 import launchVideo from "../../../crates/mw-project/tests/fixtures/launch-video/motionwright.json";
 import { applyEdits, type Document, findProblems } from "./fake-edits.ts";
 import { drawGraphic, makeSound, renderedUrl, viewOf } from "./fake-files.ts";
-import type {
-  App,
-  AppStatus,
-  ExportState,
-  Graphic,
-  ImportState,
-  MediaItem,
-  Project,
-  ProjectState,
-  Setting,
-  SetupState,
-  Shape,
-  Track,
+import {
+  type App,
+  type AppStatus,
+  type Edit,
+  type ExportState,
+  type Graphic,
+  type ImportState,
+  type MediaItem,
+  NOT_MADE,
+  type Project,
+  type ProjectState,
+  type Setting,
+  type SetupState,
+  type Shape,
+  type Track,
 } from "./real-app.ts";
 
 export type { App } from "./real-app.ts";
@@ -334,7 +336,7 @@ export function createFakeApp({
         ...{ engine: "hyperframes", id, name, seconds },
       }));
     },
-    async addGraphic(template, trackId, start) {
+    async addGraphic(template, trackId, start, newTrack) {
       const { now } = opened();
       const from = TEMPLATES.find(({ id }) => id === template);
       if (!from) throw new Error("There is no such graphic to start from.");
@@ -350,11 +352,11 @@ export function createFakeApp({
       const source = { type: "graphic" as const, graphicId: graphic.id };
       const clip = { id: crypto.randomUUID(), source, start, length, fadeOut: 12 };
       const label = `Add ${from.name.toLowerCase()}`;
+      if (newTrack && newTrack.track.id !== trackId) throw new Error(NOT_MADE);
       const withIt = { ...now, graphics: [...now.graphics, graphic] };
-      return take(
-        label,
-        applyEdits(withIt, { label, edits: [{ type: "addClip", trackId, clip }] }),
-      );
+      const edits: Edit[] = [{ type: "addClip", trackId, clip }];
+      if (newTrack) edits.unshift({ type: "addTrack", ...newTrack });
+      return take(label, applyEdits(withIt, { label, edits }));
     },
     async copyGraphic(graphicId) {
       const { now } = opened();
