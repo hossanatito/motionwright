@@ -324,6 +324,30 @@ impl CurrentProject {
     }
 }
 
+/// For the tests of other groups.
+#[cfg(test)]
+impl CurrentProject {
+    /// One in a test's own folder, with a new project of this frame rate open. Nobody hears of
+    /// its changes.
+    pub(super) fn open_for_test(folder: &Path, frame_rate: mw_project::FrameRate) -> Self {
+        struct Nobody;
+        impl Window for Nobody {
+            fn project_changed(&self, _: ProjectState) {}
+            fn save_changed(&self, _: SaveStatus) {}
+        }
+        let recent = folder.join("app").join("recent.json");
+        let current = Self::new(Nobody, folder.join("MotionWright"), recent);
+        let made = current.create("Film", Shape::Wide).unwrap();
+        current.close().unwrap();
+        let file = Path::new(&made.folder).join("motionwright.json");
+        let mut project = mw_project::parse_project(&fs::read_to_string(&file).unwrap()).unwrap();
+        project.frame_rate = frame_rate;
+        fs::write(&file, serde_json::to_string(&project).unwrap()).unwrap();
+        current.open(Path::new(&made.folder)).unwrap();
+        current
+    }
+}
+
 /// The list of recent projects is only a convenience, so nothing stops when it cannot be
 /// written.
 fn log_failure(written: std::io::Result<()>) {
@@ -500,14 +524,12 @@ impl ProjectHandle {
 
 /// The folder of a graphic that is being made. Unless the graphic is added in the end, the
 /// folder is deleted with everything in it, so nobody else has to delete it, or may.
-#[allow(dead_code, reason = "the graphics commands use it")]
 pub struct NewGraphic {
     project: ProjectHandle,
     folder: PathBuf,
     is_added: bool,
 }
 
-#[allow(dead_code, reason = "the graphics commands use it")]
 impl NewGraphic {
     /// The full path of the folder.
     pub fn folder(&self) -> &Path {

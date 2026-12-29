@@ -1937,6 +1937,7 @@ dependencies = [
  "time",
  "tokio",
  "tokio-util",
+ "uuid",
  "zip",
 ]
 

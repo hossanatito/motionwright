@@ -23,6 +23,7 @@ tauri-specta = { version = "=2.0.0-rc.30", features = ["derive", "typescript"] }
 time = { version = "0.3.55", features = ["formatting"] }
 tokio = { workspace = true, features = ["macros", "sync", "time"] }
 tokio-util.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 sha2 = "0.11.3"

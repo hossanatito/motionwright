@@ -9,6 +9,7 @@ use tauri::Wry;
 
 pub mod app;
 pub mod edits;
+pub mod engines;
 pub mod export;
 pub mod graphics;
 pub mod media;
@@ -26,6 +27,7 @@ pub fn prepare(mut builder: tauri::Builder<Wry>) -> tauri::Builder<Wry> {
         project::prepare,
         setup::prepare,
         quit::prepare,
+        engines::prepare,
         graphics::prepare,
         media::prepare,
         preview::prepare,

@@ -98,7 +98,6 @@ fn named_tools(named: &[(&str, Option<PathBuf>); 3]) -> Result<Tools, String> {
 }
 
 /// What the other commands ask for.
-#[allow(dead_code, reason = "the commands that ask are still to come")]
 impl Programs {
     /// The running helper, after waiting for one that is starting. It fails if the helper could
     /// not be started.
@@ -120,6 +119,7 @@ impl Programs {
 
     /// Where Chrome and FFmpeg are, once they are ready. That can take until the user has them
     /// downloaded, so this is for work in the background and not for a command.
+    #[allow(dead_code, reason = "the media commands use it")]
     pub async fn tools_when_ready(&self) -> Tools {
         let mut now = self.now.subscribe();
         loop {
