@@ -223,6 +223,28 @@ Graphics tracks and footage tracks both hold graphics, videos and images; which 
 - The two clips may **overlap** by exactly `length` frames. Their sounds then crossfade linearly: over an overlap of `n` frames, at frame `i`, counted from 0 at the later clip's start, the new clip's sound is at `i / n` and the old one's at `1 − i / n`, on top of their volumes and fades.
 - Or they may only **touch**, the earlier one ending on the frame where the later one starts. The old clip's last frame is then held under the matte, and the new clip's sound starts at once.
 
+### Cases to test against
+
+`docs/agreements/fixtures/timing.json` holds worked cases of "How a clip plays" and of a transition's sound. The preview and the export are both tested against it, so they cannot disagree. It is a list; each case has:
+
+| Field | Meaning |
+| --- | --- |
+| `about` | What the case shows |
+| `clip` | A clip, with every field written |
+| `timelineFrame` | A frame of the timeline inside the clip, counted from the timeline's start and not the clip's |
+| `sourceFrame` | The source frame by the sum above. It may lie past the end of a graphic |
+| `opacity` | What the fades leave of the picture, 0 to 1 |
+| `volume` | The clip's volume times its fades, 0 to 2 |
+
+These follow from the clip alone. Two kinds of case say more, because more than the clip is needed:
+
+| Field | Only when | Meaning |
+| --- | --- | --- |
+| `sourceLength`, `shownFrame` | The clip shows a graphic | The graphic's length, and the frame of it that is seen: `sourceFrame`, or the last frame once that is past the end |
+| `neighbour`, `mixedVolume` | The clip has a transition, or is under one | The other clip on the track, and `volume` once the crossfade is taken into account |
+
+Compare opacities and volumes with a small allowance, such as 0.000001, because decimals are not exact.
+
 ### A media item
 
 | Field | Type | Meaning |

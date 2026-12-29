@@ -1,0 +1,1006 @@
+[
+  {
+    "about": "A plain clip shows the source's first frame where it starts",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 30,
+      "length": 60,
+      "trimStart": 0,
+      "speedPercent": 100,
+      "volumePercent": 100,
+      "fadeIn": 0,
+      "fadeOut": 0,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "timelineFrame": 30,
+    "sourceFrame": 0,
+    "opacity": 1,
+    "volume": 1
+  },
+  {
+    "about": "The last frame of a plain clip is its length less 1",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 30,
+      "length": 60,
+      "trimStart": 0,
+      "speedPercent": 100,
+      "volumePercent": 100,
+      "fadeIn": 0,
+      "fadeOut": 0,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "timelineFrame": 89,
+    "sourceFrame": 59,
+    "opacity": 1,
+    "volume": 1
+  },
+  {
+    "about": "A trimmed clip starts inside its source",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 0,
+      "length": 90,
+      "trimStart": 15,
+      "speedPercent": 100,
+      "volumePercent": 80,
+      "fadeIn": 0,
+      "fadeOut": 0,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "timelineFrame": 0,
+    "sourceFrame": 15,
+    "opacity": 1,
+    "volume": 0.8
+  },
+  {
+    "about": "A trimmed clip goes on from there",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 0,
+      "length": 90,
+      "trimStart": 15,
+      "speedPercent": 100,
+      "volumePercent": 80,
+      "fadeIn": 0,
+      "fadeOut": 0,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "timelineFrame": 40,
+    "sourceFrame": 55,
+    "opacity": 1,
+    "volume": 0.8
+  },
+  {
+    "about": "The trim is not multiplied by the speed",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 0,
+      "length": 60,
+      "trimStart": 30,
+      "speedPercent": 200,
+      "volumePercent": 100,
+      "fadeIn": 0,
+      "fadeOut": 0,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "timelineFrame": 0,
+    "sourceFrame": 30,
+    "opacity": 1,
+    "volume": 1
+  },
+  {
+    "about": "At 200% the source moves two frames for each one on the timeline",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 0,
+      "length": 60,
+      "trimStart": 30,
+      "speedPercent": 200,
+      "volumePercent": 100,
+      "fadeIn": 0,
+      "fadeOut": 0,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "timelineFrame": 59,
+    "sourceFrame": 148,
+    "opacity": 1,
+    "volume": 1
+  },
+  {
+    "about": "At 10%, the slowest, one source frame lasts ten frames",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 0,
+      "length": 100,
+      "trimStart": 0,
+      "speedPercent": 10,
+      "volumePercent": 100,
+      "fadeIn": 0,
+      "fadeOut": 0,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "timelineFrame": 9,
+    "sourceFrame": 0,
+    "opacity": 1,
+    "volume": 1
+  },
+  {
+    "about": "At 10%, the next source frame comes on the tenth",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 0,
+      "length": 100,
+      "trimStart": 0,
+      "speedPercent": 10,
+      "volumePercent": 100,
+      "fadeIn": 0,
+      "fadeOut": 0,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "timelineFrame": 10,
+    "sourceFrame": 1,
+    "opacity": 1,
+    "volume": 1
+  },
+  {
+    "about": "Slow footage",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 100,
+      "length": 60,
+      "trimStart": 0,
+      "speedPercent": 50,
+      "volumePercent": 100,
+      "fadeIn": 0,
+      "fadeOut": 0,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "timelineFrame": 103,
+    "sourceFrame": 1,
+    "opacity": 1,
+    "volume": 1
+  },
+  {
+    "about": "0.29 times 100 is a little under 29 in floating point: work in whole numbers",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 0,
+      "length": 200,
+      "trimStart": 0,
+      "speedPercent": 29,
+      "volumePercent": 100,
+      "fadeIn": 0,
+      "fadeOut": 0,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "timelineFrame": 100,
+    "sourceFrame": 29,
+    "opacity": 1,
+    "volume": 1
+  },
+  {
+    "about": "At 150% half frames are rounded down: 10 + 46.5",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 30,
+      "length": 90,
+      "trimStart": 10,
+      "speedPercent": 150,
+      "volumePercent": 100,
+      "fadeIn": 0,
+      "fadeOut": 0,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "timelineFrame": 61,
+    "sourceFrame": 56,
+    "opacity": 1,
+    "volume": 1
+  },
+  {
+    "about": "At 333%: 7 + 33.3",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 0,
+      "length": 60,
+      "trimStart": 7,
+      "speedPercent": 333,
+      "volumePercent": 100,
+      "fadeIn": 0,
+      "fadeOut": 0,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "timelineFrame": 10,
+    "sourceFrame": 40,
+    "opacity": 1,
+    "volume": 1
+  },
+  {
+    "about": "At 1000%, the fastest",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 5,
+      "length": 30,
+      "trimStart": 0,
+      "speedPercent": 1000,
+      "volumePercent": 100,
+      "fadeIn": 0,
+      "fadeOut": 0,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "timelineFrame": 34,
+    "sourceFrame": 290,
+    "opacity": 1,
+    "volume": 1
+  },
+  {
+    "about": "Frame times speed is more than 32 bits hold",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 0,
+      "length": 5000000,
+      "trimStart": 0,
+      "speedPercent": 1000,
+      "volumePercent": 100,
+      "fadeIn": 0,
+      "fadeOut": 0,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "timelineFrame": 4999999,
+    "sourceFrame": 49999990,
+    "opacity": 1,
+    "volume": 1
+  },
+  {
+    "about": "A fade-in starts from nothing",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 20,
+      "length": 60,
+      "trimStart": 0,
+      "speedPercent": 100,
+      "volumePercent": 80,
+      "fadeIn": 10,
+      "fadeOut": 0,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "timelineFrame": 20,
+    "sourceFrame": 0,
+    "opacity": 0,
+    "volume": 0
+  },
+  {
+    "about": "Half-way through a fade-in, on top of the volume",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 20,
+      "length": 60,
+      "trimStart": 0,
+      "speedPercent": 100,
+      "volumePercent": 80,
+      "fadeIn": 10,
+      "fadeOut": 0,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "timelineFrame": 25,
+    "sourceFrame": 5,
+    "opacity": 0.5,
+    "volume": 0.4
+  },
+  {
+    "about": "The last frame of a fade-in",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 20,
+      "length": 60,
+      "trimStart": 0,
+      "speedPercent": 100,
+      "volumePercent": 80,
+      "fadeIn": 10,
+      "fadeOut": 0,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "timelineFrame": 29,
+    "sourceFrame": 9,
+    "opacity": 0.9,
+    "volume": 0.72
+  },
+  {
+    "about": "The first frame after a fade-in",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 20,
+      "length": 60,
+      "trimStart": 0,
+      "speedPercent": 100,
+      "volumePercent": 80,
+      "fadeIn": 10,
+      "fadeOut": 0,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "timelineFrame": 30,
+    "sourceFrame": 10,
+    "opacity": 1,
+    "volume": 0.8
+  },
+  {
+    "about": "The frame a fade-out counts from is still whole",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 10,
+      "length": 60,
+      "trimStart": 0,
+      "speedPercent": 100,
+      "volumePercent": 100,
+      "fadeIn": 0,
+      "fadeOut": 20,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "timelineFrame": 50,
+    "sourceFrame": 40,
+    "opacity": 1,
+    "volume": 1
+  },
+  {
+    "about": "A quarter of the way through a fade-out",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 10,
+      "length": 60,
+      "trimStart": 0,
+      "speedPercent": 100,
+      "volumePercent": 100,
+      "fadeIn": 0,
+      "fadeOut": 20,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "timelineFrame": 55,
+    "sourceFrame": 45,
+    "opacity": 0.75,
+    "volume": 0.75
+  },
+  {
+    "about": "The last frame of a fade-out is not quite nothing",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 10,
+      "length": 60,
+      "trimStart": 0,
+      "speedPercent": 100,
+      "volumePercent": 100,
+      "fadeIn": 0,
+      "fadeOut": 20,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "timelineFrame": 69,
+    "sourceFrame": 59,
+    "opacity": 0.05,
+    "volume": 0.05
+  },
+  {
+    "about": "Two fades that meet, before the middle",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 0,
+      "length": 20,
+      "trimStart": 0,
+      "speedPercent": 100,
+      "volumePercent": 100,
+      "fadeIn": 10,
+      "fadeOut": 10,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "timelineFrame": 9,
+    "sourceFrame": 9,
+    "opacity": 0.9,
+    "volume": 0.9
+  },
+  {
+    "about": "Two fades that meet, in the middle",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 0,
+      "length": 20,
+      "trimStart": 0,
+      "speedPercent": 100,
+      "volumePercent": 100,
+      "fadeIn": 10,
+      "fadeOut": 10,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "timelineFrame": 10,
+    "sourceFrame": 10,
+    "opacity": 1,
+    "volume": 1
+  },
+  {
+    "about": "Two fades that meet, after the middle",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 0,
+      "length": 20,
+      "trimStart": 0,
+      "speedPercent": 100,
+      "volumePercent": 100,
+      "fadeIn": 10,
+      "fadeOut": 10,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "timelineFrame": 11,
+    "sourceFrame": 11,
+    "opacity": 0.9,
+    "volume": 0.9
+  },
+  {
+    "about": "Fades are counted on the timeline, whatever the speed",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 0,
+      "length": 60,
+      "trimStart": 30,
+      "speedPercent": 200,
+      "volumePercent": 100,
+      "fadeIn": 10,
+      "fadeOut": 0,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "timelineFrame": 5,
+    "sourceFrame": 40,
+    "opacity": 0.5,
+    "volume": 0.5
+  },
+  {
+    "about": "Volume goes up to 200% and does not touch the picture",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 0,
+      "length": 60,
+      "trimStart": 0,
+      "speedPercent": 100,
+      "volumePercent": 200,
+      "fadeIn": 10,
+      "fadeOut": 0,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "timelineFrame": 5,
+    "sourceFrame": 5,
+    "opacity": 0.5,
+    "volume": 1
+  },
+  {
+    "about": "A silent clip is still seen",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 0,
+      "length": 60,
+      "trimStart": 0,
+      "speedPercent": 100,
+      "volumePercent": 0,
+      "fadeIn": 0,
+      "fadeOut": 0,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "timelineFrame": 5,
+    "sourceFrame": 5,
+    "opacity": 1,
+    "volume": 0
+  },
+  {
+    "about": "The last frame of a graphic that is shorter than its clip",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "graphic",
+        "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01"
+      },
+      "start": 0,
+      "length": 150,
+      "trimStart": 0,
+      "speedPercent": 100,
+      "volumePercent": 100,
+      "fadeIn": 0,
+      "fadeOut": 12,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "timelineFrame": 89,
+    "sourceFrame": 89,
+    "opacity": 1,
+    "volume": 1,
+    "sourceLength": 90,
+    "shownFrame": 89
+  },
+  {
+    "about": "After it, the graphic holds that frame",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "graphic",
+        "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01"
+      },
+      "start": 0,
+      "length": 150,
+      "trimStart": 0,
+      "speedPercent": 100,
+      "volumePercent": 100,
+      "fadeIn": 0,
+      "fadeOut": 12,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "timelineFrame": 90,
+    "sourceFrame": 90,
+    "opacity": 1,
+    "volume": 1,
+    "sourceLength": 90,
+    "shownFrame": 89
+  },
+  {
+    "about": "A held frame fades out like any other",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "graphic",
+        "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01"
+      },
+      "start": 0,
+      "length": 150,
+      "trimStart": 0,
+      "speedPercent": 100,
+      "volumePercent": 100,
+      "fadeIn": 0,
+      "fadeOut": 12,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "timelineFrame": 144,
+    "sourceFrame": 144,
+    "opacity": 0.5,
+    "volume": 0.5,
+    "sourceLength": 90,
+    "shownFrame": 89
+  },
+  {
+    "about": "At 200% with a trim, just before the graphic ends",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "graphic",
+        "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01"
+      },
+      "start": 0,
+      "length": 60,
+      "trimStart": 30,
+      "speedPercent": 200,
+      "volumePercent": 100,
+      "fadeIn": 0,
+      "fadeOut": 0,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "timelineFrame": 29,
+    "sourceFrame": 88,
+    "opacity": 1,
+    "volume": 1,
+    "sourceLength": 90,
+    "shownFrame": 88
+  },
+  {
+    "about": "At 200% with a trim, just after the graphic ends",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "graphic",
+        "graphicId": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d01"
+      },
+      "start": 0,
+      "length": 60,
+      "trimStart": 30,
+      "speedPercent": 200,
+      "volumePercent": 100,
+      "fadeIn": 0,
+      "fadeOut": 0,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "timelineFrame": 30,
+    "sourceFrame": 90,
+    "opacity": 1,
+    "volume": 1,
+    "sourceLength": 90,
+    "shownFrame": 89
+  },
+  {
+    "about": "The earlier of two clips, just before they overlap",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 0,
+      "length": 90,
+      "trimStart": 15,
+      "speedPercent": 100,
+      "volumePercent": 80,
+      "fadeIn": 0,
+      "fadeOut": 0,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "timelineFrame": 74,
+    "sourceFrame": 89,
+    "opacity": 1,
+    "volume": 0.8,
+    "neighbour": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a02",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 75,
+      "length": 75,
+      "trimStart": 0,
+      "speedPercent": 100,
+      "volumePercent": 100,
+      "fadeIn": 0,
+      "fadeOut": 0,
+      "fit": "cover",
+      "transitionIn": {
+        "matte": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d02",
+        "length": 15
+      }
+    },
+    "mixedVolume": 0.8
+  },
+  {
+    "about": "The later clip's sound starts from nothing where they overlap",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a02",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 75,
+      "length": 75,
+      "trimStart": 0,
+      "speedPercent": 100,
+      "volumePercent": 100,
+      "fadeIn": 0,
+      "fadeOut": 0,
+      "fit": "cover",
+      "transitionIn": {
+        "matte": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d02",
+        "length": 15
+      }
+    },
+    "timelineFrame": 75,
+    "sourceFrame": 0,
+    "opacity": 1,
+    "volume": 1,
+    "neighbour": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 0,
+      "length": 90,
+      "trimStart": 15,
+      "speedPercent": 100,
+      "volumePercent": 80,
+      "fadeIn": 0,
+      "fadeOut": 0,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "mixedVolume": 0
+  },
+  {
+    "about": "The earlier clip's sound, 3 of 15 frames into the overlap: 0.8 of its own 0.8",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 0,
+      "length": 90,
+      "trimStart": 15,
+      "speedPercent": 100,
+      "volumePercent": 80,
+      "fadeIn": 0,
+      "fadeOut": 0,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "timelineFrame": 78,
+    "sourceFrame": 93,
+    "opacity": 1,
+    "volume": 0.8,
+    "neighbour": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a02",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 75,
+      "length": 75,
+      "trimStart": 0,
+      "speedPercent": 100,
+      "volumePercent": 100,
+      "fadeIn": 0,
+      "fadeOut": 0,
+      "fit": "cover",
+      "transitionIn": {
+        "matte": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d02",
+        "length": 15
+      }
+    },
+    "mixedVolume": 0.64
+  },
+  {
+    "about": "The later clip's sound at the same moment",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a02",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 75,
+      "length": 75,
+      "trimStart": 0,
+      "speedPercent": 100,
+      "volumePercent": 100,
+      "fadeIn": 0,
+      "fadeOut": 0,
+      "fit": "cover",
+      "transitionIn": {
+        "matte": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d02",
+        "length": 15
+      }
+    },
+    "timelineFrame": 78,
+    "sourceFrame": 3,
+    "opacity": 1,
+    "volume": 1,
+    "neighbour": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 0,
+      "length": 90,
+      "trimStart": 15,
+      "speedPercent": 100,
+      "volumePercent": 80,
+      "fadeIn": 0,
+      "fadeOut": 0,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "mixedVolume": 0.2
+  },
+  {
+    "about": "The later clip alone, after the overlap",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a02",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 75,
+      "length": 75,
+      "trimStart": 0,
+      "speedPercent": 100,
+      "volumePercent": 100,
+      "fadeIn": 0,
+      "fadeOut": 0,
+      "fit": "cover",
+      "transitionIn": {
+        "matte": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d02",
+        "length": 15
+      }
+    },
+    "timelineFrame": 90,
+    "sourceFrame": 15,
+    "opacity": 1,
+    "volume": 1,
+    "neighbour": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 0,
+      "length": 90,
+      "trimStart": 15,
+      "speedPercent": 100,
+      "volumePercent": 80,
+      "fadeIn": 0,
+      "fadeOut": 0,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "mixedVolume": 1
+  },
+  {
+    "about": "Two clips that only touch do not mix: the later one's sound starts at once",
+    "clip": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a02",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 90,
+      "length": 60,
+      "trimStart": 0,
+      "speedPercent": 100,
+      "volumePercent": 100,
+      "fadeIn": 0,
+      "fadeOut": 0,
+      "fit": "cover",
+      "transitionIn": {
+        "matte": "6ab05ba7-8f5d-4290-8eac-5e9e8bef6d02",
+        "length": 15
+      }
+    },
+    "timelineFrame": 90,
+    "sourceFrame": 0,
+    "opacity": 1,
+    "volume": 1,
+    "neighbour": {
+      "id": "3d8b2e74-5c2a-4f6d-9b79-2b6b5ebc3a01",
+      "source": {
+        "type": "media",
+        "mediaId": "5faf4a96-7e4c-418f-9d9b-4d8d7ade5c01"
+      },
+      "start": 0,
+      "length": 90,
+      "trimStart": 15,
+      "speedPercent": 100,
+      "volumePercent": 80,
+      "fadeIn": 0,
+      "fadeOut": 0,
+      "fit": "cover",
+      "transitionIn": null
+    },
+    "mixedVolume": 1
+  }
+]
