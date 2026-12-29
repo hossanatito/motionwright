@@ -47,8 +47,8 @@
     border: 1px solid CanvasText;
   }
   .export-sizes label:has(:checked) {
-    border-color: Highlight;
-    outline: 2px solid Highlight;
+    padding: 6px 9px;
+    border-width: 4px;
   }
   .export-sizes label:has(:focus-visible) {
     outline: 3px solid CanvasText;

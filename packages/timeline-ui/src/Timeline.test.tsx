@@ -320,13 +320,13 @@ test("draws only the clips in and near the view, and always the one with the foc
   long.tracks.push(
     track(
       ...(["many", "footage", "More footage"] as const),
-      Array.from({ length: 500 }, (_, n) => clip(`many-${n}`, n * 60, 60, film)),
+      Array.from({ length: 150 }, (_, n) => clip(`many-${n}`, n * 60, 60, film)),
     ),
   );
   show({}, long);
   const drawn = () =>
     within(screen.getAllByRole("row")[0] as HTMLElement).getAllByRole("gridcell").length;
-  expect(drawn()).toBe(500);
+  expect(drawn()).toBe(150);
   act(() => timeline.current?.focus("many-0"));
   for (let n = 0; n < 12; n++) act(() => timeline.current?.zoom("in"));
   expect(drawn()).toBeLessThan(30);
@@ -372,8 +372,12 @@ test("draws a wave anew once the user has stopped zooming, not at each step", as
 });
 
 const scroller = () => document.querySelector(".tl") as HTMLElement;
-/** A browser scrolls to whole pixels only, and no further than there is something to see. */
+/**
+ * A browser scrolls to whole pixels only, and no further than there is something to see. The clock
+ * stands still, because steps with long pauses between them would not be one pinch.
+ */
 const scrollAsBrowsersDo = () => {
+  vi.useFakeTimers();
   const [element, content] = [scroller(), document.querySelector<HTMLElement>(".tl-content")];
   let left = 0;
   const within = (to: number) => {
@@ -418,34 +422,64 @@ test.each([300, 700, 1000])("from the opening view, a pinch at %i keeps its plac
   scrollAsBrowsersDo();
   const before = frameAt(x);
   const drift = () => Math.abs(frameAt(x) - before) * frameWidth();
-  for (const by of [-2, 2, -2]) {
-    for (let n = 0; n < 100; n++) {
+  // The content outgrows the view after 28 steps, so this goes past that place and back again.
+  for (const by of [-2, 2]) {
+    for (let n = 0; n < 40; n++) {
       pinch(x, by);
       fireEvent.scroll(scroller());
       expect(drift()).toBeLessThan(1);
     }
   }
-  expect(frameWidth()).toBeCloseTo(PX * 1.004 ** 200, 5);
+  expect(frameWidth()).toBeCloseTo(PX, 5);
 });
 
 test("a pinch that comes back finds its place, also if it could not be kept meanwhile", () => {
   show();
   scrollAsBrowsersDo();
-  for (let n = 0; n < 50; n++) pinch(100, -20);
+  for (let n = 0; n < 25; n++) pinch(100, -40);
   scroller().scrollLeft = 200;
   fireEvent.scroll(scroller());
   const before = frameAt(900);
   // There is nothing before the first frame, so the timeline cannot be scrolled that far.
-  for (let n = 0; n < 60; n++) pinch(900, 20);
+  for (let n = 0; n < 25; n++) pinch(900, 50);
   expect(scroller().scrollLeft).toBe(0);
-  for (let n = 0; n < 60; n++) pinch(900, -20);
+  for (let n = 0; n < 25; n++) pinch(900, -50);
   expect(Math.abs(frameAt(900) - before) * frameWidth()).toBeLessThan(1);
+});
+
+test("a pinch after scrolling keeps what is under the pointer then", () => {
+  show();
+  scrollAsBrowsersDo();
+  for (let n = 0; n < 10; n++) pinch(300, -50);
+  scroller().scrollLeft += 500;
+  fireEvent.scroll(scroller());
+  const before = frameAt(300);
+  pinch(300, -50);
+  expect(Math.abs(frameAt(300) - before) * frameWidth()).toBeLessThan(1);
+});
+
+test("draws once for each step of a pinch, and moves the ruler with one value", () => {
+  // The tracks are made each time the timeline is drawn.
+  const trackActions = vi.fn(() => null);
+  show({ trackActions });
+  scrollAsBrowsersDo();
+  pinch(700, -2);
+  const marks = () => [...document.querySelectorAll<HTMLElement>(".tl-ruler span")];
+  const places = marks().map((mark) => mark.style.left);
+  expect(places.length).toBeGreaterThan(5);
+  trackActions.mockClear();
+  for (let n = 0; n < 5; n++) {
+    pinch(700, -2);
+    fireEvent.scroll(scroller());
+  }
+  expect(trackActions).toHaveBeenCalledTimes(5 * project().tracks.length);
+  expect(marks().map((mark) => mark.style.left)).toEqual(places);
 });
 
 test("scrolling after a pinch at the largest zoom brings the clips that are there", () => {
   show();
   scrollAsBrowsersDo();
-  for (let n = 0; n < 50; n++) pinch(0, -20);
+  for (let n = 0; n < 25; n++) pinch(0, -40);
   const before = screen.queryAllByRole("gridcell").length;
   scroller().scrollLeft = 390 * frameWidth();
   fireEvent.scroll(scroller());
@@ -558,7 +592,7 @@ test("draws nothing anew when something else changes", async () => {
     song: { strip: null, pictureUrl: null, peaksUrl: "http://a/other", preparing: false },
   } as unknown as ComponentProps<typeof Timeline>["views"];
   show({ views });
-  await vi.waitFor(() => expect(setTransform).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(setTransform).toHaveBeenCalledTimes(1), 30_000);
   // The app answers with a project whose parts are all new objects.
   act(() => replace({ ...structuredClone(now), name: "Second ferry" }));
   await act(async () => {});

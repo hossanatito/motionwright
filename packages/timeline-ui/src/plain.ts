@@ -107,9 +107,11 @@ export function drawPlain(
         context.restore();
       }
       if (isSelected) {
+        // In high contrast the frame lies inside, as it does on the clips themselves.
+        const [line, middle] = edge ? [4, 2] : [2, -1];
         context.strokeStyle = accent;
-        context.lineWidth = 2;
-        context.strokeRect(x - 1, y - 1, size + 2, tall + 2);
+        context.lineWidth = line;
+        context.strokeRect(x + middle, y + middle, size - middle * 2, tall - middle * 2);
       }
     }
   }

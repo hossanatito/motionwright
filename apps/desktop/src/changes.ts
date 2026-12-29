@@ -294,23 +294,28 @@ export class Changes {
   // ---- Waiting ----
 
   /**
-   * Sends all that is held back, and waits until it is in the project, but not for long. If
-   * something was refused in the meantime, that counts more than what is still to come.
+   * Sends all that is held back, and waits until it is in the project, but not for long. The user
+   * can go on meanwhile, so it looks again for what is held back before it says that all is done.
+   * If something was refused in the meantime, that counts more than what is still to come.
    */
   async settle(limit = PATIENCE): Promise<Settled> {
     this.letGo();
     const before = this.#refusals.length;
-    if (this.#list.length > 0) {
+    let isLate = false;
+    let wake = () => {};
+    const timer = setTimeout(() => {
+      isLate = true;
+      wake();
+    }, limit);
+    while (this.#list.length > 0 && !isLate) {
       await new Promise<void>((resolve) => {
-        const end = () => {
-          clearTimeout(timer);
-          this.#waitingForAll.delete(end);
-          resolve();
-        };
-        const timer = setTimeout(end, limit);
-        this.#waitingForAll.add(end);
+        wake = resolve;
+        this.#waitingForAll.add(resolve);
       });
+      this.#waitingForAll.delete(wake);
+      if (!isLate) this.letGo();
     }
+    clearTimeout(timer);
     const reason = this.#refusals.slice(before).at(-1);
     if (reason !== undefined) return { state: "refused", reason };
     if (this.#list.length === 0) return { state: "done" };

@@ -135,22 +135,27 @@
     outline: 1px solid CanvasText;
   }
   .swatch:has(:focus-visible) {
-    outline: 3px solid Highlight;
+    outline: 3px solid CanvasText;
   }
   .slider input[type="range"]::-webkit-slider-runnable-track {
     forced-color-adjust: none;
     box-sizing: border-box;
     height: 7px;
     border: 1px solid CanvasText;
-    background: linear-gradient(90deg, Highlight var(--share), Canvas var(--share));
+    background: linear-gradient(90deg, CanvasText var(--share), Canvas var(--share));
   }
   .slider input[type="range"]::-webkit-slider-thumb {
     forced-color-adjust: none;
     height: 15px;
     margin-top: -5px;
     background: CanvasText;
+    /* A gap between the thumb and the half that is filled */
+    box-shadow: 0 0 0 2px Canvas;
   }
   .slider input[type="text"] {
     border: 1px solid ButtonBorder;
+  }
+  .slider input[type="text"]:focus {
+    outline-color: CanvasText;
   }
 }

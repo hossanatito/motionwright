@@ -1,0 +1,102 @@
+// Opens a stage in Chrome, and reads from photographs of it which frames are on the screen.
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { ProjectState } from "../../../apps/desktop/src/real-app.ts";
+import { bundle, openChrome, type Server, serve, type Trouble } from "./browser.ts";
+import { BITS, stripAt } from "./material.ts";
+import type { Answers, Api } from "./page.ts";
+
+export interface Opened {
+  server: Server;
+  /** Runs in the page, with what `page.ts` holds there. */
+  run<Args extends unknown[], Answer>(
+    work: (preview: Api, ...args: Args) => Answer,
+    ...args: Args
+  ): Promise<Awaited<Answer>>;
+  /** Waits until something is so in the page. */
+  until<Args extends unknown[]>(
+    what: string,
+    work: (preview: Api, ...args: Args) => unknown,
+    ...args: Args
+  ): Promise<void>;
+  /** The frame that a layer's strip shows in a photograph, or nothing if it is not to be read. */
+  photograph(...rows: number[]): Promise<(number | undefined)[]>;
+  close(): Promise<void>;
+}
+
+export async function openStage(
+  folder: string,
+  size: { width: number; height: number },
+  { args = [], trouble = {} }: { args?: string[]; trouble?: Trouble } = {},
+): Promise<Opened> {
+  await writeFile(join(folder, "page.js"), await bundle("page"));
+  await writeFile(
+    join(folder, "index.html"),
+    `<!doctype html><meta charset="utf-8"><style>html, body { margin: 0; background: #262626 }</style>
+<div id="stage" style="position:relative;width:${size.width}px;height:${size.height}px"></div>
+<script type="module" src="page.js"></script>`,
+  );
+  const server = await serve(folder, trouble);
+  const browser = await openChrome(args);
+  const page = await browser.newPage();
+  const mistakes: string[] = [];
+  page.on("pageerror", (error) => mistakes.push(String(error)));
+  await page.setViewport(size);
+  await page.goto(`${server.address}/index.html`);
+  await page.waitForFunction("globalThis.preview");
+
+  const run: Opened["run"] = (work, ...args) =>
+    page.evaluate(`(${work})(globalThis.preview, ...${JSON.stringify(args)})`) as never;
+  return {
+    server,
+    run,
+    async until(what, work, ...args) {
+      const giveUp = Date.now() + 20_000;
+      while (!(await run(work as never, ...args))) {
+        if (Date.now() > giveUp) throw new Error(`It did not happen in time: ${what}.`);
+        await new Promise((done) => setTimeout(done, 20));
+      }
+    },
+    async photograph(...rows) {
+      const picture = await page.screenshot({ encoding: "base64", type: "png" });
+      const strips = rows.map((row) => stripAt(size, row));
+      return (await page.evaluate(
+        `(${readStrips})(${JSON.stringify([picture, strips, BITS])})`,
+      )) as (number | undefined)[];
+    },
+    async close() {
+      await browser.close();
+      await server.close();
+      if (mistakes.length > 0) throw new Error(`The page made mistakes: ${mistakes.join("\n")}`);
+    },
+  };
+}
+
+/** Runs in the page. */
+async function readStrips([picture, strips, bits]: [string, ReturnType<typeof stripAt>[], number]) {
+  const bytes = Uint8Array.from(atob(picture), (letter) => letter.charCodeAt(0));
+  const image = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+  const canvas = new OffscreenCanvas(image.width, image.height);
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("There is no canvas.");
+  context.drawImage(image, 0, 0);
+  return strips.map(({ x, y, square }) => {
+    const squares = Array.from({ length: bits + 2 }, (_, index) => {
+      const middle = [x + (index + 0.5) * square, y + square / 2] as const;
+      const [red = 0] = context.getImageData(
+        Math.round(middle[0]),
+        Math.round(middle[1]),
+        1,
+        1,
+      ).data;
+      return red > 170 ? 1 : red < 85 ? 0 : undefined;
+    });
+    if (squares[0] !== 1 || squares.at(-1) !== 0 || squares.includes(undefined)) return null;
+    return squares.slice(1, -1).reduce<number>((frame, bit) => frame * 2 + (bit ?? 0), 0);
+  });
+}
+
+export const media = (address: string, names: string[]): Answers["views"] =>
+  Object.fromEntries(names.map((name) => [name, { videoUrl: `${address}/${name}.mp4` }]));
+
+export type { ProjectState };

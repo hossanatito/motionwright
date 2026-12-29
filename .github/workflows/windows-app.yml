@@ -94,6 +94,14 @@ jobs:
           node apps/desktop/scripts/smoke.mjs $env:INSTALLED_APP
           --devtools-port 9222 --screenshots windows-checks/installed
 
+      # The app looks at each new graphic with Chrome. The runner has one.
+      - name: Let a graphic that means harm loose in the app's window
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 10
+        run: |
+          $env:MW_CHROME_PATH = "$env:ProgramFiles\Google\Chrome\Application\chrome.exe"
+          node packages/preview-clock/safety/window.ts target/release/MotionWright.exe --devtools-port 9222
+
       - name: Attach the installer
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         uses: actions/upload-artifact@v7

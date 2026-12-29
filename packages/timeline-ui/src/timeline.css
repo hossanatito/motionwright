@@ -369,7 +369,9 @@
   background: var(--accent);
 }
 
-/* High contrast: the system has a few colours of its own, and no backgrounds or shadows. */
+/* High contrast: the system has a few colours of its own, and no backgrounds or shadows. Which ones
+   is up to the user. Only CanvasText on Canvas is sure to be clear; Highlight can look like either
+   of them. So each mark has a shape of its own, in CanvasText with Canvas beside it. */
 @media (forced-colors: active) {
   .tl {
     --graphic: Canvas;
@@ -377,37 +379,72 @@
     --missing: Canvas;
     --sound: Canvas;
     --on-clip: CanvasText;
-    --accent: Highlight;
+    --accent: CanvasText;
     --problem: CanvasText;
     --clip-edge: CanvasText;
   }
   .tl-clip {
     border: 1px solid CanvasText;
   }
-  .tl-clip[aria-selected="true"] {
-    border: 3px solid Highlight;
-  }
+  /* The focus is a second line inside, apart from the edge. */
   .tl-clip:focus-visible {
-    outline: 2px dashed CanvasText;
-    outline-offset: -8px;
+    outline: 0;
+  }
+  .tl-clip:focus-visible::before {
+    position: absolute;
+    z-index: 1;
+    inset: 5px min(5px, 25%);
+    border: 2px solid CanvasText;
+    outline: 2px solid Canvas;
+    pointer-events: none;
+    content: "";
+  }
+  /* With its edge, a frame of 4 pixels. As an outline it leaves the words where they are. */
+  .tl-clip[aria-selected="true"] {
+    outline: 3px solid CanvasText;
+    outline-offset: -4px;
+  }
+  /* An outline is drawn below what has a place of its own, but above what lies deeper. */
+  .tl-clip canvas {
+    z-index: -1;
+  }
+  /* What a track that is off fades is what the clips show, not the marks on them. */
+  .is-off .tl-clip {
+    opacity: 1;
+  }
+  .is-off .tl-clip > * {
+    opacity: 0.4;
   }
   .tl-edge:hover {
-    border-inline: 2px solid Highlight;
+    border-inline: 2px solid CanvasText;
+    background: Canvas;
+    opacity: 1;
   }
   .tl-gap button {
     border: 1px solid ButtonBorder;
   }
+  .tl-gap button:focus-visible {
+    outline-color: CanvasText;
+  }
+  /* The names lie on pictures. */
+  .tl-video .tl-name {
+    background: Canvas;
+  }
   .tl-waiting.is-ghost {
-    border: 2px dashed Highlight;
+    border: 3px dashed CanvasText;
+    background: Canvas;
   }
   [data-tone="problem"]::after {
     height: 0;
     border-top: 3px double CanvasText;
   }
+  [data-tone="problem"][aria-selected="true"]::after {
+    top: 5px;
+  }
   .tl-playhead,
   .tl-playhead i {
     forced-color-adjust: none;
-    background: Highlight;
+    background: CanvasText;
   }
   /* Its edge keeps it apart from pictures that are as light or as dark as it is. */
   .tl-playhead {
@@ -418,5 +455,6 @@
     width: 0;
     background: none;
     border-left: 2px dashed CanvasText;
+    outline: 1px solid Canvas;
   }
 }

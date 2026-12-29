@@ -273,17 +273,17 @@ async fn fill(
 }
 
 /// Asks an engine to work on a project's files.
-struct Work<'a> {
-    helper: &'a Helper,
-    closed: CancellationToken,
-    engine: &'a str,
-    context: Value,
+pub(super) struct Work<'a> {
+    pub helper: &'a Helper,
+    pub closed: CancellationToken,
+    pub engine: &'a str,
+    pub context: Value,
 }
 
 impl Work<'_> {
     /// Stops the work if the project closes. Once this has answered, the engine uses the files
     /// no more, so that they can be deleted.
-    async fn ask(&self, method: &str, request: Value) -> Result<Value, String> {
+    pub async fn ask(&self, method: &str, request: Value) -> Result<Value, String> {
         let params = json!({ "engine": self.engine, "ctx": self.context, "request": request });
         let mut job = self.helper.job(method, params);
         let is_closed = loop {
@@ -314,7 +314,7 @@ fn told(method: &str, error: &HelperError) -> String {
 }
 
 /// What an engine says can quote the user's project, which the log may not hold.
-fn for_the_log(error: &HelperError) -> String {
+pub(super) fn for_the_log(error: &HelperError) -> String {
     match error {
         HelperError::Remote { code, .. } => format!("it was refused with code {code}"),
         HelperError::Stopped { code, .. } => format!("the helper ended with code {code:?}"),
@@ -323,7 +323,7 @@ fn for_the_log(error: &HelperError) -> String {
     }
 }
 
-fn for_the_user(error: &HelperError) -> String {
+pub(super) fn for_the_user(error: &HelperError) -> String {
     match error {
         // Engines answer with a sentence for the user.
         HelperError::Remote { message, .. } => message.clone(),

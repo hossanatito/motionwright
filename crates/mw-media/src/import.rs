@@ -211,7 +211,7 @@ async fn rooms(
 /// How many bytes a file and what is made of it take.
 fn needed_for(library: &impl Library, probe: &Probe, file: &Path) -> Result<u64, MediaError> {
     let size = fs::metadata(file).map_err(MediaError::reading)?.len();
-    let made = expected_bytes(probe, size, library.document().project.frame_rate);
+    let made = expected_bytes(file, probe, size, library.document().project.frame_rate);
     Ok(size + made)
 }
 
