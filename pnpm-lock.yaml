@@ -121,10 +121,23 @@ importers:
         version: 0.28.2
 
   packages/preview-clock:
+    dependencies:
+      '@motionwright/engine-api':
+        specifier: workspace:*
+        version: link:../engine-api
     devDependencies:
+      '@types/node':
+        specifier: ^22.20.8
+        version: 22.20.8
+      esbuild:
+        specifier: ^0.28.2
+        version: 0.28.2
       jsdom:
         specifier: ^31.3.0
         version: 31.3.0
+      puppeteer-core:
+        specifier: ^26.3.0
+        version: 26.3.0
 
   packages/timeline-ui:
     dependencies:

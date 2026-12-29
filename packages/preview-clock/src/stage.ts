@@ -1,4 +1,22 @@
-import type { App, ClipId, ProjectState } from "../../../apps/desktop/src/real-app.ts";
+// The preview itself: it draws the clips near the playhead into an element, plays their sound, and
+// moves the playhead by the one clock that all of them follow.
+import type {
+  App,
+  Clip,
+  ClipId,
+  GraphicId,
+  MediaId,
+  ProjectState,
+} from "../../../apps/desktop/src/real-app.ts";
+import { FileAnswers, GraphicAnswers } from "./answers.ts";
+import { PlayClock } from "./clock.ts";
+import { GraphicLayer, type Layer, MediaLayer, type Moment } from "./layers.ts";
+import { LIVE_GRAPHICS } from "./playback.ts";
+import { keepFullRefresh, RefreshRate } from "./refresh.ts";
+import { clipsNear, covers, endOf, levels, type NearClip } from "./schedule.ts";
+import { LEAD_SECONDS, SoundOutput } from "./sound.ts";
+import { Sounds } from "./sounds.ts";
+import type { Steering } from "./steering.ts";
 
 /** The part of the app that the preview uses. */
 export type PreviewSource = Pick<
@@ -43,68 +61,392 @@ export interface Stage {
   close(): void;
 }
 
-/** A stand-in that keeps time with a timer, and draws and plays nothing. */
-export function createStage(_element: HTMLElement, _app: PreviewSource): Stage {
+/** How often the sound is seen to, and all that must go on while the window is not drawn. */
+const TICK_MS = 250;
+/** While it plays, the clips that come next are loaded this far apart. */
+const LOAD_EVERY_MS = 150;
+/** Without a sound output by then, the project plays without sound until there is one. */
+const OUTPUT_LIMIT_MS = 600;
+
+const NO_TRANSITION =
+  "The preview shows this transition as a cut. The exported video has the transition.";
+
+/** What plays now. The clock is missing for the moment that the sound output needs to wake up. */
+interface Run {
+  from: number;
+  askedAt: number;
+  clock?: PlayClock;
+}
+
+export function createStage(element: HTMLElement, app: PreviewSource): Stage {
+  return makeStage(element, app, { liveGraphics: LIVE_GRAPHICS });
+}
+
+export function makeStage(
+  element: HTMLElement,
+  app: PreviewSource,
+  { liveGraphics }: { liveGraphics: boolean },
+): Stage {
+  let state: ProjectState | undefined;
   let framesPerSecond = 30;
   /** Where the last clip ends. */
   let end = 0;
   let frame = 0;
-  let timer: ReturnType<typeof setInterval> | undefined;
-  /** The moment at which frame 0 would have been showing. */
-  let zero = 0;
+  let run: Run | undefined;
+  let isClosed = false;
+  let nextDraw = 0;
+  let endPulse: (() => void) | undefined;
+  let sounds: Sounds | undefined;
+  const layers = new Map<string, Layer>();
+  let lastDrawn = 0;
+  /** What was last told of clips that have a problem. */
+  const messages = new Map<ClipId, string>();
   const listeners = new Map<keyof StageEvents, Set<(payload: never) => void>>();
+
+  const picture = document.createElement("div");
+  const words = document.createElement("div");
+  picture.style.cssText =
+    "position:absolute;transform-origin:0 0;overflow:hidden;background:#000;contain:strict";
+  words.style.cssText =
+    "position:absolute;left:0;right:0;bottom:0;display:grid;gap:4px;padding:8px;" +
+    "justify-items:start;pointer-events:none;font:13px/1.4 'IBM Plex Sans',sans-serif";
+  element.append(picture, words);
 
   const tell = <Name extends keyof StageEvents>(event: Name, payload: StageEvents[Name]) => {
     for (const listener of [...(listeners.get(event) ?? [])]) listener(payload as never);
   };
+
+  // ---- What is on the stage ----
+
+  const redraw = () => {
+    if (nextDraw !== 0 || isClosed) return;
+    nextDraw = requestAnimationFrame((at) => {
+      nextDraw = 0;
+      const now = performance.now();
+      if (run) {
+        shared.refresh.saw(at);
+        advance(now);
+        // It may have come to the end.
+        if (run) redraw();
+        else draw(now);
+      } else draw(now);
+    });
+  };
+  const files = new FileAnswers(app, redraw);
+  const graphics = new GraphicAnswers(app, redraw);
+  const shared = {
+    framesPerSecond,
+    refresh: new RefreshRate(),
+    group: new Set<Steering>(),
+    onChange: redraw,
+  };
+
+  // Nothing is listened to before there is something to show.
+  let stops: Promise<(() => void) | undefined>[] | undefined;
+  const listen = () => {
+    stops ??= [
+      app.onMediaViewChanged(({ mediaId }) => {
+        files.changed(mediaId);
+        sounds?.changed(mediaId);
+        redraw();
+      }),
+      app.onGraphicRendered(({ graphicId, key, url }) => graphics.rendered(graphicId, key, url)),
+      app.onGraphicFailed(({ graphicId, key, reason }) => graphics.failed(graphicId, key, reason)),
+      // If listening was refused, there is nothing to stop.
+    ].map((listening) => listening.catch(() => undefined));
+  };
+
+  const makeLayer = ({ source }: Clip): Layer | undefined => {
+    if (source.type === "media") {
+      const item = state?.project.media.find(({ id }) => id === source.mediaId);
+      if (!item || item.kind === "audio") return undefined;
+      return new MediaLayer(item, () => files.get(item.id), shared);
+    }
+    const first = graphicOf(source.graphicId);
+    if (!first) return undefined;
+    let newest = first;
+    const latest = () => {
+      newest = graphicOf(first.id) ?? newest;
+      return newest;
+    };
+    const answer = () => {
+      const { width, height } = sizeOf(state);
+      const { num, den } = state?.project.frameRate ?? { num: 30, den: 1 };
+      return graphics.get(latest(), { width, height, rate: `${num}/${den}` });
+    };
+    return new GraphicLayer(latest, answer, shared, liveGraphics);
+  };
+  const graphicOf = (graphicId: GraphicId) => state?.graphics.find(({ id }) => id === graphicId);
+
+  /** What makes a layer another one, and not the same one changed. */
+  const nameOf = (clip: Clip) => JSON.stringify([state?.folder, clip.id, clip.source]);
+
+  /** Brings the stage up to where the playhead is. */
+  const draw = (now: number, position?: number) => {
+    if (!state || isClosed) return;
+    lastDrawn = now;
+    const near = clipsNear(state.project, frame);
+    if (near.length > 0) listen();
+    sizeUp();
+
+    const seen = near.filter(({ trackIndex }) => isSeen(trackIndex));
+    const names = new Set(seen.map(({ clip }) => nameOf(clip)));
+    for (const [name, layer] of layers) {
+      if (names.has(name)) continue;
+      layer.close();
+      layers.delete(name);
+    }
+    const moment: Moment = { now, frame };
+    // Until the sound is heard, the first frame stands.
+    const early = framesPerSecond / shared.refresh.hz / 2;
+    if (run && position !== undefined && position >= run.from - early) moment.position = position;
+    // The first track is at the back, and the later of two clips in front.
+    seen.sort((a, b) => a.trackIndex - b.trackIndex || a.clip.start - b.clip.start);
+    for (const [index, one] of seen.entries()) {
+      const layer = layerOf(one, now);
+      if (!layer) continue;
+      const { clip } = one;
+      const isCovered = covers(clip, frame);
+      const { style } = layer.element;
+      style.zIndex = String(index);
+      style.visibility = isCovered ? "visible" : "hidden";
+      style.opacity = String(isCovered ? levels(clip, frame).opacity : 1);
+      layer.update(clip, moment);
+    }
+    files.keepOnly(new Set(seen.flatMap(({ clip }) => mediaIdOf(clip))));
+    graphics.keepOnly(new Set(seen.flatMap(({ clip }) => graphicIdOf(clip))));
+    writeWords(near, now);
+  };
+
+  const isSeen = (trackIndex: number) => {
+    const track = state?.project.tracks[trackIndex];
+    return track !== undefined && track.kind !== "sound" && !track.hidden;
+  };
+
+  let lastMade = Number.NEGATIVE_INFINITY;
+  const layerOf = ({ clip }: NearClip, now: number): Layer | undefined => {
+    const name = nameOf(clip);
+    const known = layers.get(name);
+    if (known) return known;
+    // To load several at once would hold up what plays. There is time: they are not seen yet.
+    if (run && !covers(clip, frame) && now - lastMade < LOAD_EVERY_MS) return undefined;
+    lastMade = now;
+    const layer = makeLayer(clip);
+    if (!layer) return undefined;
+    layers.set(name, layer);
+    picture.append(layer.element);
+    return layer;
+  };
+
+  let size = "";
+  const sizeUp = () => {
+    const { width, height } = sizeOf(state);
+    const [across, down] = [element.clientWidth, element.clientHeight];
+    const next = [width, height, across, down].join();
+    if (next === size) return;
+    size = next;
+    const scale = Math.min(across / width, down / height) || 1;
+    const [left, top] = [(across - width * scale) / 2, (down - height * scale) / 2];
+    picture.style.width = `${width}px`;
+    picture.style.height = `${height}px`;
+    picture.style.transform = `translate(${left}px,${top}px) scale(${scale})`;
+  };
+  const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(redraw);
+  observer?.observe(element);
+
+  /** Says on the stage what is wrong with the clips under the playhead, and tells the listeners. */
+  const writeWords = (near: NearClip[], now: number) => {
+    const lines: string[] = [];
+    for (const { clip, trackIndex } of near) {
+      if (!isSeen(trackIndex) && state?.project.tracks[trackIndex]?.muted) continue;
+      const layer = layers.get(nameOf(clip));
+      const problem = layer?.problem ?? missing(clip) ?? sounds?.problemOf(clip);
+      if (problem !== undefined && messages.get(clip.id) !== problem) {
+        tell("problem", { clipId: clip.id, message: problem });
+      }
+      if (problem !== undefined) messages.set(clip.id, problem);
+      // While it is loading nobody knows yet.
+      else if (messages.has(clip.id) && isRight(clip, trackIndex)) {
+        messages.delete(clip.id);
+        tell("problem", { clipId: clip.id, message: null });
+      }
+      if (!covers(clip, frame)) continue;
+      const isMixing = clip.transitionIn && frame < clip.start + clip.transitionIn.length;
+      const note = layer?.note ?? sounds?.noteOf(clip, now);
+      for (const line of [problem, note, layer && isMixing ? NO_TRANSITION : undefined]) {
+        if (line !== undefined && !lines.includes(line)) lines.push(line);
+      }
+    }
+    if (lines.join("\n") === [...words.children].map((line) => line.textContent).join("\n")) return;
+    words.replaceChildren(
+      ...lines.map((line) => {
+        const box = document.createElement("p");
+        box.style.cssText =
+          "margin:0;padding:4px 10px;border-radius:4px;background:#1F1F1F;color:#DEDEDE;max-width:60ch";
+        box.textContent = line;
+        return box;
+      }),
+    );
+  };
+  /** Whether all that there is of a clip can be seen and heard. */
+  const isRight = (clip: Clip, trackIndex: number) => {
+    const { source } = clip;
+    const isSound =
+      state?.project.tracks[trackIndex]?.kind === "sound" ||
+      (source.type === "media" &&
+        state?.project.media.some(({ id, kind }) => id === source.mediaId && kind === "audio"));
+    const isSeen = isSound || layers.get(nameOf(clip))?.isShown === true;
+    return isSeen && sounds?.isWaiting(clip) !== true;
+  };
+  const missing = ({ source }: Clip) => {
+    if (source.type === "graphic") {
+      return graphicOf(source.graphicId) ? undefined : "This graphic is missing.";
+    }
+    const isThere = state?.project.media.some(({ id }) => id === source.mediaId);
+    return isThere ? undefined : "The file of this clip is missing.";
+  };
+
+  // ---- Where the playhead is ----
+
   const goTo = (next: number) => {
     if (next === frame) return;
     frame = next;
     tell("frame", frame);
   };
-  const countFrom = (from: number) => {
-    zero = performance.now() - (from / framesPerSecond) * 1000;
+
+  const findSounds = () => {
+    if (sounds || typeof AudioContext === "undefined" || !state) return;
+    const hasSound = state.project.media.some(({ hasAudio }) => hasAudio);
+    if (hasSound) sounds = new Sounds(app, new SoundOutput(), redraw);
   };
-  const pause = () => {
-    if (timer === undefined) return;
-    clearInterval(timer);
-    timer = undefined;
-    tell("playing", false);
+  const updateSounds = () => {
+    findSounds();
+    if (!sounds || !state) return;
+    const near = clipsNear(state.project, frame);
+    sounds.update(state, near, frame / framesPerSecond);
   };
 
+  /** Starts the clock if the sound output is awake, or can be done without. */
+  const startClock = (now: number) => {
+    if (!run || run.clock) return;
+    const second = run.from / framesPerSecond;
+    if (sounds?.output.wake()) {
+      run.clock = new PlayClock(sounds.output.read);
+      run.clock.startAt(now, second, sounds.output.context.currentTime + LEAD_SECONDS);
+      sounds.play(run.clock.outputAt(0), second);
+    } else if (!sounds || now - run.askedAt > OUTPUT_LIMIT_MS) {
+      run.clock = new PlayClock();
+      run.clock.startAt(now, second);
+    }
+  };
+
+  /** The sound output can stop, and come back, while the project plays. */
+  const mindOutput = (now: number, before: PlayClock["source"], second: number) => {
+    if (!run?.clock || !sounds) return;
+    if (before === "sound" && run.clock.source === "system") sounds.stop();
+    else if (before === "system" && sounds.output.wake()) {
+      const clock = new PlayClock(sounds.output.read);
+      clock.startAt(now, second);
+      run.clock = clock;
+      sounds.play(clock.outputAt(0), second);
+    }
+  };
+
+  /** Moves the playhead to where the clock is, and all that plays with it. */
+  const advance = (now: number) => {
+    if (!run) return;
+    startClock(now);
+    if (!run.clock) {
+      draw(now);
+      return;
+    }
+    const { source } = run.clock;
+    const second = run.clock.position(now);
+    const position = second * framesPerSecond;
+    const next = Math.floor(position + 1e-6);
+    if (next >= end) {
+      // A deleted clip can leave the playhead past the end.
+      goTo(Math.max(0, end - 1));
+      pause();
+      return;
+    }
+    goTo(Math.max(next, frame));
+    // A listener may have paused, or gone elsewhere.
+    if (!run?.clock) return;
+    mindOutput(now, source, second);
+    draw(now, position);
+  };
+
+  const start = (from: number) => {
+    run = { from, askedAt: performance.now() };
+    sounds?.stop();
+    updateSounds();
+    startClock(run.askedAt);
+    redraw();
+  };
+
+  const play = () => {
+    if (run || end === 0 || isClosed) return;
+    if (frame >= end - 1) goTo(0);
+    start(frame);
+    endPulse ??=
+      typeof HTMLCanvasElement.prototype.captureStream === "function"
+        ? keepFullRefresh(element)
+        : undefined;
+    tell("playing", true);
+  };
+
+  const pause = () => {
+    if (!run) return;
+    run = undefined;
+    sounds?.stop();
+    sounds?.output.rest();
+    endPulse?.();
+    endPulse = undefined;
+    tell("playing", false);
+    redraw();
+  };
+
+  const ticking = setInterval(() => {
+    const now = performance.now();
+    // The window is not drawn while it is hidden, but the sound goes on.
+    if (run && now - lastDrawn > TICK_MS) advance(now);
+    updateSounds();
+    sounds?.tick(frame / framesPerSecond);
+    if (!run) redraw();
+  }, TICK_MS);
+
   return {
-    setProject({ project }) {
-      const clips = project.tracks.flatMap((track) => track.clips);
-      end = Math.max(0, ...clips.map(({ start, length }) => start + length));
-      framesPerSecond = project.frameRate.num / project.frameRate.den;
-      countFrom(frame);
+    setProject(next) {
+      const { num, den } = next.project.frameRate;
+      if (state?.folder !== next.folder) messages.clear();
+      const clips = new Set(next.project.tracks.flatMap(({ clips }) => clips.map(({ id }) => id)));
+      for (const clipId of messages.keys()) if (!clips.has(clipId)) messages.delete(clipId);
+      state = next;
+      end = endOf(next.project);
+      if (framesPerSecond !== num / den) {
+        framesPerSecond = num / den;
+        shared.framesPerSecond = framesPerSecond;
+        for (const layer of layers.values()) layer.close();
+        layers.clear();
+        if (run) start(frame);
+      }
+      updateSounds();
+      redraw();
     },
-    play() {
-      if (timer !== undefined || end === 0) return;
-      if (frame >= end - 1) goTo(0);
-      countFrom(frame);
-      timer = setInterval(() => {
-        const now = Math.floor(((performance.now() - zero) / 1000) * framesPerSecond);
-        // A deleted clip can leave the playhead past the end.
-        if (now < end) goTo(Math.max(now, frame));
-        else {
-          goTo(end - 1);
-          pause();
-        }
-      }, 1000 / 60);
-      tell("playing", true);
-    },
+    play,
     pause,
     seek(to) {
       const next = Math.max(0, Math.floor(to));
-      countFrom(next);
       goTo(next);
+      if (run) start(next);
+      redraw();
     },
     get frame() {
       return frame;
     },
     get playing() {
-      return timer !== undefined;
+      return run !== undefined;
     },
     on(event, listener) {
       const all = listeners.get(event) ?? new Set();
@@ -114,6 +456,23 @@ export function createStage(_element: HTMLElement, _app: PreviewSource): Stage {
     close() {
       listeners.clear();
       pause();
+      isClosed = true;
+      clearInterval(ticking);
+      cancelAnimationFrame(nextDraw);
+      observer?.disconnect();
+      for (const stop of stops ?? []) void stop.then((end) => end?.());
+      for (const layer of layers.values()) layer.close();
+      layers.clear();
+      sounds?.close();
+      picture.remove();
+      words.remove();
     },
   };
 }
+
+const sizeOf = (state: ProjectState | undefined) =>
+  state?.project.sizes[0] ?? { width: 1920, height: 1080 };
+const mediaIdOf = ({ source }: Clip): MediaId[] =>
+  source.type === "media" ? [source.mediaId] : [];
+const graphicIdOf = ({ source }: Clip): GraphicId[] =>
+  source.type === "graphic" ? [source.graphicId] : [];

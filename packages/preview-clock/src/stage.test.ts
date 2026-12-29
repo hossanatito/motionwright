@@ -3,16 +3,28 @@ import { afterEach, beforeEach, expect, expectTypeOf, test, vi } from "vitest";
 import type { App, Clip, ProjectState } from "../../../apps/desktop/src/real-app.ts";
 import { createStage, type PreviewSource, type Stage } from "./index.ts";
 
-const clip = (start: number, length: number) => ({ start, length }) as Clip;
+const clip = (start: number, length: number): Clip => ({
+  id: `${start}`,
+  source: { type: "media", mediaId: "missing" },
+  ...{ start, length, trimStart: 0, speedPercent: 100, volumePercent: 100 },
+  ...{ fadeIn: 0, fadeOut: 0, fit: "cover", transitionIn: null },
+});
 const state = (...clips: Clip[]) =>
   ({
-    project: { frameRate: { num: 30, den: 1 }, tracks: [{ clips }] },
+    folder: "project",
+    graphics: [],
+    project: {
+      ...{ frameRate: { num: 30, den: 1 }, sizes: [{ id: "16x9", width: 1920, height: 1080 }] },
+      ...{ media: [], tracks: [{ kind: "footage", hidden: false, muted: false, clips }] },
+    },
   }) as unknown as ProjectState;
+/** Nothing ever comes from this one. */
+const quiet = new Proxy({} as PreviewSource, { get: () => () => new Promise(() => {}) });
 
 let stage: Stage;
 beforeEach(() => {
   vi.useFakeTimers();
-  stage = createStage(document.createElement("div"), {} as PreviewSource);
+  stage = createStage(document.createElement("div"), quiet);
   stage.setProject(state(clip(60, 30), clip(0, 45)));
 });
 afterEach(() => {

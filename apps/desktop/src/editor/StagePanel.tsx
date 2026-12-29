@@ -1,10 +1,9 @@
-import type { Stage } from "@motionwright/preview-clock";
+import { createStage, type Stage } from "@motionwright/preview-clock";
 import { endOfProject, timecode } from "@motionwright/timeline-ui";
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { useEditor, useEditorState } from "../state.ts";
 import { Icon } from "../ui/icons.tsx";
 import { useFrame, useIsPlaying } from "./playhead.ts";
-import { createStage } from "./stand-in-stage.ts";
 
 /** The picture, and the buttons that play it. */
 export function StagePanel() {
