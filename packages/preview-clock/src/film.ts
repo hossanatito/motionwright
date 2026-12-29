@@ -187,8 +187,10 @@ export class Film {
     this.#steering.begin(now);
     // A frame or two that it is behind are soon made up. A jump would take longer.
     const near = (NEAR_ENOUGH_SECONDS * this.#options.framesPerSecond * clip.speedPercent) / 100;
-    const due = sourceFrame(clip, Math.max(clip.start, Math.floor(position)));
-    if (this.#asked !== undefined && Math.abs(due - this.#asked) <= near) {
+    const played = (Math.max(0, position - clip.start) * clip.speedPercent) / 100;
+    // It stands in the middle of its frame, which in a slow clip can be half a second off.
+    const off = clip.trimStart + played - (this.#asked ?? 0) - 0.5;
+    if (this.#asked !== undefined && Math.abs(off) <= near) {
       this.#setRate(1);
     } else {
       this.#steering.jump(now);
