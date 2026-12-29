@@ -327,7 +327,10 @@ test("every letter is drawn whole, by one font, with its marks in their places",
   await stage.withStarter({ id: "call-out", shape: "square" }, async ({ page, picture }) => {
     const signs = Object.assign({}, ...Object.values(LETTERS)) as Record<string, number>;
     const count = Object.keys(signs).length;
-    await page.setViewport({ width: 16 * 140, height: Math.ceil((8 * count) / 16) * 130 });
+    // Large, as some marks are only a fiftieth of the height of the letters apart, and some systems
+    // draw letters a little heavier than others.
+    const rows = Math.ceil((FONTS.length * count) / 32);
+    await page.setViewport({ width: 32 * 110, height: rows * 110, deviceScaleFactor: 2 });
     await page.evaluate(writeLetters, FONTS, Object.keys(signs));
     const png = Buffer.from(await picture()).toString("base64");
     const misplaced = await page.evaluate(lookAtLetters, png, signs);
@@ -486,6 +489,20 @@ test.each([
   const [whole, loose] = drawings;
   expect(loose?.fonts).toEqual(whole?.fonts);
   expect(loose?.picture === whole?.picture, "the pictures are the same").toBe(true);
+});
+
+// Windows draws them as pairs of letters, which are not as high.
+test.each(STARTERS)("lines of country flags do not touch in $id", async ({ id }) => {
+  const words = "🇮🇪🇵🇹🇬🇷🇫🇮🇳🇴 ".repeat(8).trim();
+  const values = Object.fromEntries(textsOf(id).map((text) => [text.id, words]));
+  await stage.withStarter({ id, shape: "tall", values }, async ({ measure }) => {
+    for (const { layout } of await measure(STILL)) {
+      for (const { setting, lines, collisions } of layout.texts) {
+        expect(lines, setting).toBeGreaterThan(1);
+        expect(collisions, setting).toEqual([]);
+      }
+    }
+  });
 });
 
 test.each(FONTS)("lines with marks above and below do not touch in %s", async (font) => {
@@ -689,7 +706,7 @@ async function writeLetters(fonts: string[], letters: string[]): Promise<void> {
   const cells = fonts.flatMap((font) =>
     letters.map((letter) => {
       const cell = document.createElement("div");
-      cell.style.font = `500 60px/130px "${font}", ${others}`;
+      cell.style.font = `500 60px/110px "${font}", ${others}`;
       // Among others, as a browser may choose another file for a letter that is by itself.
       const middle = Object.assign(document.createElement("b"), { textContent: letter });
       middle.dataset.what = `${letter} in ${font}`;
@@ -701,8 +718,8 @@ async function writeLetters(fonts: string[], letters: string[]): Promise<void> {
   );
   const style = document.createElement("style");
   style.textContent = `
-    body { display: grid; grid-template-columns: repeat(16, 140px); }
-    div { display: grid; justify-content: center; height: 130px; }
+    body { display: grid; grid-template-columns: repeat(32, 110px); }
+    div { display: grid; justify-content: center; height: 110px; }
     p { margin: 0; color: transparent; white-space: pre; }
     b { font: inherit; color: #000; }`;
   document.head.append(style);
@@ -736,11 +753,17 @@ async function lookAtLetters(png: string, wanted: Record<string, number>) {
     const faults: string[] = [];
     wrong[what] = faults;
     const place = letter.getBoundingClientRect();
-    const [left, width] = [Math.round(place.left) - 24, Math.round(place.width) + 60];
-    const top = (letter.parentElement as Element).getBoundingClientRect().top;
-    const { data } = context.getImageData(left, top, width, 130);
-    const isInk = (at: number) => (data[at * 4 + 3] ?? 0) > 15;
-    const seen = new Uint8Array(width * 130);
+    const cell = (letter.closest("div") as Element).getBoundingClientRect();
+    // Marks that are beside their letter still belong to it, but nothing of the next cell does.
+    const start = Math.max(place.left - 24, cell.left);
+    const end = Math.min(place.right + 36, cell.right);
+    const [left, top, width, height] = [start, cell.top, end - start, cell.height].map((length) =>
+      Math.round(length * devicePixelRatio),
+    ) as [number, number, number, number];
+    const { data } = context.getImageData(left, top, width, height);
+    // At least half covered. The soft edges of two marks can meet, though the marks do not.
+    const isInk = (at: number) => (data[at * 4 + 3] ?? 0) > 127;
+    const seen = new Uint8Array(width * height);
     const pieces: { size: number; left: number; right: number }[] = [];
     for (let first = 0; first < seen.length; first++) {
       const todo = [first];
@@ -771,7 +794,7 @@ async function lookAtLetters(png: string, wanted: Record<string, number>) {
     if (/[ďť]/.test(sign)) continue;
     // The dots of an "ï" may lie beside its stem, as it is thin.
     const wide = base.right - base.left;
-    const room = wide < 20 ? 15 : wide * 0.1;
+    const room = wide < 20 * devicePixelRatio ? 15 * devicePixelRatio : wide * 0.1;
     for (const mark of marks) {
       const middle = (mark.left + mark.right) / 2;
       if (middle < base.left - room || middle > base.right + room) {

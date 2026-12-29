@@ -16,8 +16,9 @@
         "title": "MotionWright",
         "width": 1280,
         "height": 800,
-        "minWidth": 1024,
-        "minHeight": 640,
+        "minWidth": 800,
+        "minHeight": 400,
+        "preventOverflow": true,
         "center": true,
         "theme": "Dark",
         "backgroundColor": "#17181a"

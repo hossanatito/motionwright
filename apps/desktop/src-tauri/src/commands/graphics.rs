@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use mw_project::{
     Clip, ClipId, ClipSource, Disk, Edit, EditError, EditRequest, EngineRef, FORMAT_VERSION, Fit,
-    FrameRate, Frames, Graphic, GraphicId, Setting, TrackId, is_same_file,
+    FrameRate, Frames, Graphic, GraphicId, Setting, Track, TrackId, is_same_file, patiently,
 };
 use mw_runtime::{Helper, HelperError};
 use serde::{Deserialize, Serialize};
@@ -41,6 +41,36 @@ pub struct GraphicTemplate {
     // Exported as `i32` is, as `number`: see `SettingKind` in `mw-project`.
     #[specta(type = i32)]
     pub seconds: f64,
+}
+
+/// A track to make for a new graphic, as the edit `addTrack` makes one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+pub struct NewTrack {
+    /// Its place in the list of tracks, where 0 is the back.
+    pub index: u32,
+    pub track: Track,
+}
+
+/// Where a new graphic goes.
+#[derive(Clone)]
+struct Place {
+    track_id: TrackId,
+    start: Frames,
+    /// The track, if it is not there yet.
+    new_track: Option<NewTrack>,
+}
+
+impl Place {
+    /// The edits that put a graphic there.
+    fn edits(&self, graphic_id: GraphicId, length: Frames) -> Vec<Edit> {
+        let new_track = self.new_track.clone();
+        let new_track = new_track.map(|NewTrack { index, track }| Edit::AddTrack { index, track });
+        let clip = Edit::AddClip {
+            track_id: self.track_id,
+            clip: clip_with(graphic_id, self.start, length),
+        };
+        new_track.into_iter().chain([clip]).collect()
+    }
 }
 
 /// What tests make graphics from. It is not for users.
@@ -127,13 +157,18 @@ async fn add(
     engines: &Engines,
     project: &ProjectHandle,
     template: &str,
-    track_id: TrackId,
-    start: Frames,
+    place: Place,
 ) -> Result<ProjectState, String> {
+    let new_track = place.new_track.as_ref();
+    if new_track.is_some_and(|new| new.track.id != place.track_id) {
+        // Only a mistake in the window explains it.
+        log::error!("A new graphic was not to go on the track that is made for it");
+        return Err("That change could not be made.".into());
+    }
     let from = templates(programs).await?.into_iter();
     let from = { from }.find(|from| from.template.id == template);
     let from = from.ok_or("There is no such graphic to start from.")?;
-    make(disk, programs, engines, project, from, track_id, start).await
+    make(disk, programs, engines, project, from, place).await
 }
 
 /// Makes a graphic and its clip. If that fails, or the project closes, nothing of it stays.
@@ -143,8 +178,7 @@ async fn make(
     engines: &Engines,
     project: &ProjectHandle,
     from: Start,
-    track_id: TrackId,
-    start: Frames,
+    place: Place,
 ) -> Result<ProjectState, String> {
     let Start { version, template } = from;
     let document = project.document();
@@ -152,10 +186,7 @@ async fn make(
     let id = GraphicId(Uuid::new_v4());
     let request = move |name: &str, length| EditRequest {
         label: format!("Add {}", name.to_lowercase()),
-        edits: vec![Edit::AddClip {
-            track_id,
-            clip: clip_with(id, start, length),
-        }],
+        edits: place.edits(id, length),
     };
 
     // A place that is taken is refused before any work is done. The track can still change
@@ -439,16 +470,13 @@ fn flush_files(disk: &dyn Disk, folder: &Path, closed: &CancellationToken) -> io
             let mut writable = permissions.clone();
             #[expect(clippy::permissions_set_readonly_false, reason = "only on Windows")]
             writable.set_readonly(false);
-            fs::set_permissions(&path, writable)?;
-            disk.flush(&File::options().write(true).open(&path)?)?;
-            fs::set_permissions(&path, permissions)?;
+            patiently(|| fs::set_permissions(&path, writable.clone()))?;
+            disk.flush(&patiently(|| File::options().write(true).open(&path))?)?;
+            patiently(|| fs::set_permissions(&path, permissions.clone()))?;
         } else {
-            disk.flush(
-                &File::options()
-                    .read(true)
-                    .write(cfg!(windows))
-                    .open(&path)?,
-            )?;
+            let mut options = File::options();
+            options.read(true).write(cfg!(windows));
+            disk.flush(&patiently(|| options.open(&path))?)?;
         }
     }
     Ok(())
@@ -518,22 +546,26 @@ pub async fn graphic_templates(
     Ok(found.map(|from| from.template).collect())
 }
 
-/// Makes a graphic from a template and puts a clip with it on a track. That is one undo step.
+/// Makes a graphic from a template and puts a clip with it on a track. With `new_track`, that
+/// track is made first, and `track_id` has to be its id. All of it is one undo step.
 #[tauri::command]
 pub async fn add_graphic(
     template: String,
     track_id: TrackId,
     start: Frames,
+    new_track: Option<NewTrack>,
     programs: State<'_, Arc<Programs>>,
     engines: State<'_, Arc<Engines>>,
     current: State<'_, Arc<CurrentProject>>,
 ) -> Result<ProjectState, String> {
     let project = current.get()?;
     let disk: Arc<dyn Disk> = Arc::new(RealDisk);
-    add(
-        &disk, &programs, &engines, &project, &template, track_id, start,
-    )
-    .await
+    let place = Place {
+        track_id,
+        start,
+        new_track,
+    };
+    add(&disk, &programs, &engines, &project, &template, place).await
 }
 
 /// Makes a copy of a graphic, which no clip uses yet, and answers with the copy's id. It is not
@@ -568,6 +600,8 @@ mod tests {
     use crate::programs::Source;
 
     const PATIENCE: Duration = Duration::from_secs(20);
+    /// How long the real engine may take, on a computer that is busy.
+    const FOR_REAL: Duration = Duration::from_secs(60);
     const THIRTY: FrameRate = FrameRate { num: 30, den: 1 };
 
     /// Stands in for the helper, with two engines. `how.json` beside it says what goes wrong. It
@@ -615,7 +649,8 @@ mod tests {
               write(folder, "theme.css", "/* " + "x".repeat(30) + " */");
               chmodSync(join(folder, "src", "theme.css"), 0o444);
             }
-            if (how.create === "block") mkdirSync(join(folder, "graphic.json"));
+            // Not a folder: Windows has another error for one, and so another sentence.
+            if (how.create === "block") writeFileSync(join(folder, "graphic.json"), "taken");
             if (how.create !== "slow") return null;
             await new Promise((done) => {
               const limit = setTimeout(done, how.takes ?? 60000);
@@ -708,16 +743,27 @@ mod tests {
         }
 
         async fn add(&self, template: &str, start: Frames) -> Result<ProjectState, String> {
+            self.add_at(template, self.place(start)).await
+        }
+
+        /// A place on the track for graphics.
+        fn place(&self, start: Frames) -> Place {
+            Place {
+                track_id: self.track(),
+                start,
+                new_track: None,
+            }
+        }
+
+        async fn add_at(&self, template: &str, place: Place) -> Result<ProjectState, String> {
             let (programs, engines) = (&self.programs, &self.engines);
-            let track = self.track();
             let adding = add(
                 &self.disk,
                 programs,
                 engines,
                 &self.project,
                 template,
-                track,
-                start,
+                place,
             );
             timeout(PATIENCE, adding).await.expect("it should end")
         }
@@ -860,6 +906,80 @@ mod tests {
         assert!(graphics_track(&state.project).clips.is_empty());
     }
 
+    /// Frame 40 of a new track at this place among the others.
+    fn on_a_new_track(index: u32) -> Place {
+        let track_id = TrackId(Uuid::new_v4());
+        let track = json!({
+            "id": track_id, "kind": "graphics", "name": "Graphics 2", "clips": [],
+        });
+        Place {
+            track_id,
+            start: 40,
+            new_track: Some(NewTrack {
+                index,
+                track: serde_json::from_value(track).unwrap(),
+            }),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_graphic_can_bring_its_track_in_the_same_undo_step() {
+        let test = Test::start(THIRTY, json!({}));
+        let before = test.project.document().project.clone();
+        let place = on_a_new_track(1);
+        let state = test.add_at("card", place.clone()).await.unwrap();
+        let track = &state.project.tracks[1];
+        assert_eq!(
+            (track.id, track.name.as_str()),
+            (place.track_id, "Graphics 2")
+        );
+        assert_eq!((track.clips.len(), track.clips[0].start), (1, 40));
+        assert_eq!(state.project.tracks.len(), before.tracks.len() + 1);
+
+        assert_eq!(state.undo.as_deref(), Some("Add end card"));
+        let undone = test.project.undo().unwrap();
+        assert_eq!((undone.project, undone.undo), (before, None));
+        assert_eq!(test.project.redo().unwrap().project, state.project);
+    }
+
+    #[tokio::test]
+    async fn a_new_track_that_is_refused_is_refused_before_any_work_is_done() {
+        let test = Test::start(THIRTY, json!({}));
+        let before = test.project.document().project.clone();
+        let too_high = on_a_new_track(before.tracks.len() as u32 + 1);
+        let mut another = on_a_new_track(0);
+        another.track_id = test.track();
+        let mut taken = on_a_new_track(0);
+        taken.track_id = test.track();
+        taken.new_track.as_mut().unwrap().track.id = test.track();
+        for (place, sentence) in [
+            (too_high, "There is no such place for a track."),
+            // The clip would go on a track that is there already.
+            (another, "That change could not be made."),
+            (taken, "This id is used more than once."),
+        ] {
+            assert_eq!(test.add_at("title", place).await.unwrap_err(), sentence);
+        }
+        assert!(!test.asked_for("engine/create"));
+        assert_eq!(test.folders(), [""; 0]);
+        assert_eq!(test.project.document().project, before);
+    }
+
+    #[tokio::test]
+    async fn a_graphic_that_cannot_be_made_leaves_no_track() {
+        for how in [
+            json!({ "create": "refuse" }),
+            json!({ "describe": { "length": -5 } }),
+        ] {
+            let test = Test::start(THIRTY, how);
+            let before = test.project.document().project.clone();
+            test.add_at("title", on_a_new_track(0)).await.unwrap_err();
+            assert_eq!(test.project.document().project, before);
+            assert_eq!(test.project.undo().unwrap().undo, None);
+            assert_eq!(test.folders(), [""; 0]);
+        }
+    }
+
     #[tokio::test]
     async fn the_length_is_in_frames_of_the_project() {
         let rate = FrameRate {
@@ -896,20 +1016,10 @@ mod tests {
             test.add("banner", 0).await.unwrap_err(),
             "There is no such graphic to start from."
         );
-        let nowhere = TrackId(Uuid::new_v4());
-        let (programs, engines) = (&test.programs, &test.engines);
-        let adding = add(
-            &test.disk,
-            programs,
-            engines,
-            &test.project,
-            "title",
-            nowhere,
-            0,
-        )
-        .await;
+        let mut nowhere = test.place(0);
+        nowhere.track_id = TrackId(Uuid::new_v4());
         assert_eq!(
-            adding.unwrap_err(),
+            test.add_at("title", nowhere).await.unwrap_err(),
             "What you tried to change is no longer there."
         );
         // Only the templates were looked up.
@@ -1185,6 +1295,34 @@ mod tests {
         assert_eq!(test.folders(), before);
     }
 
+    /// As a virus scanner does with a file that was just written.
+    #[cfg(windows)]
+    #[test]
+    fn files_that_another_program_holds_for_a_moment_are_flushed() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let folder = tempfile::tempdir().unwrap();
+        for readonly in [false, true] {
+            let file = folder.path().join(format!("{readonly}.html"));
+            fs::write(&file, "page").unwrap();
+            let mut permissions = fs::metadata(&file).unwrap().permissions();
+            permissions.set_readonly(readonly);
+            fs::set_permissions(&file, permissions).unwrap();
+            let held = File::options().read(true).share_mode(0).open(&file);
+            let held = held.unwrap();
+            let letting_go = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                drop(held);
+            });
+            flush_files(&RealDisk, folder.path(), &CancellationToken::new()).unwrap();
+            letting_go.join().unwrap();
+            assert_eq!(
+                fs::metadata(&file).unwrap().permissions().readonly(),
+                readonly
+            );
+        }
+    }
+
     /// A link to a folder. On Windows a junction, which needs no special right.
     fn link(to: &Path, link: &Path) {
         #[cfg(unix)]
@@ -1242,9 +1380,9 @@ mod tests {
         assert!(!for_the_user(&error).contains("Merger"));
     }
 
-    /// With the real helper and HyperFrames, run from their source, and the real Chrome.
-    #[tokio::test]
-    async fn the_real_engine_makes_a_graphic() {
+    /// With the real helper and HyperFrames, run from their source, and the real Chrome. This has
+    /// the fonts that the app ships.
+    fn start_for_real(rate: FrameRate) -> Test {
         let packages = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packages");
         let packages = std::path::absolute(packages).unwrap();
         // The engine tests know where to look for Chrome and FFmpeg.
@@ -1261,18 +1399,106 @@ mod tests {
         let tools: [PathBuf; 3] = serde_json::from_slice(&found.stdout)
             .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&found.stderr)));
 
-        let rate = FrameRate {
-            num: 30000,
-            den: 1001,
-        };
         let script = packages.join("helper/src/main.ts");
         let folder = tempfile::tempdir().unwrap();
+        let shipped = packages.join("engine-hyperframes/fonts");
+        for font in files_in(&shipped).unwrap().0 {
+            let copied = folder.path().join("fonts").join(&font);
+            fs::create_dir_all(copied.parent().unwrap()).unwrap();
+            fs::copy(shipped.join(font), copied).unwrap();
+        }
         let [chrome, ffmpeg, ffprobe] = &tools;
-        let test = Test::start_with(folder, rate, script, [chrome, ffmpeg, ffprobe]);
-        let listed = templates(&test.programs).await.unwrap();
-        assert!(listed.iter().all(|from| from.template.id != "engine-test"));
+        Test::start_with(folder, rate, script, [chrome, ffmpeg, ffprobe])
+    }
 
-        // That one is never listed, so it is asked for by hand.
+    /// Makes each starter graphic as the window does, and draws a frame of it.
+    async fn offers_the_starter_graphics(rate: FrameRate, lengths: [Frames; 4]) {
+        let test = start_for_real(rate);
+        let listed = templates(&test.programs).await.unwrap();
+        let listed: Vec<_> = { listed.iter() }
+            .map(|from| (&*from.template.id, &*from.template.name))
+            .collect();
+        let starters = [
+            ("opening-title", "Opening title"),
+            ("name-label", "Name label"),
+            ("call-out", "Call-out"),
+            ("end-card", "End card"),
+        ];
+        assert_eq!(listed, starters);
+
+        let (programs, engines) = (&test.programs, &test.engines);
+        let context = engines.context(&programs.tools().unwrap()).await.unwrap();
+        assert_eq!(context["fontsDir"], json!(test.folder.path().join("fonts")));
+        let mut without_fonts = context.clone();
+        without_fonts["fontsDir"] = json!(test.folder.path().join("empty"));
+        fs::create_dir(test.folder.path().join("empty")).unwrap();
+        let helper = programs.helper().await.unwrap();
+
+        let mut start = 0;
+        for ((id, name), length) in starters.into_iter().zip(lengths) {
+            let (disk, project) = (&test.disk, &test.project);
+            let adding = add(disk, programs, engines, project, id, test.place(start));
+            let state = timeout(FOR_REAL, adding).await.unwrap().unwrap();
+            assert_eq!(state.problems, [], "{id}");
+            let clip = graphics_track(&state.project).clips.last().unwrap();
+            assert_eq!((clip.start, clip.length), (start, length), "{id}");
+            start += length;
+
+            let ClipSource::Graphic { graphic_id } = clip.source else {
+                panic!("{id} is not a graphic");
+            };
+            let mut graphics = state.graphics.iter();
+            let graphic = graphics.find(|graphic| graphic.id == graphic_id).unwrap();
+            assert_eq!((&*graphic.name, graphic.length), (name, length));
+
+            // The same frame twice with the fonts of the app, and once with the computer's.
+            let mut stills = Vec::new();
+            for context in [&context, &context, &without_fonts] {
+                let output = test
+                    .folder
+                    .path()
+                    .join(format!("{id} {}.png", stills.len()));
+                let request = json!({
+                    "folder": project.graphic_folder(graphic_id).unwrap(),
+                    "projectFolder": project.folder(),
+                    "values": {},
+                    "size": { "width": 640, "height": 360 },
+                    "frameRate": rate,
+                    "frame": length / 2,
+                    "output": output,
+                });
+                let params = json!({ "engine": "hyperframes", "ctx": context, "request": request });
+                let drawing = helper.request("engine/still", params);
+                timeout(FOR_REAL, drawing).await.unwrap().unwrap();
+                stills.push(fs::read(output).unwrap());
+            }
+            assert!(stills[0] == stills[1], "{id} is drawn the same each time");
+            assert!(stills[0] != stills[2], "{id} is in the computer's font");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_starter_graphics_are_offered_at_30_frames_a_second() {
+        offers_the_starter_graphics(THIRTY, [120, 120, 90, 120]).await;
+    }
+
+    #[tokio::test]
+    async fn the_starter_graphics_are_offered_at_23_976_frames_a_second() {
+        let rate = FrameRate {
+            num: 24000,
+            den: 1001,
+        };
+        // 95.904 and 71.928 frames.
+        offers_the_starter_graphics(rate, [96, 96, 72, 96]).await;
+    }
+
+    #[tokio::test]
+    async fn the_real_engine_makes_a_graphic() {
+        let test = start_for_real(FrameRate {
+            num: 30000,
+            den: 1001,
+        });
+        // This template is never listed, so it is asked for by hand.
         let from = Start {
             version: "0.1.0".into(),
             template: GraphicTemplate {
@@ -1289,10 +1515,9 @@ mod tests {
             engines,
             &test.project,
             from,
-            test.track(),
-            7,
+            test.place(7),
         );
-        let state = timeout(Duration::from_secs(60), making).await.unwrap();
+        let state = timeout(FOR_REAL, making).await.unwrap();
         let state = state.unwrap();
         let graphic = &state.graphics[0];
         // 89.91 frames.
@@ -1305,7 +1530,7 @@ mod tests {
         let clip = &graphics_track(&state.project).clips[0];
         assert_eq!((clip.start, clip.length, clip.fade_out), (7, 90, 12));
         // Nothing of the work is left, and the folder has only what belongs in it.
-        assert_eq!(names_in(&test.folder.path().join("work")), ["no-fonts"]);
+        assert!(names_in(&test.folder.path().join("work")).is_empty());
         let folder = test.project.graphic_folder(graphic.id).unwrap();
         assert_eq!(names_in(&folder), ["graphic.json", "src"]);
 

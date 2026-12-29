@@ -632,7 +632,7 @@ export class Editor {
     }
     const adding = this.#changes.add({
       work: () => ({ label, edits: [] }),
-      send: () => this.app.addGraphic(template.id, trackId, start),
+      send: () => this.app.addGraphic(template.id, trackId, start, null),
       isSlow: true,
       shows: { making: { id: crypto.randomUUID(), name, trackId, start, length } },
     });
