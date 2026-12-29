@@ -40,8 +40,9 @@ struct Threads {
 }
 
 impl Threads {
-    /// Full HD keeps within 2 GB like this, also with many cuts between 4K files. At 4K, footage
-    /// with two graphics takes about 2.5 GB, and each more layer of that size up to 0.5 GB.
+    /// With this, and with `stretches`, which keeps few files open where they weigh much, Full HD
+    /// stays under 2 GB and 4K under 4 GB. Only many heavy files that are seen at one moment take
+    /// more.
     fn new(size: Size, inputs: usize, cores: usize) -> Threads {
         const FULL_HD: u64 = 1920 * 1080;
         // What FFmpeg takes by itself.
@@ -587,7 +588,10 @@ impl<P: FnMut(Progress) + Send> Export<'_, P> {
     ) -> Result<Vec<(Range<Frames>, PathBuf)>, ExportError> {
         let graph_option = self.graph_option().await?;
         let mut done = Vec::new();
-        for (index, stretch) in stretches(&self.plan).into_iter().enumerate() {
+        for (index, stretch) in stretches(&self.plan, |source| &materials[&source])
+            .into_iter()
+            .enumerate()
+        {
             let drawing = draw(&self.plan, &stretch, |source| &materials[&source]);
             let graph = self.work.folder.join(format!("{index}.txt"));
             let written = tokio::fs::write(&graph, drawing.graph).await;

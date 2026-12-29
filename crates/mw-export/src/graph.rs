@@ -18,11 +18,12 @@ use crate::timing::{micros_at, source_frame};
 /// A stretch is not longer than this, so that what FFmpeg holds in memory does not grow with the
 /// film. In frames.
 const LONGEST: Frames = 1800;
-/// A stretch does not read more files than this at once, unless more are seen at one moment.
+/// A stretch does not read more files than this, however little they weigh, unless more are seen at
+/// one moment.
 const MOST_INPUTS: usize = 8;
-/// The encoder orders frames in its own way at the beginning of each stretch, for which it needs a
-/// few.
-const SHORTEST: Frames = 30;
+/// The encoder orders frames in its own way at the beginning of each stretch. From three frames on
+/// it begins each in the same way, so that they can be joined as they are.
+const SHORTEST: Frames = 3;
 
 /// Marks frames as BT.709 in limited range.
 const BT709: &str = "setparams=range=tv:colorspace=bt709:color_trc=bt709:color_primaries=bt709";
@@ -55,42 +56,86 @@ pub enum Material {
 /// second makes up for files that round their times and for frames that lie out of order.
 pub const RUN_UP: u64 = 1_000_000;
 
+impl Material {
+    /// About how much memory FFmpeg takes for each file of this kind that is open while it draws,
+    /// in MB. A file that waits for its turn, or has had it, takes as much as one that is seen.
+    ///
+    /// Measured with FFmpeg 9.0.2 and the threads of a computer with 16 cores.
+    fn weight(&self, canvas: Size) -> f64 {
+        let millions = |size: Size| f64::from(size.width) * f64::from(size.height) / 1e6;
+        match self {
+            // Its frames wait as they are in the file, and as large as they are drawn. Those that
+            // are brought to BT.709 with floats are far larger.
+            Self::Video { size, video, .. } => {
+                let drawn = if video.colour.takes_floats() {
+                    80.0
+                } else {
+                    21.0
+                };
+                27.0 * millions(*size) + drawn * millions(canvas)
+            }
+            // It is read once.
+            Self::Picture { size, .. } => 0.5 * millions(*size) + 15.0 * millions(canvas),
+            Self::Graphic { .. } => 54.0 * millions(canvas),
+        }
+    }
+}
+
+/// How much the files of a stretch may weigh together. With what the encoder takes, an export
+/// stays under 2 GB in Full HD and under 4 GB in 4K.
+fn most_weight(canvas: Size) -> f64 {
+    700.0 + 241.0 * f64::from(canvas.width) * f64::from(canvas.height) / 1e6
+}
+
 /// Cuts the timeline into stretches that FFmpeg draws one after the other.
-pub fn stretches(plan: &ExportPlan) -> Vec<Range<Frames>> {
+pub fn stretches<'a>(
+    plan: &ExportPlan,
+    material: impl Fn(Source) -> &'a Material,
+) -> Vec<Range<Frames>> {
+    // When each file is needed, and what it weighs.
+    let mut files = Vec::new();
+    for layer in &plan.layers {
+        let start = layer.clip.start;
+        let mut add = |source, end| {
+            files.push((start..end, material(source).weight(plan.pixels())));
+        };
+        add(layer.source, layer.end());
+        if let Some(matte) = layer.matte {
+            add(
+                Source::Graphic(matte.graphic),
+                start.saturating_add(matte.length),
+            );
+        }
+    }
+    files.sort_by_key(|(seen, _)| seen.start);
+
     let mut stretches = Vec::new();
     let mut from = 0;
     while from < plan.length {
-        let to = end_of_stretch(plan, from);
+        let to = end_of_stretch(plan, &files, from);
         stretches.push(from..to);
         from = to;
     }
     stretches
 }
 
-fn end_of_stretch(plan: &ExportPlan, from: Frames) -> Frames {
-    let shortest = from.saturating_add(SHORTEST);
+/// `files` are in the order in which they begin to be needed.
+fn end_of_stretch(plan: &ExportPlan, files: &[(Range<Frames>, f64)], from: Frames) -> Frames {
     let mut to = plan.length.min(from.saturating_add(LONGEST));
-    loop {
-        // The frame at which each file in the stretch begins to be needed.
-        let layers = plan.layers.iter();
-        let mut begins = Vec::from_iter(layers.flat_map(|layer| {
-            let clip = &layer.clip;
-            let seen = (clip.start < to && layer.end() > from).then_some(clip.start);
-            let matte = layer
-                .matte
-                .filter(|matte| clip.start < to && clip.start.saturating_add(matte.length) > from);
-            seen.into_iter().chain(matte.map(|_| clip.start))
-        }));
-        if begins.len() <= MOST_INPUTS {
+    let (mut open, mut weight) = (0, 0.0);
+    for (seen, more) in files.iter().filter(|(seen, _)| seen.end > from) {
+        if seen.start >= to {
             break;
         }
-        begins.sort_unstable();
-        // It ends before the first file that is too many.
-        let sooner = begins[MOST_INPUTS].max(shortest);
-        if sooner >= to {
+        open += 1;
+        weight += more;
+        let is_too_much = open > MOST_INPUTS || weight > most_weight(plan.pixels());
+        // It ends before the first file that is too much. What is seen at its first frame has to
+        // be open in any case.
+        if is_too_much && seen.start > from {
+            to = to.min(seen.start.max(from.saturating_add(SHORTEST)));
             break;
         }
-        to = sooner;
     }
     // Nor is what is left after it too short.
     if plan.length - to < SHORTEST {
@@ -636,7 +681,8 @@ mod tests {
         reason = "a film can have a single clip"
     )]
 
-    use mw_project::{Clip, ClipId, ClipSource, MediaId};
+    use mw_media::Colour;
+    use mw_project::{Clip, ClipId, ClipSource, GraphicId, MediaId};
     use uuid::Uuid;
 
     use super::*;
@@ -740,8 +786,102 @@ mod tests {
         assert_eq!(reached.inputs, BTreeMap::from([(0, 8), (12, 0)]));
     }
 
+    fn footage(size: Size, is_hdr: bool) -> Material {
+        let name = |name: &str| name.to_owned();
+        let colour = match is_hdr {
+            true => Colour {
+                transfer: name("arib-std-b67"),
+                matrix: name("bt2020nc"),
+                primaries: name("bt2020"),
+                range: name("tv"),
+                lines: size.height,
+            },
+            false => Colour::default(),
+        };
+        let video = Video {
+            stream: 0,
+            codec: name("hevc"),
+            pixels: name("yuv420p10le"),
+            is_turned: false,
+            is_interlaced: false,
+            file_start: 0,
+            has_square_pixels: true,
+            colour,
+            is_mp4: true,
+            starts_after: 0.0,
+            average_rate: None,
+        };
+        Material::Video {
+            file: PathBuf::new(),
+            size,
+            video: Box::new(video),
+            clock: Clock::default(),
+            run_up: RUN_UP,
+        }
+    }
+
+    /// How many files of each kind are open at once, at most. Each holds pictures in memory as
+    /// long as the stretch lasts, and one of HDR far more than others.
+    #[test]
+    fn what_a_stretch_holds_open_goes_by_what_it_weighs() {
+        let (small, hd, uhd) = (size(1280, 720), size(1920, 1080), size(3840, 2160));
+        let title = Material::Graphic {
+            file: PathBuf::new(),
+        };
+        // The size of the MP4, the footage, HDR or not, how long each cut is, how many graphics
+        // lie over all of them, and how many cuts are open at most.
+        for (canvas, of, is_hdr, each, graphics, most) in [
+            (uhd, uhd, true, 48, 0, 3),
+            (uhd, uhd, true, 48, 2, 2),
+            (uhd, uhd, true, 12, 2, 2),
+            // The frame that is left at the end does not stand alone.
+            (uhd, uhd, true, 1, 0, 4),
+            (uhd, uhd, false, 48, 0, 6),
+            (uhd, uhd, false, 12, 2, 4),
+            (hd, uhd, true, 12, 0, 3),
+            (hd, uhd, true, 12, 2, 2),
+            (hd, uhd, false, 12, 2, 3),
+            // What is usual is as it was.
+            (hd, hd, false, 12, 0, 8),
+            (small, hd, false, 12, 2, 6),
+        ] {
+            let cuts = (0..40).map(|n| n * each..(n + 1) * each);
+            let mut clips = Vec::from_iter(cuts.clone());
+            clips.extend(vec![0..40 * each; graphics]);
+            let mut plan = plan_of(&clips);
+            plan.size = canvas;
+            for layer in plan.layers.iter_mut().skip(40) {
+                layer.source = Source::Graphic(GraphicId(Uuid::nil()));
+            }
+            let footage = footage(of, is_hdr);
+            let all = stretches(&plan, |source| match source {
+                Source::Media(_) => &footage,
+                Source::Graphic(_) => &title,
+            });
+            let open = |stretch: &Range<Frames>| {
+                let open = cuts.clone();
+                open.filter(|cut| cut.start < stretch.end && cut.end > stretch.start)
+                    .count()
+            };
+            let about = format!("{canvas:?} {of:?} {is_hdr} {each} {graphics}");
+            assert_eq!(all.iter().map(open).max(), Some(most), "{about}");
+            // They go on where the one before ended, and begin with a cut.
+            assert_eq!(all.last().map(|last| last.end), Some(plan.length));
+            for (before, stretch) in all.iter().zip(&all[1..]) {
+                assert_eq!(before.end, stretch.start);
+                assert!(stretch.end - stretch.start >= SHORTEST, "{about}");
+                if each > 1 {
+                    assert!(stretch.start.is_multiple_of(each), "{about}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn stretches_cover_everything_and_stay_small() {
+        let light = Material::Graphic {
+            file: PathBuf::new(),
+        };
         let short = Vec::from_iter((0..300).map(|n| n * 11..(n + 1) * 11));
         let long = 0..108_000;
         let at_once = vec![0..5000; 20];
@@ -754,7 +894,7 @@ mod tests {
             (vec![0..LONGEST + 5], 1),
         ] {
             let plan = plan_of(&clips);
-            let all = stretches(&plan);
+            let all = stretches(&plan, |_| &light);
             let mut at = 0;
             for stretch in &all {
                 assert_eq!(stretch.start, at);
@@ -768,6 +908,6 @@ mod tests {
             }
             assert_eq!(at, plan.length);
         }
-        assert_eq!(stretches(&plan_of(&[0..1])), vec![0..1]);
+        assert_eq!(stretches(&plan_of(&[0..1]), |_| &light), vec![0..1]);
     }
 }
