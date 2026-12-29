@@ -180,8 +180,8 @@ export interface Layout {
     runs: Box[];
     /** How many lines it takes. */
     lines: number;
-    /** The smallest distance from one line to the next. */
-    lineStep: number;
+    /** Letters whose ink touches that of a letter on the next line. */
+    collisions: string[];
     /** Whatever the letters have to stay inside: what clips them, and the leaf they are on. */
     inside: { what: string; box: Box }[];
     /** What lies on top of the letters, if anything does. */
@@ -242,6 +242,37 @@ async function measure(frames: number[]): Promise<{ frame: number; layout: Layou
       }
     }
 
+    // The ink of each letter by itself, as a line with only low letters may lie close to the next.
+    const letters: { sign: string; top: number; box: Box }[] = [];
+    const collisions: string[] = [];
+    if (new Set(runs.map(({ top }) => top)).size > 1) {
+      for (const { segment, index } of new Intl.Segmenter().segment(node.data)) {
+        range.setStart(node, index);
+        range.setEnd(node, index + segment.length);
+        const { left, right, top, width } = range.getBoundingClientRect();
+        if (width === 0 || !segment.trim()) continue;
+        const own = canvas.measureText(segment);
+        const line = top + ink.fontBoundingBoxAscent;
+        const box = {
+          left: Math.max(left, left - own.actualBoundingBoxLeft),
+          right: Math.min(right, left + own.actualBoundingBoxRight),
+          top: line - own.actualBoundingBoxAscent,
+          bottom: line + own.actualBoundingBoxDescent,
+        };
+        for (const other of letters) {
+          if (
+            other.top < top - fontSize * 0.3 &&
+            other.box.bottom > box.top + 1 &&
+            other.box.left < box.right - 1 &&
+            box.left < other.box.right - 1
+          ) {
+            collisions.push(`${other.sign} and ${segment}`);
+          }
+        }
+        letters.push({ sign: segment, box, top });
+      }
+    }
+
     // Runs of one line are at the same height, or nearly.
     const heights = runs.map(({ top }) => top).sort((a, b) => a - b);
     const steps = heights
@@ -254,7 +285,7 @@ async function measure(frames: number[]): Promise<{ frame: number; layout: Layou
       fontSize,
       runs,
       lines: steps.length + 1,
-      lineStep: Math.min(...steps, Number.MAX_VALUE),
+      collisions,
       inside,
       ...(coveredBy ? { coveredBy } : {}),
     };
@@ -318,10 +349,12 @@ export function faultsIn({ picture, texts, things, bare }: Layout, values: Value
     right: picture.right * (1 - MARGIN),
     bottom: picture.bottom * (1 - MARGIN),
   };
-  for (const [at, { setting, runs, fontSize, lineStep, inside, coveredBy }] of texts.entries()) {
+  for (const [at, { setting, runs, collisions, inside, coveredBy }] of texts.entries()) {
     if (runs.length === 0) faults.push(`${setting} takes no room`);
     if (coveredBy) faults.push(`${setting} is covered by ${coveredBy}`);
-    if (lineStep < fontSize * 0.9) faults.push(`the lines of ${setting} run into each other`);
+    if (collisions.length > 0) {
+      faults.push(`the lines of ${setting} run into each other: ${collisions.join(", ")}`);
+    }
     for (const run of runs) {
       if (!isInside(run, safe)) faults.push(`${setting} leaves the picture: ${say(run)}`);
       for (const { what, box } of inside) {
@@ -340,7 +373,7 @@ export function faultsIn({ picture, texts, things, bare }: Layout, values: Value
     }
   }
   for (const { what, box } of things) {
-    if (!isInside(box, picture)) faults.push(`${what} leaves the picture: ${say(box)}`);
+    if (!isInside(box, safe)) faults.push(`${what} leaves the picture: ${say(box)}`);
   }
   return [...new Set(faults)];
 }

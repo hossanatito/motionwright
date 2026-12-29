@@ -82,6 +82,64 @@ const WORDS = {
   "an empty second line": "",
 };
 
+const EIGHTY_IN_ARABIC =
+  "رحلة الصباح الطويلة حول الجزر من أول قارب في السادسة إلى آخر قارب في الثامنة غدا";
+
+/** Letters with marks, by the number of separate pieces of ink that each has. */
+const LETTERS = {
+  Vietnamese: {
+    ế: 3,
+    ề: 3,
+    ễ: 3,
+    ể: 3,
+    ệ: 3,
+    ấ: 3,
+    ầ: 3,
+    ậ: 3,
+    ắ: 3,
+    ằ: 3,
+    ẵ: 3,
+    ặ: 3,
+    ố: 3,
+    ồ: 3,
+  },
+  "Vietnamese, one mark": {
+    ộ: 3,
+    ớ: 2,
+    ờ: 2,
+    ợ: 2,
+    ứ: 2,
+    ả: 2,
+    ỉ: 2,
+    ỹ: 2,
+    ĩ: 2,
+    ũ: 2,
+    Ế: 3,
+    Ộ: 3,
+  },
+  Polish: { ą: 1, ć: 2, ę: 1, ł: 1, ń: 2, ó: 2, ś: 2, ź: 2, ż: 2 },
+  Czech: { č: 2, ď: 1, ě: 2, ň: 2, ř: 2, š: 2, ť: 1, ů: 2, ý: 2, ž: 2 },
+  Turkish: { ğ: 2, ı: 1, İ: 2, ş: 1, ü: 3 },
+  Romanian: { ă: 2, â: 2, î: 2, ș: 2, ț: 2 },
+  "Yoruba and Igbo": {
+    ẹ: 2,
+    ẹ́: 3,
+    ẹ̀: 3,
+    ọ: 2,
+    ọ́: 3,
+    ọ̀: 3,
+    ṣ: 2,
+    ị: 3,
+    ụ: 2,
+    ụ́: 3,
+    ṅ: 2,
+    ǹ: 2,
+    m̀: 2,
+  },
+  French: { é: 2, è: 2, ê: 2, ë: 3, ï: 3, ç: 1, ÿ: 3, Ÿ: 3, œ: 1 },
+  German: { ä: 3, ö: 3, ü: 3, ß: 1, Ü: 3, ẞ: 1 },
+};
+
 const textsOf = (id: StarterId) =>
   stage.settings[id].flatMap((setting) => (setting.type === "text" ? [setting] : []));
 
@@ -97,20 +155,30 @@ const ALL = STARTERS.flatMap(({ id, seconds }) =>
 /** The first frame on which nothing may move any more. */
 const STILL = 30;
 
-/** The fonts that Chrome has really drawn the words of a page with. */
-async function fontsUsed(page: Page) {
+/** The fonts that Chrome has really drawn each of some elements with. */
+async function fontsOfEach(page: Page, selector: string) {
   const cdp = await page.createCDPSession();
   await cdp.send("DOM.enable");
   await cdp.send("CSS.enable");
   const { root } = await cdp.send("DOM.getDocument");
-  const request = { nodeId: root.nodeId, selector: "[data-var-text]" };
-  const used = new Map<string, { familyName: string; isCustomFont: boolean }>();
-  for (const nodeId of (await cdp.send("DOM.querySelectorAll", request)).nodeIds) {
-    const { fonts } = await cdp.send("CSS.getPlatformFontsForNode", { nodeId });
-    for (const font of fonts) used.set(font.familyName, font);
-  }
+  const { nodeIds } = await cdp.send("DOM.querySelectorAll", { nodeId: root.nodeId, selector });
+  const names = await page.$$eval(selector, (all) =>
+    all.map((e) => (e as HTMLElement).dataset.what),
+  );
+  const each = await Promise.all(
+    nodeIds.map(async (nodeId, at) => ({
+      what: names[at],
+      fonts: (await cdp.send("CSS.getPlatformFontsForNode", { nodeId })).fonts,
+    })),
+  );
   await cdp.detach();
-  return [...used.values()];
+  return each;
+}
+
+/** The fonts that Chrome has really drawn the words of a page with. */
+async function fontsUsed(page: Page) {
+  const each = await fontsOfEach(page, "[data-var-text]");
+  return [...new Map(each.flatMap(({ fonts }) => fonts).map((f) => [f.familyName, f])).values()];
 }
 
 describe.each(STARTERS)("$id, as the engine tests ask", ({ id, seconds }) => {
@@ -213,6 +281,83 @@ describe.each(STARTERS)("$id, as the engine tests ask", ({ id, seconds }) => {
   });
 });
 
+test.each(STARTERS)("$id is the same in a ProRes 4444 video as in a still", async ({ id }) => {
+  const { ctx, folderOf, root } = stage;
+  const size = { width: 640, height: 360 };
+  const target = { folder: folderOf(id), projectFolder: root, values: {}, size };
+  const [video, picture] = [join(root, `${id}.mov`), join(root, `${id}-in-a-still.png`)];
+  // While it opens, so that there are half-lit colours as well.
+  const [from, to] = [9, 12];
+  const range = { ...target, frameRate: FRAME_RATE, from, to, format: "prores4444" } as const;
+  const [{ frames }] = await Promise.all([
+    hyperframes.render(ctx, { ...range, output: video }, neverCancelled()),
+    hyperframes.still(
+      ctx,
+      { ...target, frameRate: FRAME_RATE, frame: from, output: picture },
+      neverCancelled(),
+    ),
+  ]);
+  expect(frames).toBe(to - from);
+  const [moving, still] = await Promise.all(
+    [video, picture].map((file) => readPixels(ctx, file, size.width)),
+  );
+  if (!moving || !still) throw new Error("no pictures");
+  expect(moving.height).toBe(size.height);
+  let apart = 0;
+  let drawn = 0;
+  for (let y = 0; y < size.height; y += 2) {
+    for (let x = 0; x < size.width; x += 2) {
+      const [a, b] = [moving.at(x, y), still.at(x, y)] as [number[], number[]];
+      const opacity = b[3] as number;
+      if (opacity > 0) drawn++;
+      // Colours count for as much as can be seen of them.
+      const isApart = a.some((value, at) => {
+        const difference = Math.abs(value - (b[at] as number));
+        return (at === 3 ? difference : (difference * opacity) / 255) > 24;
+      });
+      if (isApart) apart++;
+    }
+  }
+  expect(drawn).toBeGreaterThan(500);
+  // ProRes loses a little at the edges of letters.
+  expect(apart / drawn).toBeLessThan(0.02);
+});
+
+test("every letter is drawn whole, by one font, with its marks in their places", async () => {
+  await stage.withStarter({ id: "call-out", shape: "square" }, async ({ page, picture }) => {
+    const signs = Object.assign({}, ...Object.values(LETTERS)) as Record<string, number>;
+    const count = Object.keys(signs).length;
+    await page.setViewport({ width: 16 * 140, height: Math.ceil((8 * count) / 16) * 130 });
+    await page.evaluate(writeLetters, FONTS, Object.keys(signs));
+    const png = Buffer.from(await picture()).toString("base64");
+    const misplaced = await page.evaluate(lookAtLetters, png, signs);
+    const wrong = [];
+    for (const { what, fonts } of await fontsOfEach(page, "b")) {
+      if (fonts.length !== 1) wrong.push(`${what}: ${fonts.map((f) => f.familyName).join(" + ")}`);
+      // Letters that none of the families has are the computer's, which has them as it has them.
+      if (fonts.some((font) => font.isCustomFont)) wrong.push(...(misplaced[what ?? ""] ?? []));
+    }
+    expect(wrong).toEqual([]);
+  });
+});
+
+test.each([
+  ["an empty name", "opening-title", ""],
+  ["a name with quotes", "name-label", 'Ab"c\\'],
+  ["a name that would end the line", "call-out", "Figtree; color: red }\n*/"],
+  ["the name of a font that is not here", "end-card", "Nobody Has This 7"],
+] as const)("%s gives Figtree, and emoji stay", async (_case, id, font) => {
+  const text = textsOf(id)[0]?.id ?? "";
+  const values = { font, [text]: "Six 🚢" };
+  await stage.withStarter({ id, shape: "square", values }, async ({ page, show }) => {
+    await show(60);
+    const names = (await fontsUsed(page)).map(({ familyName }) => familyName);
+    expect(names).toContainEqual(expect.stringMatching(/figtree/i));
+    expect(names).toContainEqual(expect.stringMatching(/emoji/i));
+    expect(names).toHaveLength(2);
+  });
+});
+
 describe.concurrent.each(ALL)("$id in the $shape picture", ({ id, shape, last }) => {
   const kind = STARTERS.findIndex((starter) => starter.id === id);
   const turn = Object.keys(SHAPES).indexOf(shape) + kind;
@@ -309,12 +454,31 @@ test("80 of the widest letters in the widest font still fit", async () => {
   );
 });
 
+test.each(FONTS)("lines with marks above and below do not touch in %s", async (font) => {
+  const languages = {
+    Vietnamese: "Chuyến phà gỗ đầy ắp Ấm Ế Ỗ gửi quý khách, Ắt Ể Ễ ngày gặp Ấ Ề mùa hạ Ẩ gỡ",
+    Yoruba: "Ẹ káàbọ̀ sí ọkọ̀ Ẹ́ Ọ̀ gígùn Ẹ̀gbẹ́ Ọ̀ṣọ́ pẹ̀lú ẹgbẹ́ Ẹ́ Ọ̀ ní ọjọ́ gbogbo Ẹ̀ Ọ́",
+    Polish: "ŻÓŁĆ gęślą jaźń, ŚŹĆ Ż gęś pójdź ŃŚ kąpią ŻÓ ĆŚ jąka Ż Ś gęg ŹĆ pą",
+  };
+  for (const [language, headline] of Object.entries(languages)) {
+    const values = { headline, font };
+    await stage.withStarter({ id: "opening-title", shape: "tall", values }, async ({ measure }) => {
+      for (const { layout } of await measure(STILL)) {
+        const [text] = layout.texts;
+        expect(text?.lines, language).toBeGreaterThan(1);
+        expect(text?.collisions, language).toEqual([]);
+      }
+    });
+  }
+});
+
 describe("the end card's logo", () => {
-  const draw = async (shape: Shape, logo: string) =>
-    stage.withStarter({ id: "end-card", shape, values: { logo } }, async ({ measure }) => {
+  const draw = async (shape: Shape, logo: string, others: Values = {}) =>
+    stage.withStarter({ id: "end-card", shape, values: { ...others, logo } }, async (drawn) => {
+      const { measure } = drawn;
       const [{ layout } = { layout: undefined }] = await measure(119);
       if (!layout) throw new Error("nothing was measured");
-      expect(faultsIn(layout, wordsWith("end-card", {}))).toEqual([]);
+      expect(faultsIn(layout, wordsWith("end-card", others))).toEqual([]);
       const boxes = [
         ...layout.things.map(({ box }) => box),
         ...layout.texts.flatMap((t) => t.runs),
@@ -333,6 +497,48 @@ describe("the end card's logo", () => {
       expect(Math.abs(above - below), `${above} above, ${below} below`).toBeLessThan(0.06);
     },
   );
+
+  test("leaves no hole when its file is broken or empty", async () => {
+    await writeFile(join(stage.folderOf("end-card"), "broken.png"), "This is not a picture.");
+    await writeFile(join(stage.folderOf("end-card"), "empty.png"), "");
+    const [none, ...others] = await Promise.all(
+      ["", "broken.png", "empty.png"].map((logo) => draw("square", logo)),
+    );
+    for (const other of others) expect(other).toEqual(none);
+  });
+
+  test.each([
+    ["the default words", {}],
+    [
+      "80 letters in Arabic",
+      { headline: EIGHTY_IN_ARABIC, "web-address": EIGHTY_IN_ARABIC, font: "Cairo" },
+    ],
+    [
+      "long words in the widest font",
+      {
+        headline: "Morning crossings to all of the outer islands, every single day of the summer",
+        "web-address":
+          "elinferry.example/timetables/summer/outer-islands/morning-crossings/weekday-map",
+        font: "Unbounded",
+      },
+    ],
+  ])("shares the height with %s", async (_words, values: Values) => {
+    const logos = { upright: [300, 800], "three-by-four": [600, 800], even: [800, 800] };
+    for (const [name, [width, height]] of Object.entries(logos)) {
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="#fff"/></svg>`;
+      await writeFile(join(stage.folderOf("end-card"), `${name}.svg`), svg);
+    }
+    await Promise.all(
+      Object.keys(logos).flatMap((name) =>
+        (Object.keys(SHAPES) as Shape[]).map(async (shape) => {
+          const { logos: found, above, below } = await draw(shape, `${name}.svg`, values);
+          expect(found, `${name}, ${shape}`).toHaveLength(1);
+          // As much as the call-out leaves.
+          expect(Math.min(above, below), `${name}, ${shape}`).toBeGreaterThan(0.07);
+        }),
+      ),
+    );
+  });
 
   test.each([
     ["wide", 1600, 200],
@@ -398,6 +604,149 @@ describe("words stay readable", () => {
     });
   });
 });
+
+test.each([
+  ["name-label", "panel-colour"],
+  ["call-out", "panel-colour"],
+  ["end-card", "background-colour"],
+] as const)("%s has a see-through second tone if its panel is see-through", async (id, setting) => {
+  const values = { [setting]: "#1D3B5380" };
+  await stage.withStarter({ id, shape: "square", values }, async ({ page, show, picture }) => {
+    await show(89);
+    const opacities = await page.evaluate(opacitiesOfPaper);
+    expect(opacities.length).toBeGreaterThan(1);
+    for (const opacity of opacities) expect(opacity).toBeCloseTo(128 / 255, 1);
+    if (id !== "end-card") return;
+    // No line is seen where its halves meet.
+    const png = Buffer.from(await picture()).toString("base64");
+    expect(await page.evaluate(opacitiesAtTheEdge, png)).toEqual([128]);
+  });
+});
+
+/** Runs in the page. How opaque each surface with a colour of its own is. */
+function opacitiesOfPaper(): number[] {
+  const context = new OffscreenCanvas(1, 1).getContext("2d") as OffscreenCanvasRenderingContext2D;
+  return [...document.querySelectorAll("[data-composition-id] *")].flatMap((element) => {
+    context.clearRect(0, 0, 1, 1);
+    context.fillStyle = getComputedStyle(element).backgroundColor;
+    context.fillRect(0, 0, 1, 1);
+    const opacity = context.getImageData(0, 0, 1, 1).data[3] as number;
+    return opacity ? [opacity / 255] : [];
+  });
+}
+
+/** Runs in the page. Every opacity there is in the picture's first column. */
+async function opacitiesAtTheEdge(png: string): Promise<number[]> {
+  const picture = await createImageBitmap(
+    await (await fetch(`data:image/png;base64,${png}`)).blob(),
+  );
+  const context = new OffscreenCanvas(1, picture.height).getContext("2d");
+  if (!context) throw new Error("no canvas");
+  context.drawImage(picture, 0, 0);
+  const { data } = context.getImageData(0, 0, 1, picture.height);
+  return [...new Set(data.filter((_value, at) => at % 4 === 3))];
+}
+
+/** Runs in the page. Writes each letter in each font, in place of the graphic. */
+async function writeLetters(fonts: string[], letters: string[]): Promise<void> {
+  const stage = document.querySelector("[data-composition-id]") as HTMLElement;
+  // What comes after the chosen font is as the graphics have it.
+  const others = getComputedStyle(stage).fontFamily.split(",").slice(1).join(",");
+  const cells = fonts.flatMap((font) =>
+    letters.map((letter) => {
+      const cell = document.createElement("div");
+      cell.style.font = `500 60px/130px "${font}", ${others}`;
+      // Among others, as a browser may choose another file for a letter that is by itself.
+      const middle = Object.assign(document.createElement("b"), { textContent: letter });
+      middle.dataset.what = `${letter} in ${font}`;
+      const words = document.createElement("p");
+      words.append("a    ", middle, "    a");
+      cell.append(words);
+      return cell;
+    }),
+  );
+  const style = document.createElement("style");
+  style.textContent = `
+    body { display: grid; grid-template-columns: repeat(16, 140px); }
+    div { display: grid; justify-content: center; height: 130px; }
+    p { margin: 0; color: transparent; white-space: pre; }
+    b { font: inherit; color: #000; }`;
+  document.head.append(style);
+  // HyperFrames has set the size of the graphic on both.
+  for (const whole of [document.documentElement, document.body]) {
+    whole.style.cssText = "width: auto; height: auto; overflow: visible;";
+  }
+  document.body.replaceChildren(...cells);
+  // Laying them out asks for the files, and one that has come may lead to another.
+  do {
+    await document.fonts.ready;
+    document.body.getBoundingClientRect();
+  } while (document.fonts.status === "loading");
+}
+
+/**
+ * Runs in the page. Counts the separate pieces of ink of each letter, and says which have fewer
+ * than they should, or a mark that is not above or below them. Marks that lie on top of each
+ * other make one piece.
+ */
+async function lookAtLetters(png: string, wanted: Record<string, number>) {
+  const picture = await createImageBitmap(
+    await (await fetch(`data:image/png;base64,${png}`)).blob(),
+  );
+  const canvas = new OffscreenCanvas(picture.width, picture.height);
+  const context = canvas.getContext("2d") as OffscreenCanvasRenderingContext2D;
+  context.drawImage(picture, 0, 0);
+  const wrong: Record<string, string[]> = {};
+  for (const letter of document.querySelectorAll("b")) {
+    const what = letter.dataset.what ?? "";
+    const faults: string[] = [];
+    wrong[what] = faults;
+    const place = letter.getBoundingClientRect();
+    const [left, width] = [Math.round(place.left) - 24, Math.round(place.width) + 60];
+    const top = (letter.parentElement as Element).getBoundingClientRect().top;
+    const { data } = context.getImageData(left, top, width, 130);
+    const isInk = (at: number) => (data[at * 4 + 3] ?? 0) > 15;
+    const seen = new Uint8Array(width * 130);
+    const pieces: { size: number; left: number; right: number }[] = [];
+    for (let first = 0; first < seen.length; first++) {
+      const todo = [first];
+      const piece = { size: 0, left: width, right: 0 };
+      while (todo.length > 0) {
+        const at = todo.pop() as number;
+        if (seen[at] || !isInk(at)) continue;
+        seen[at] = 1;
+        piece.size++;
+        piece.left = Math.min(piece.left, at % width);
+        piece.right = Math.max(piece.right, at % width);
+        todo.push(at - 1, at + 1, at - width, at + width);
+      }
+      if (piece.size > 0) pieces.push(piece);
+    }
+    const [base, ...rest] = pieces.sort((a, b) => b.size - a.size);
+    if (!base) {
+      faults.push(`${what}: nothing`);
+      continue;
+    }
+    // Where marks cross, slivers are left over.
+    const marks = rest.filter(({ size }) => size > base.size * 0.04);
+    const sign = letter.textContent;
+    if (marks.length + 1 < (wanted[sign] ?? 0)) {
+      faults.push(`${what}: ${marks.length + 1} pieces, not ${wanted[sign]}`);
+    }
+    // Czech writes the mark of a "ď" and a "ť" beside it.
+    if (/[ďť]/.test(sign)) continue;
+    // The dots of an "ï" may lie beside its stem, as it is thin.
+    const wide = base.right - base.left;
+    const room = wide < 20 ? 15 : wide * 0.1;
+    for (const mark of marks) {
+      const middle = (mark.left + mark.right) / 2;
+      if (middle < base.left - room || middle > base.right + room) {
+        faults.push(`${what}: a mark is beside it`);
+      }
+    }
+  }
+  return wrong;
+}
 
 /**
  * Runs in the page. The contrast of the letters with what is just outside their edges, when the
