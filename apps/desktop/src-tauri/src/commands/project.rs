@@ -5,7 +5,7 @@
 use mw_project::{Graphic, Problem, Project};
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use tauri::Wry;
+use tauri::{AppHandle, Manager, Wry};
 use tauri_specta::Event;
 
 use super::not_built;
@@ -82,6 +82,22 @@ pub struct SaveChanged(pub SaveStatus);
 
 pub fn prepare(builder: tauri::Builder<Wry>) -> tauri::Builder<Wry> {
     builder
+        // This plugin has to be the first: a second start of the app ends here, before it has
+        // begun anything else.
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            bring_forward(app)
+        }))
+        // For choosing files and folders, from Rust only. The window has no permission for it.
+        .plugin(tauri_plugin_dialog::init())
+}
+
+fn bring_forward(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        // These fail only when the window is closing.
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
 }
 
 /// Makes a project in the MotionWright folder in Documents, and opens it.
