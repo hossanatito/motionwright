@@ -21,8 +21,13 @@ export interface Opened {
   ): Promise<void>;
   /** The frame that a layer's strip shows in a photograph, or nothing if it is not to be read. */
   photograph(...rows: number[]): Promise<(number | undefined)[]>;
+  /** Another window hides this one until the answer is called. */
+  hide(): Promise<() => Promise<void>>;
   close(): Promise<void>;
 }
+
+/** GitHub's Windows machines are several times slower than most. */
+const UNTIL_MS = 60_000;
 
 export async function openStage(
   folder: string,
@@ -47,11 +52,11 @@ export async function openStage(
 
   const run: Opened["run"] = (work, ...args) =>
     page.evaluate(`(${work})(globalThis.preview, ...${JSON.stringify(args)})`) as never;
-  return {
+  const opened: Opened = {
     server,
     run,
     async until(what, work, ...args) {
-      const giveUp = Date.now() + 20_000;
+      const giveUp = Date.now() + UNTIL_MS;
       while (!(await run(work as never, ...args))) {
         if (Date.now() > giveUp) throw new Error(`It did not happen in time: ${what}.`);
         await new Promise((done) => setTimeout(done, 20));
@@ -64,12 +69,23 @@ export async function openStage(
         `(${readStrips})(${JSON.stringify([picture, strips, BITS])})`,
       )) as (number | undefined)[];
     },
+    async hide() {
+      const other = await browser.newPage();
+      await other.bringToFront();
+      await opened.until("the hidden window", () => document.hidden);
+      return async () => {
+        await page.bringToFront();
+        await other.close();
+        await opened.until("the window", () => !document.hidden);
+      };
+    },
     async close() {
       await browser.close();
       await server.close();
       if (mistakes.length > 0) throw new Error(`The page made mistakes: ${mistakes.join("\n")}`);
     },
   };
+  return opened;
 }
 
 /** Runs in the page. */

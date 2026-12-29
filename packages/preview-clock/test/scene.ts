@@ -1,5 +1,5 @@
 // The project that most tests in a browser play, and what they ask of it.
-import { mkdir } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { browserScript, testContext } from "@motionwright/engine-api/test-tools";
 import { afterAll, afterEach, beforeAll } from "vitest";
@@ -50,6 +50,10 @@ export function useScene() {
       makeRender(ffmpegPath, join(folder, "title.webm"), look, 1),
       makePage(join(folder, "title"), look, 1, followPage),
       makeNoise(join(folder, "music.wav"), 26),
+      writeFile(
+        join(folder, "photo.svg"),
+        `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360" fill="#2f7f93"/></svg>`,
+      ),
     ]);
   }, 120_000);
   afterAll(() => remove());
