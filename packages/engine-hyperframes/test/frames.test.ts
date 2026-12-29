@@ -1,4 +1,4 @@
-import { link, mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { link, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { launchChrome, openPreview } from "@motionwright/engine-api/conformance";
 import type { Browser } from "puppeteer-core";
@@ -388,6 +388,35 @@ test("a module written in the page that asks for a missing file is not given a m
   });
   const { problems } = await hyperframes.describe(project.ctx, { folder, frameRate: FRAME_RATE });
   expect(problems).toEqual([{ severity: "warning", message: "This file could not be loaded." }]);
+});
+
+describe("describing a graphic that calls setInterval", () => {
+  test("warns of it, says where it is and what to use", async () => {
+    const folder = await newGraphic("interval", {
+      body: '<div id="a">',
+      script: "\nsetInterval(() => { a.hidden = !a.hidden }, 100); setInterval(() => {}, 9);",
+    });
+    const source = await readFile(join(folder, "src", "index.html"), "utf8");
+    const line = source.split("\n").findIndex((text) => text.startsWith("setInterval")) + 1;
+    const { problems } = await hyperframes.describe(project.ctx, { folder, frameRate: FRAME_RATE });
+    expect(problems).toEqual([
+      {
+        severity: "warning",
+        message: expect.stringMatching(/setInterval.*real time.*CSS animation.*performance\.now/),
+        file: "src/index.html",
+        line,
+      },
+    ]);
+  });
+
+  // HyperFrames calls it too, which is no concern of whoever wrote the graphic.
+  test("does not warn of what HyperFrames does itself", async () => {
+    const found = await hyperframes.describe(project.ctx, {
+      folder: project.target.folder,
+      frameRate: FRAME_RATE,
+    });
+    expect(found.problems).toEqual([]);
+  });
 });
 
 describe("describing a graphic with CSS transitions", () => {

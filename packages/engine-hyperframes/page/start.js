@@ -82,6 +82,24 @@
   const addressOf = (text) =>
     text && URL.canParse(text, document.baseURI) ? new URL(text, document.baseURI).href : text;
 
+  // A timer that repeats is nearly always there to move something, and it keeps real time.
+  // HyperFrames calls this too.
+  const added = new URL(".", document.currentScript.src).href;
+  const startInterval = window.setInterval.bind(window);
+  window.setInterval = (...given) => {
+    // The first line is the error's own, and the second this function's.
+    const caller = new Error().stack?.split("\n")[2] ?? "";
+    if (!caller.includes(added) && !problems.some(({ kind }) => kind === "timer")) {
+      const [, url, line] = caller.match(/(https?:.*?):(\d+):\d+/) ?? [];
+      problems.push({ kind: "timer", message: NO_INTERVALS, url, line: line && Number(line) });
+    }
+    return startInterval(...given);
+  };
+  const NO_INTERVALS =
+    "This calls setInterval, which keeps real time. Frames are drawn one by one and in any order, " +
+    "so what it changes does not look the same each time. Use a CSS animation, or a " +
+    "requestAnimationFrame loop that works everything out from performance.now().";
+
   /** The first script to have failed since this was last asked, if one has. */
   const newFault = () => {
     const fault = problems.slice(reported).find(({ kind }) => kind === "script");

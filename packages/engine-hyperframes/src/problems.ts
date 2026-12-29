@@ -21,7 +21,7 @@ export function pathOf(url: string): string {
 
 /** What page/start.js reports. */
 export interface PageProblem {
-  kind: "script" | "file" | "picture" | "graphic";
+  kind: "script" | "file" | "timer" | "picture" | "graphic";
   message: string;
   url?: string;
   line?: number;
@@ -54,8 +54,9 @@ export class GraphicFault extends PlainError {
 
 /** Says where a problem is in the graphic's own source, if it is there. */
 export function toGraphicProblem({ kind, message, url, line }: PageProblem): GraphicProblem {
-  // A picture or font that does not load leaves a gap; the rest of the graphic still works.
-  const severity = kind === "file" ? "warning" : "error";
+  // A picture or font that does not load leaves a gap; the rest of the graphic still works. What a
+  // timer does may be of no concern to the picture.
+  const severity = kind === "file" || kind === "timer" ? "warning" : "error";
   if (!url?.startsWith(ADDRESS)) {
     return { severity, message: url ? `${message} (${url})` : message };
   }
