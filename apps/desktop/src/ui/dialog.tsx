@@ -9,7 +9,7 @@ export function Dialog({
 }: {
   title: string;
   /** Called for Escape too. Without it, only the buttons end the dialog. */
-  onClose?: () => void;
+  onClose?: (() => void) | undefined;
   children: ReactNode;
 }) {
   const element = useRef<HTMLDialogElement>(null);

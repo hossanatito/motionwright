@@ -33,14 +33,17 @@ export function Notices() {
 
 /** Says that the app has not answered for a while, for as long as that is so. */
 export function LateNote() {
-  const isLate = useEditorState(({ late }) => late > 0);
+  const isLate = useEditorState(({ late, isHeldUp }) => late > 0 || isHeldUp);
+  const isHeldUp = useEditorState(({ isHeldUp }) => isHeldUp);
   if (!isLate) return null;
   return (
     <div className="notice" role="alert">
       <Icon name="warning" />
       <p>
-        MotionWright is taking longer than it should. You can wait a little. If nothing changes,
-        close MotionWright and open it again.
+        {isHeldUp
+          ? "MotionWright has not answered for a while. Your latest changes wait for that, and are not saved yet."
+          : "MotionWright is taking longer than it should."}{" "}
+        You can wait a little. If nothing changes, close MotionWright and open it again.
       </p>
     </div>
   );

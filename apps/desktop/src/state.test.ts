@@ -260,13 +260,11 @@ test("a graphic and its new track are one step back", async () => {
   expect(project().tracks).toHaveLength(before);
 });
 
-test("a graphic for a track that is still being made comes on one of its own if it must", async () => {
+/** Adds two graphics, the second on the track that is made for the first. */
+async function addTwoGraphics() {
   await editor.openProject(LAUNCH);
   const [title] = await app.graphicTemplates();
   if (!title) throw new Error("There are no templates.");
-  const before = project().tracks.length;
-  // The first one has no answer yet when the second is sent.
-  const { next, call } = holdBack("addGraphic");
   void editor.addGraphic(title);
   await wait(0);
   const [first] = editor.state.making;
@@ -275,13 +273,35 @@ test("a graphic for a track that is still being made comes on one of its own if 
     first?.trackId,
     first?.trackId,
   ]);
-  await wait(3100);
-  expect(call).toHaveBeenCalledTimes(2);
-  await next();
-  await next();
+  return () => project().tracks.find(({ id }) => id === first?.trackId);
+}
+
+test("a graphic for a track that is still being made waits for that track", async () => {
+  await begin({ makePace: 4000 });
+  await editor.openProject(LAUNCH);
+  const before = project().tracks.length;
+  const track = await addTwoGraphics();
+  await wait(9000);
   expect(words()).toEqual([]);
   expect(editor.state.making).toEqual([]);
-  expect(project().tracks).toHaveLength(before + 2);
+  expect(project().tracks).toHaveLength(before + 1);
+  expect(track()?.clips).toHaveLength(2);
+});
+
+test("a graphic gets a track of its own if the one it was meant for is not made", async () => {
+  await editor.openProject(LAUNCH);
+  const before = project().tracks.length;
+  const answer = Promise.withResolvers<never>();
+  vi.spyOn(app, "addGraphic").mockReturnValueOnce(answer.promise);
+  const track = await addTwoGraphics();
+  answer.reject(new Error("The disk is full."));
+  await wait(100);
+  expect(words()).toEqual(["The disk is full."]);
+  expect(project().tracks).toHaveLength(before + 1);
+  expect(track()).toBeUndefined();
+  expect(project().tracks.flatMap(({ clips }) => clips)).toContainEqual(
+    expect.objectContaining({ start: 3000 }),
+  );
 });
 
 test("a graphic that cannot be made says why, and leaves no empty track", async () => {
@@ -414,17 +434,24 @@ test("says so when a command does not answer in 15 seconds, until it does", asyn
   expect(editor.state.late).toBe(0);
   await wait(200);
   expect(editor.state.late).toBe(1);
-  // What comes after it is not held up any longer.
-  await editor.edit(() => ({ label: "Rename", edits: [{ type: "renameProject", name: "New" }] }));
+  // What comes after it waits for it, and is shown.
+  const renamed = rename("New");
   expect(project().name).toBe("New");
-  // Making a graphic may take as long as it needs.
-  const [title] = await fake.graphicTemplates();
-  if (title) void editor.addGraphic(title);
   await wait(30_000);
+  expect(editor.state.answered?.project.name).toBe("Old");
   expect(editor.state.late).toBe(1);
   answer();
   await undone;
-  expect(editor.state.late).toBe(0);
+  await renamed;
+  expect(editor.state.answered?.project.name).toBe("New");
+  expect(editor.state).toMatchObject({ late: 0, isHeldUp: false });
+  // Making a graphic may take as long as it needs, until something else waits for it.
+  const [title] = await fake.graphicTemplates();
+  if (title) void editor.addGraphic(title);
+  await wait(30_000);
+  expect(editor.state).toMatchObject({ late: 0, isHeldUp: false });
+  void rename("Newer");
+  expect(editor.state).toMatchObject({ late: 0, isHeldUp: true });
 });
 
 test("a project that cannot be saved is not left without asking", async () => {
@@ -448,9 +475,9 @@ test("asks what to do when the app cannot close, each time it is told", async ()
   await editor.start();
   await editor.openProject(LAUNCH);
   app.send("saveChanged", { state: "failed", reason: "The disk is full." });
-  app.send("quitBlocked", { reason: "The disk is full." });
+  quitBlocked("The disk is full.", false);
   const first = editor.state.question;
-  app.send("quitBlocked", { reason: "The disk is still full." });
+  quitBlocked("The disk is still full.", false);
   const second = editor.state.question;
   expect(second).toMatchObject({ leaving: "app", reason: "The disk is still full." });
   expect(second?.times).toBe((first?.times ?? 0) + 1);
@@ -567,6 +594,18 @@ function holdBack(name: "applyEdit" | "undo" | "closeProject" | "copyGraphic" | 
     },
   };
 }
+const quitBlocked = (reason: string, stillSaving: boolean) => {
+  const blocked = { reason, stillSaving };
+  app.send("quitBlocked", blocked);
+};
+/** Only the first call of a command takes this long. */
+function delayFirst(name: "applyEdit" | "copyGraphic", time: number) {
+  const real = app[name] as (...args: unknown[]) => Promise<never>;
+  vi.spyOn(app, name).mockImplementationOnce(async (...args: unknown[]) => {
+    await new Promise((resolve) => setTimeout(resolve, time));
+    return real(...args);
+  });
+}
 const rename = (name: string) =>
   editor.edit(() => ({ label: "Rename project", edits: [{ type: "renameProject", name }] }));
 /** Lets what has been held back so far be refused. */
@@ -660,39 +699,82 @@ test("an event that comes before the answer to its change does it no second time
   expect(clips(1)).toHaveLength(2);
 });
 
-test("a change that gets no answer is waited for no longer than 15 seconds", async () => {
+test("nothing overtakes a change that gets no answer, and all of it is shown", async () => {
   await editor.openProject(LAUNCH);
-  const { call } = holdBack("applyEdit");
+  const { call, next } = holdBack("applyEdit");
   void rename("New");
   void editor.edit(() => ({
     label: "Hide track",
     edits: [{ type: "updateTrack", trackId: project().tracks[0]?.id ?? "", hidden: true }],
   }));
-  await wait(14_900);
+  await wait(60_000);
   expect(call).toHaveBeenCalledTimes(1);
-  await wait(200);
-  expect(call).toHaveBeenCalledTimes(2);
+  expect(project().name).toBe("New");
+  expect(project().tracks[0]?.hidden).toBe(true);
+  expect(editor.state).toMatchObject({ isWaiting: true });
+  expect(editor.state.late).toBe(1);
+  await next();
+  await next();
+  expect(editor.state.answered?.project).toEqual(project());
+  expect(editor.state).toMatchObject({ isWaiting: false, late: 0 });
 });
 
-test("a copy that takes long holds up nothing for more than 3 seconds", async () => {
-  await begin({ makePace: 10_000 });
+test("a clip that is moved twice stays where it was put last, however late the answer", async () => {
+  await editor.openProject(LAUNCH);
+  const clip = clips(1).at(-1);
+  if (!clip) throw new Error("There is no clip.");
+  delayFirst("applyEdit", 17_500);
+  const move = (by: number) => editor.edit(({ project }) => moveClips(project, [clip.id], by));
+  const starts = new Set<number | undefined>();
+  void move(40);
+  void move(60);
+  editor.subscribe(() => starts.add(clips(1).at(-1)?.start));
+  await wait(20_000);
+  expect([...starts]).toEqual([clip.start + 100]);
+  expect(editor.state.answered?.project).toEqual(project());
+});
+
+test("the words typed last win over those that wait for a slow copy", async () => {
+  const [first, second] = await splitTitle();
+  delayFirst("copyGraphic", 4000);
+  editor.setValue(second, "headline", "First words");
+  await wait(400);
+  const seen = new Set<unknown>();
+  editor.setValue(second, "headline", "Second words");
+  editor.subscribe(() => seen.add(editor.valueOf(second, "headline")));
+  await wait(10_000);
+  expect([...seen]).toEqual(["Second words"]);
+  expect(graphicOf(second)?.values.headline).toBe("Second words");
+  expect(graphicOf(first)?.values.headline).toBe("Meet MotionWright");
+  expect(editor.state.isWaiting).toBe(false);
+});
+
+test("typing the old value back wins over a copy that takes 3.5 seconds", async () => {
+  await begin({ makePace: 3500 });
+  const [, second] = await splitTitle();
+  editor.setValue(second, "headline", "Only here");
+  await wait(3300);
+  editor.setValue(second, "headline", "Meet MotionWright");
+  await wait(10_000);
+  expect(graphicOf(second)?.values.headline).toBe("Meet MotionWright");
+});
+
+test("a slow copy holds up what comes after it, and the window says so after 15 seconds", async () => {
+  await begin({ makePace: 20_000 });
   const [, second] = await splitTitle();
   editor.setValue(second, "headline", "Only here");
   await wait(400);
   void rename("New");
   expect(project().name).toBe("New");
+  await wait(14_900);
   expect(editor.state.answered?.project.name).toBe("My launch video");
-  await wait(3000);
+  expect(editor.state.isHeldUp).toBe(false);
+  await wait(200);
+  expect(editor.state.isHeldUp).toBe(true);
+  await wait(5000);
+  expect(editor.state.isHeldUp).toBe(false);
   expect(editor.state.answered?.project.name).toBe("New");
-  // Undo still takes back the newest thing first.
-  await editor.undo();
-  expect(project().name).toBe("My launch video");
-  expect(editor.valueOf(second, "headline")).toBe("Only here");
-  await editor.undo();
-  expect(editor.valueOf(second, "headline")).toBe("Meet MotionWright");
-  await wait(20_000);
-  expect(editor.valueOf(second, "headline")).toBe("Meet MotionWright");
-  expect(editor.state.open?.undo).toBe("Split clip");
+  expect(graphicOf(second)?.values.headline).toBe("Only here");
 });
 
 // ---- Undo while something waits ----
@@ -795,6 +877,40 @@ test("undo while a graphic is made takes back that graphic", async () => {
   expect(project().name).toBe("New");
 });
 
+test("a change made while an undo waits is shown at once, and has its name", async () => {
+  await editor.openProject(LAUNCH);
+  await rename("New");
+  const [clip] = clips(1);
+  if (!clip) throw new Error("There is no clip.");
+  const { next } = holdBack("undo");
+  void editor.undo();
+  void editor.edit(({ project }) => moveClips(project, [clip.id], 300));
+  expect(clips(1)[0]?.start).toBe(clip.start + 300);
+  expect(editor.state.open?.undo).toBe("Move clip");
+  await editor.undo();
+  expect(editor.state.said.text).toBe("Undone: Move clip");
+  expect(clips(1)[0]?.start).toBe(clip.start);
+  void editor.edit(({ project }) => moveClips(project, [clip.id], 200));
+  await next();
+  expect(clips(1)[0]?.start).toBe(clip.start + 200);
+  expect(project().name).toBe("My launch video");
+  expect(editor.state.answered?.project).toEqual(project());
+});
+
+test("a change whose clip is gone when its turn comes tells the user", async () => {
+  const [, second] = await splitTitle();
+  const { next } = holdBack("undo");
+  void editor.undo();
+  editor.setValue(second, "headline", "Too late");
+  editor.release(`${second}/headline`);
+  await next();
+  expect(clips(1).map(({ id }) => id)).not.toContain(second);
+  expect(words()).toEqual([
+    "“Change headline” could not be made, because its clip is not there any more.",
+  ]);
+  expect(editor.state.isWaiting).toBe(false);
+});
+
 // ---- Whether all is saved ----
 
 test("knows of everything that is not in the project yet", async () => {
@@ -867,18 +983,104 @@ test("a project whose change gets no answer can be closed without it", async () 
   expect(words()).toEqual([]);
 });
 
-test("leaving asks too if the closing itself takes more than 3 seconds", async () => {
+test("a project that is being closed takes no more changes, and says so after 3 seconds", async () => {
   await editor.openProject(LAUNCH);
+  const clipId = clips(1)[0]?.id ?? "";
   const { next } = holdBack("closeProject");
+  const edit = vi.spyOn(app, "applyEdit");
   void editor.leave();
-  await wait(3100);
+  await wait(0);
+  expect(editor.state).toMatchObject({ isClosing: true, question: undefined });
+  editor.setValue(clipId, "headline", "Cut off");
+  expect(await rename("New")).toBe(false);
+  await editor.undo();
+  expect(editor.state).toMatchObject({ typed: {}, isWaiting: false });
+  expect(project().name).toBe("My launch video");
+  await wait(3000);
   expect(editor.state.question).toMatchObject({
     leaving: "project",
-    reason: "MotionWright is still saving the project.",
+    reason: "The project closes as soon as it is saved.",
+    canGoOn: false,
   });
-  // It has worked after all, so the project is gone whatever the user is reading.
+  // That cannot be kept, so it does nothing.
+  editor.goOnWorking();
+  expect(editor.state.question).toBeDefined();
   await next();
-  expect(editor.state).toMatchObject({ open: undefined, question: undefined });
+  expect(edit).not.toHaveBeenCalled();
+  expect(editor.state).toMatchObject({ open: undefined, question: undefined, isClosing: false });
+});
+
+test("a closing that is refused late gives the project back", async () => {
+  await editor.openProject(LAUNCH);
+  const answer = Promise.withResolvers<null>();
+  vi.spyOn(app, "closeProject").mockReturnValueOnce(answer.promise as never);
+  void editor.leave();
+  await wait(5000);
+  answer.reject(new Error("The disk is full."));
+  await wait(0);
+  expect(editor.state).toMatchObject({
+    isClosing: false,
+    question: { reason: "The disk is full.", canGoOn: true },
+  });
+  editor.goOnWorking();
+  expect(await rename("New")).toBe(true);
+});
+
+test("an answer to a closing that was given up closes no other project", async () => {
+  await editor.openProject(LAUNCH);
+  const answer = Promise.withResolvers<null>();
+  vi.spyOn(app, "closeProject").mockReturnValueOnce(answer.promise as never);
+  void editor.leave();
+  await wait(3100);
+  await editor.leaveWithoutSaving();
+  expect(editor.state.open).toBeUndefined();
+  await editor.openProject(LAUNCH);
+  answer.resolve(null);
+  await wait(0);
+  expect(editor.state.open).toBeDefined();
+  expect(await rename("New")).toBe(true);
+});
+
+test("going on working while a change is waited for stops the leaving", async () => {
+  await editor.openProject(LAUNCH);
+  const { next } = holdBack("applyEdit");
+  const close = vi.spyOn(app, "closeProject");
+  void rename("New");
+  void editor.leave();
+  await wait(3100);
+  void editor.tryLeavingAgain();
+  await wait(100);
+  expect(editor.state.question?.canGoOn).toBe(true);
+  editor.goOnWorking();
+  await next();
+  await wait(5000);
+  expect(close).not.toHaveBeenCalled();
+  expect(editor.state).toMatchObject({ question: undefined, isClosing: false });
+  const renamed = rename("Newer");
+  await next();
+  expect(await renamed).toBe(true);
+});
+
+test("closing without saving that fails still leaves a project that is saved after all", async () => {
+  await editor.openProject(LAUNCH);
+  const saved = Promise.withResolvers<null>();
+  const unsaved = Promise.withResolvers<null>();
+  vi.spyOn(app, "closeProject")
+    .mockReturnValueOnce(saved.promise as never)
+    .mockReturnValueOnce(unsaved.promise as never);
+  void editor.leave();
+  await wait(3100);
+  void editor.leaveWithoutSaving();
+  expect(editor.state.question).toMatchObject({ canGoOn: false, isTrying: true });
+  unsaved.reject(new Error("The folder is in use."));
+  await wait(0);
+  expect(editor.state).toMatchObject({
+    isClosing: true,
+    question: { reason: "The folder is in use.", canGoOn: false, isTrying: false },
+  });
+  saved.resolve(null);
+  await wait(0);
+  expect(editor.state).toMatchObject({ open: undefined, isClosing: false });
 });
 
 test("a change that is refused while leaving stops the leaving", async () => {
@@ -897,7 +1099,7 @@ test("a change that is refused while leaving stops the leaving", async () => {
 
 test("trying again to close the app sends what is held back first", async () => {
   await editor.openProject(LAUNCH);
-  app.send("quitBlocked", { reason: "The disk is full." });
+  quitBlocked("The disk is full.", false);
   editor.setValue(clips(1)[0]?.id ?? "", "headline", "Hey");
   const order: string[] = [];
   for (const name of ["applyEdit", "closeProject", "quitWithoutSaving"] as const) {
@@ -979,6 +1181,61 @@ test("closing the app waits for a graphic that is still being made", async () =>
   expect(editor.state.question?.reason).toBe(
     "MotionWright is still working on this: Add opening title.",
   );
+});
+
+test("nothing can be changed once the app may close, until it says why it cannot", async () => {
+  await editor.openProject(LAUNCH);
+  vi.spyOn(app, "readyToClose").mockResolvedValue(null as never);
+  app.send("closing", { attempt: 1 });
+  await wait(0);
+  expect(editor.state).toMatchObject({ isClosing: true, question: undefined });
+  expect(await rename("New")).toBe(false);
+  await wait(3000);
+  expect(editor.state.question).toMatchObject({
+    leaving: "app",
+    reason: "MotionWright closes as soon as the project is saved.",
+    canGoOn: false,
+    times: 0,
+  });
+  const reason = "The project is still being saved.";
+  quitBlocked(reason, true);
+  editor.goOnWorking();
+  expect(editor.state.question).toMatchObject({ reason, canGoOn: false, times: 1 });
+  expect(editor.state.isClosing).toBe(true);
+  quitBlocked("The disk is full.", false);
+  expect(editor.state.question).toMatchObject({ reason: "The disk is full.", canGoOn: true });
+  editor.goOnWorking();
+  expect(editor.state).toMatchObject({ question: undefined, isClosing: false });
+  expect(await rename("New")).toBe(true);
+});
+
+test("an answer that comes after the app has refused to close locks nothing", async () => {
+  await editor.openProject(LAUNCH);
+  vi.spyOn(app, "readyToClose").mockResolvedValue(null as never);
+  const { next } = holdBack("applyEdit");
+  void rename("New");
+  app.send("closing", { attempt: 1 });
+  await wait(100);
+  quitBlocked("The disk is full.", false);
+  await next();
+  expect(editor.state).toMatchObject({ isClosing: false, question: { canGoOn: true } });
+});
+
+test("trying again to close the app offers to go on only until the project is closing", async () => {
+  await editor.openProject(LAUNCH);
+  quitBlocked("The disk is full.", false);
+  const { next } = holdBack("closeProject");
+  const quit = vi.spyOn(app, "quitWithoutSaving");
+  void editor.tryLeavingAgain();
+  await wait(0);
+  expect(editor.state.question).toMatchObject({ canGoOn: false, isTrying: true });
+  await wait(3000);
+  expect(editor.state.question).toMatchObject({
+    ...{ leaving: "app", canGoOn: false, isTrying: false },
+    reason: "MotionWright closes as soon as the project is saved.",
+  });
+  await next();
+  expect(quit).toHaveBeenCalledOnce();
 });
 
 // ---- Exporting, while something waits ----

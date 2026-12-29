@@ -370,6 +370,86 @@ test("asks what to do when the project cannot be left, and can go on without wai
   expect(screen.getByRole("button", { name: "Make project" })).toBeDefined();
 });
 
+test("says that later changes wait when the app does not answer", async () => {
+  show();
+  const field = await openTitle();
+  vi.spyOn(app, "applyEdit").mockReturnValue(new Promise(() => {}));
+  vi.useFakeTimers();
+  for (const words of ["First words", "Second words"]) {
+    type(field, words);
+    fireEvent.blur(field);
+  }
+  await act(() => vi.advanceTimersByTimeAsync(15_100));
+  expect(field.value).toBe("Second words");
+  expect(screen.getByRole("alert").textContent).toMatch(/latest changes wait .* not saved yet/);
+});
+
+/** The choices of the question that is on the screen. */
+const choices = () =>
+  within(screen.getByRole("dialog"))
+    .getAllByRole("button")
+    .map(({ textContent }) => textContent);
+const ALL_CHOICES = ["Go on working", "Close without saving", "Try again"];
+
+test("a project that is being closed can only be closed faster, until it is refused", async () => {
+  show();
+  const field = await openTitle();
+  const answer = Promise.withResolvers<void>();
+  vi.spyOn(app, "closeProject").mockReturnValueOnce(answer.promise);
+  vi.useFakeTimers();
+  const project = screen.getByRole("button", { name: /^Project / });
+  fireEvent.click(project);
+  fireEvent.click(screen.getByRole("menuitem", { name: "All projects" }));
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  const editor = field.closest<HTMLElement>(".editor");
+  expect(editor?.hasAttribute("inert")).toBe(true);
+  type(field, "Cut off");
+  fireEvent.keyDown(document.body, { key: "?" });
+  expect(field.value).toBe("Meet MotionWright");
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  await act(() => vi.advanceTimersByTimeAsync(3000));
+  const question = screen.getByRole("dialog", { name: "The project is still being saved" });
+  expect(within(question).getByRole("alert").textContent).toBe(
+    "The project closes as soon as it is saved.",
+  );
+  expect(choices()).toEqual(["Close without saving"]);
+  // A key that is still being pressed must not choose it.
+  expect(document.activeElement).toBe(within(question).getByRole("alert"));
+  fireEvent(question, new Event("cancel", { cancelable: true }));
+  expect(screen.getByRole("dialog")).toBe(question);
+
+  answer.reject(new Error("The disk is full."));
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(within(question).getByRole("alert").textContent).toBe("The disk is full.");
+  expect(choices()).toEqual(ALL_CHOICES);
+  fireEvent.click(within(question).getByRole("button", { name: "Go on working" }));
+  expect(editor?.hasAttribute("inert")).toBe(false);
+  expect(document.activeElement).not.toBe(document.body);
+  type(field, "Kept");
+  expect(field.value).toBe("Kept");
+});
+
+test("offers to go on working only when the app says that it cannot close", async () => {
+  const quitBlockedShown = vi.fn(async () => {});
+  show({ quitBlockedShown, readyToClose: async () => {} });
+  await openLaunch();
+  vi.useFakeTimers();
+  send("closing", { attempt: 1 });
+  await act(() => vi.advanceTimersByTimeAsync(3000));
+  expect(choices()).toEqual(["Close without saving"]);
+  // The app has not asked, so it need not hear of it.
+  expect(quitBlockedShown).not.toHaveBeenCalled();
+  const blocked = { reason: "The project is still being saved.", stillSaving: true };
+  send("quitBlocked", blocked);
+  expect(quitBlockedShown).toHaveBeenCalledTimes(1);
+  expect(choices()).toEqual(["Close without saving"]);
+  const refused = { reason: "The disk is full.", stillSaving: false };
+  send("quitBlocked", refused);
+  expect(quitBlockedShown).toHaveBeenCalledTimes(2);
+  expect(choices()).toEqual(ALL_CHOICES);
+});
+
 test("an export that waits for a change says so, and can be cancelled", async () => {
   show();
   const field = await openTitle();

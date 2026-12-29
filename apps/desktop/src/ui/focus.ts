@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useRef } from "react";
+import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 
 const CAN_HAVE_FOCUS = "button:not(:disabled), input:not(:disabled), select, [tabindex='0']";
 const allIn = (element: Element | null | undefined) => [
@@ -37,3 +37,24 @@ export function useKeptFocus(container: RefObject<HTMLElement | null>) {
     (next ?? allIn(document.querySelector("main"))[0])?.focus();
   });
 }
+
+/**
+ * While part of the window takes nothing, nothing in it can have the focus. This gives the focus
+ * back afterwards, or to the first thing in the middle of the window.
+ */
+export function useFocusGivenBack(isAway: boolean) {
+  const had = useRef<Element>(null);
+  useLayoutEffect(() => {
+    if (isAway) {
+      had.current ??= document.activeElement;
+      return;
+    }
+    const before = had.current;
+    had.current = null;
+    if (!before) return;
+    if (before instanceof HTMLElement && before.isConnected) before.focus();
+    if (!isFocused()) allIn(document.querySelector("main"))[0]?.focus();
+  }, [isAway]);
+}
+
+const isFocused = () => document.activeElement !== null && document.activeElement !== document.body;

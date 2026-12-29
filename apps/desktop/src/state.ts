@@ -49,6 +49,9 @@ import type {
 } from "./real-app.ts";
 import { watchCalls } from "./watch-calls.ts";
 
+// Until the app's own type has it.
+type QuitBlocked = { reason: string; stillSaving?: boolean };
+
 /** How long a file that was just imported is marked as new. */
 const NEW_FOR = 6000;
 const MOST_NOTICES = 3;
@@ -66,7 +69,12 @@ export interface Notice {
 export interface Question {
   leaving: "project" | "app";
   reason: string;
-  /** How often it was asked. The app has to hear of each time that it is on the screen. */
+  /**
+   * False from the moment on when the app has been asked to close the project: that happens as soon
+   * as it is saved, and nothing can stop it.
+   */
+  canGoOn: boolean;
+  /** How often the app has asked. It has to hear of each time that it is on the screen. */
   times: number;
   isTrying: boolean;
 }
@@ -85,6 +93,8 @@ export interface State extends Seen {
   isWaiting: boolean;
   /** A project is being opened, made or closed. */
   isMoving: boolean;
+  /** The project closes as soon as it is saved, so it takes no more changes. */
+  isClosing: boolean;
   save: SaveStatus;
   selection: readonly ClipId[];
   imports: readonly Import[];
@@ -128,7 +138,7 @@ export class Editor {
   state: State = {
     ...NOTHING_OPEN,
     ...{ open: undefined, answered: undefined, typed: {}, making: [], copying: [] },
-    isWaiting: false,
+    ...{ isWaiting: false, isHeldUp: false, isClosing: false },
     ...{ connection: "starting", appVersion: "", helper: { state: "starting" } },
     ...{ setup: undefined, recent: undefined, isMoving: false },
     ...{ notices: [], late: 0, said: { text: "", times: 0 } },
@@ -144,6 +154,15 @@ export class Editor {
   readonly #changes: Changes;
   /** A project is being opened, so its first state may come at any time. */
   #isOpening = false;
+  /** The attempt to leave that is under way. A new one, or going on working, takes its place. */
+  #leaving: object | undefined;
+  /** Counts the projects that were left, so that a late answer about one touches no other. */
+  #timesLeft = 0;
+  /** What is closing the project: this window, the app that ends, or the user, without saving. */
+  readonly #closing = new Set<"project" | "app" | "unsaved">();
+  /** Counts how often the app has said why it cannot close. */
+  #timesBlocked = 0;
+  #closingTimer: ReturnType<typeof setTimeout> | undefined;
   /** The export that waits for the changes before it. */
   #exporting: object | undefined;
   readonly #askedViews = new Map<MediaId, { again: boolean }>();
@@ -236,7 +255,7 @@ export class Editor {
       ),
       app.onSaveChanged(hear((save) => this.#set({ save }))),
       app.onClosing(hear(({ attempt }) => void this.#getReadyToClose(attempt))),
-      app.onQuitBlocked(hear(({ reason }) => this.#ask("app", reason))),
+      app.onQuitBlocked(hear((blocked) => this.#quitBlocked(blocked))),
       app.onImportChanged(hear((change) => this.#importChanged(change))),
       app.onFilesDropped(hear((files) => this.#dropped(files))),
       app.onMediaViewChanged(
@@ -358,79 +377,103 @@ export class Editor {
 
   /** Closes the project and goes back to the list. If it cannot be saved, the user is asked. */
   async leave(): Promise<void> {
-    if (this.state.isMoving || !this.state.open) return;
+    if (this.state.isMoving || this.state.isClosing || !this.state.open || this.#leaving) return;
     this.playhead.pause();
-    this.#set({ isMoving: true });
-    const problem = await this.#close(() => this.#left());
-    if (problem) this.#ask("project", problem);
-    this.#set({ isMoving: false });
+    await this.#leave("project");
   }
 
   /**
-   * Sends what is held back, closes the project, and then does `after`. Answers with what keeps it
-   * open, or with nothing if it is closed, or if the user first has to read why a change was
-   * refused.
+   * Sends what is held back, and closes the project. The user is asked if that does not work, or
+   * takes long. A change that is refused meanwhile stops it, and the user reads why.
    */
-  async #close(after: () => Promise<void>): Promise<string | undefined> {
+  async #leave(leaving: Question["leaving"]): Promise<void> {
+    const own = {};
+    this.#leaving = own;
     const settled = await this.#changes.settle();
+    // The user may have decided to go on working.
+    if (this.#leaving !== own) return;
+    this.#leaving = undefined;
     if (settled.state === "refused") {
       this.tell(settled.reason, true);
       this.goOnWorking();
-      return undefined;
+      return;
     }
-    if (settled.state === "late") return settled.reason;
-    let isLate = false;
-    const closing = this.app.closeProject(false).then(
-      async () => {
-        await after();
-        return undefined;
-      },
-      (error: unknown) => {
-        // The user is being asked by now, and can read there why it did not work.
-        if (isLate) this.#setQuestion({ reason: sentence(error) });
-        return sentence(error);
-      },
-    );
-    return Promise.race([
-      closing,
-      new Promise<string>((resolve) => {
-        const timer = setTimeout(() => {
-          isLate = true;
-          resolve("MotionWright is still saving the project.");
-        }, PATIENCE);
-        void closing.then(() => clearTimeout(timer));
-      }),
-    ]);
+    if (settled.state === "late") {
+      this.#ask(leaving, settled.reason);
+      return;
+    }
+    const before = this.#timesLeft;
+    this.#beginClosing("project", leaving);
+    try {
+      await this.app.closeProject(false);
+    } catch (error) {
+      if (before !== this.#timesLeft) return;
+      this.#endClosing("project");
+      this.#ask(leaving, sentence(error));
+      return;
+    }
+    if (before !== this.#timesLeft) return;
+    if (this.state.question?.leaving !== "app") return this.#left();
+    try {
+      await this.app.quitWithoutSaving();
+    } catch (error) {
+      // The project is closed by now, so there is nothing to go back to.
+      await this.#left();
+      this.tell(sentence(error));
+    }
+  }
+
+  /** From now on nothing can stop the closing. If it takes long, the window says so. */
+  #beginClosing(what: "project" | "app", leaving: Question["leaving"]) {
+    this.#closing.add(what);
+    this.#set({ isClosing: true });
+    this.#setQuestion({ canGoOn: false });
+    clearTimeout(this.#closingTimer);
+    this.#closingTimer = setTimeout(() => {
+      const isApp = leaving === "app" || this.state.question?.leaving === "app";
+      this.#ask(
+        leaving,
+        isApp
+          ? "MotionWright closes as soon as the project is saved."
+          : "The project closes as soon as it is saved.",
+      );
+    }, PATIENCE);
+  }
+
+  /** The app has said that it does not close the project after all. */
+  #endClosing(what: "project" | "app" | "unsaved") {
+    this.#closing.delete(what);
+    if (this.#closing.size > 0) return;
+    clearTimeout(this.#closingTimer);
+    this.#set({ isClosing: false });
   }
 
   async leaveWithoutSaving(): Promise<void> {
-    const leaving = this.state.question?.leaving ?? "project";
-    this.#setQuestion({ isTrying: true });
+    const { question, open } = this.state;
+    if (!question || !open || this.#closing.has("unsaved")) return;
+    const before = this.#timesLeft;
+    this.#leaving = undefined;
+    this.#closing.add("unsaved");
+    this.#set({ isClosing: true });
+    this.#setQuestion({ isTrying: true, canGoOn: false });
     try {
-      if (leaving === "app") {
-        await this.app.quitWithoutSaving();
-        return;
+      if (question.leaving === "app") await this.app.quitWithoutSaving();
+      else {
+        await this.app.closeProject(true);
+        if (before === this.#timesLeft) await this.#left();
       }
-      await this.app.closeProject(true);
-      await this.#left();
     } catch (error) {
-      this.#setQuestion({ isTrying: false, reason: sentence(error) });
+      if (before !== this.#timesLeft) return;
+      this.#endClosing("unsaved");
+      this.#ask(question.leaving, sentence(error));
     }
   }
 
   async tryLeavingAgain(): Promise<void> {
-    const leaving = this.state.question?.leaving;
-    if (!leaving || this.state.question?.isTrying) return;
+    const { question } = this.state;
+    if (!question?.canGoOn || question.isTrying) return;
     this.#setQuestion({ isTrying: true });
-    const problem = await this.#close(async () => {
-      if (leaving === "project" || !this.state.question) return this.#left();
-      try {
-        await this.app.quitWithoutSaving();
-      } catch (error) {
-        this.#setQuestion({ reason: sentence(error) });
-      }
-    });
-    this.#setQuestion({ isTrying: false, ...(problem && { reason: problem }) });
+    await this.#leave(question.leaving);
   }
 
   /**
@@ -439,7 +482,10 @@ export class Editor {
    * back.
    */
   async #getReadyToClose(attempt: number) {
+    const before = this.#timesBlocked;
     const settled = await this.#changes.settle(CLOSING_PATIENCE);
+    const isStillAsked = before === this.#timesBlocked && this.state.open !== undefined;
+    if (settled.state === "done" && isStillAsked) this.#beginClosing("app", "app");
     try {
       await this.app.readyToClose(attempt, settled.state === "done" ? null : settled.reason);
     } catch (error) {
@@ -448,13 +494,38 @@ export class Editor {
     }
   }
 
+  #quitBlocked({ reason, stillSaving }: QuitBlocked) {
+    if (!stillSaving) {
+      this.#timesBlocked += 1;
+      this.#endClosing("app");
+    }
+    this.#ask("app", reason, { isFromApp: true, canGoOn: !stillSaving });
+  }
+
+  /** Goes back to the project, unless it is closing already. */
   goOnWorking() {
+    if (this.state.question?.canGoOn === false) return;
+    this.#leaving = undefined;
     this.#set({ question: undefined });
   }
 
-  #ask(leaving: Question["leaving"], reason: string) {
-    const times = (this.state.question?.times ?? 0) + 1;
-    this.#set({ question: { leaving, reason, times, isTrying: false } });
+  /** Asks the user, or changes the question that is on the screen. */
+  #ask(
+    leaving: Question["leaving"],
+    reason: string,
+    { isFromApp = false, canGoOn = true }: { isFromApp?: boolean; canGoOn?: boolean } = {},
+  ) {
+    const before = this.state.question;
+    this.#set({
+      question: {
+        // Closing the app closes the project too.
+        leaving: before?.leaving === "app" ? "app" : leaving,
+        reason,
+        canGoOn: canGoOn && this.#closing.size === 0,
+        times: (before?.times ?? 0) + (isFromApp ? 1 : 0),
+        isTrying: this.#closing.has("unsaved"),
+      },
+    });
   }
 
   #setQuestion(changes: Partial<Question>) {
@@ -463,13 +534,17 @@ export class Editor {
   }
 
   async #left() {
+    this.#timesLeft += 1;
+    this.#leaving = undefined;
+    this.#closing.clear();
+    clearTimeout(this.#closingTimer);
     this.#exporting = undefined;
     this.#changes.clear();
     this.#askedViews.clear();
     this.#failedViews.clear();
     this.#previews.clear();
     this.#earlyFailures.clear();
-    this.#set({ ...NOTHING_OPEN, notices: [] });
+    this.#set({ ...NOTHING_OPEN, isClosing: false, notices: [] });
     await this.#refreshRecent();
   }
 
@@ -529,15 +604,16 @@ export class Editor {
 
   /** Makes an edit, worked out from what the user sees. The answer says whether it was made. */
   edit(make: Make): Promise<boolean> {
+    if (this.state.isClosing) return Promise.resolve(false);
     return this.#changes.add(editStep(make));
   }
 
-  undo(): Promise<void> {
-    return this.#changes.undo();
+  async undo(): Promise<void> {
+    if (!this.state.isClosing) return this.#changes.undo();
   }
 
-  redo(): Promise<void> {
-    return this.#changes.redo();
+  async redo(): Promise<void> {
+    if (!this.state.isClosing) return this.#changes.redo();
   }
 
   /** Lets a part of the window send what it holds back whenever something else has to be done. */
@@ -564,7 +640,7 @@ export class Editor {
 
   /**
    * Keeps what the user types or drags, and sends it as one edit after a moment of quiet. `key`
-   * names what is changed; `typed` holds the value until the project has it. While something is
+   * names what is changed, a clip and what it is about it; `typed` holds the value until the project has it. While something is
    * dragged, `isHeld` keeps it back until `release`.
    */
   later(
@@ -573,7 +649,11 @@ export class Editor {
     make: (state: ProjectState, value: SettingValue) => EditRequest | undefined,
     isHeld = false,
   ) {
-    this.#changes.type(key, value, { work: (state) => make(state, value) }, isHeld);
+    const step: Step = {
+      work: (state) => make(state, value),
+      fits: (state) => findClip(state, clipOf(key)) !== undefined,
+    };
+    if (!this.state.isClosing) this.#changes.type(key, value, step, isHeld);
   }
 
   /** Sends what was typed or dragged now, for example because the user has left the field. */
@@ -593,7 +673,9 @@ export class Editor {
 
   setValue(clipId: ClipId, settingId: string, value: SettingValue, isHeld = false) {
     const step = this.#graphicStep(clipId, settingId, value);
-    this.#changes.type(`${clipId}/${settingId}`, value, step, isHeld);
+    if (!this.state.isClosing) {
+      this.#changes.type(`${clipId}/${settingId}`, value, step, isHeld);
+    }
   }
 
   /** Changes what one clip shows. A graphic that another clip shows too is copied first. */
@@ -616,6 +698,7 @@ export class Editor {
     };
     return {
       work,
+      fits: (state) => findClip(state, clipId) !== undefined,
       shows: { copyFor: clipId },
       prepare: (state) => {
         const graphic = graphicOf(state, clipId);
@@ -634,7 +717,7 @@ export class Editor {
   async addGraphic(template: GraphicTemplate, wanted?: { trackId: string; start: number }) {
     this.letGo();
     const { open, selection } = this.state;
-    if (!open) return;
+    if (!open || this.state.isClosing) return;
     const { num, den } = open.project.frameRate;
     const length = Math.max(1, Math.round((template.seconds * num) / den));
     const place: Place =
@@ -645,7 +728,7 @@ export class Editor {
     const track = newTrack(open, "graphics");
     /**
      * Where it goes. It has a track of its own if there is no room, and also if the track that it
-     * was meant for is still being made with another graphic when this one is sent.
+     * was meant for is not there, because the graphic that was to bring it could not be made.
      */
     const trackFor = ({ project }: ProjectState): { trackId: string; made: NewTrack | null } => {
       if ("trackId" in place && project.tracks.some(({ id }) => id === place.trackId)) {
@@ -666,7 +749,6 @@ export class Editor {
         making.trackId = trackId;
         return this.app.addGraphic(template.id, trackId, start, made);
       },
-      isSlow: true,
       shows: { making },
     });
     this.say(`Making ${lowerFirst(name)}`);
@@ -732,7 +814,9 @@ export class Editor {
   }
 
   #dropped(files: string[]) {
-    if (this.state.open) void this.importFiles(files);
+    if (this.state.isClosing) {
+      this.tell("The project is being closed, so these files were not added.");
+    } else if (this.state.open) void this.importFiles(files);
     else if (this.state.setup?.state === "ready") {
       this.tell("Make or open a project first. Then drop your files on it.");
     } else {
@@ -862,7 +946,7 @@ export class Editor {
   // ---- Exporting ----
 
   async startExport(scale: 1 | 2): Promise<void> {
-    if (isExporting(this.state.export)) return;
+    if (isExporting(this.state.export) || this.state.isClosing) return;
     this.playhead.pause();
     this.letGo();
     if (this.state.isWaiting && !(await this.#settleForExport())) return;
@@ -952,6 +1036,9 @@ const isShared = ({ project }: ProjectState, clipId: ClipId, graphicId: GraphicI
         transitionIn?.matte === graphicId,
     ),
   );
+
+/** The clip that a key for something typed names. */
+const clipOf = (key: string) => key.split("/")[0] ?? "";
 
 /** What a setting is: the value that was chosen, or its default. */
 export function settingValue(

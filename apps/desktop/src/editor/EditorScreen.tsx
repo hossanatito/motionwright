@@ -14,7 +14,8 @@ import { Inspector } from "../inspector/Inspector.tsx";
 import { GraphicList } from "../media/GraphicList.tsx";
 import { MediaList } from "../media/MediaList.tsx";
 import type { ClipId } from "../real-app.ts";
-import { type Editor, useEditor } from "../state.ts";
+import { type Editor, useEditor, useEditorState } from "../state.ts";
+import { useFocusGivenBack } from "../ui/focus.ts";
 import { HelperProblem, Notices } from "../ui/notices.tsx";
 import { useMedia } from "../ui/use-media.ts";
 import { KeysDialog } from "./KeysDialog.tsx";
@@ -36,6 +37,9 @@ export function EditorScreen() {
   const isNarrow = useMedia(NARROW);
   const [tab, setTab] = useState<Tab>("media");
   const [isSideOpen, setIsSideOpen] = useState(true);
+  const isClosing = useEditorState(({ isClosing }) => isClosing);
+  const isAsking = useEditorState(({ question }) => question !== undefined);
+  useFocusGivenBack(isClosing || isAsking);
 
   const openSettings = useCallback(
     (clipId: ClipId) => {
@@ -52,7 +56,7 @@ export function EditorScreen() {
   );
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
+      if (event.defaultPrevented || editor.state.isClosing) return;
       if (event.key === "Escape" && settings.current?.contains(event.target as Node)) {
         const [clip] = editor.state.selection;
         if (clip) timeline.current?.focus(clip);
@@ -80,7 +84,7 @@ export function EditorScreen() {
     </section>
   );
   return (
-    <div className={`editor${isNarrow && !isSideOpen ? " is-folded" : ""}`}>
+    <div className={`editor${isNarrow && !isSideOpen ? " is-folded" : ""}`} inert={isClosing}>
       <TopBar
         onKeys={() => setHasKeys(true)}
         side={

@@ -196,6 +196,72 @@ test("closing the app sends the words that were just typed first", async ({ page
   expect(await callsOf(page, "applyEdit")).toHaveLength(1);
 });
 
+test("a project that is being closed takes nothing more, unless that is refused", async ({
+  page,
+  open,
+}) => {
+  await page.clock.install();
+  await open();
+  await openFirst(page);
+  await clip(page, /^Morning crossing/).click();
+  const headline = page.getByRole("textbox", { name: "Headline" });
+  await headline.focus();
+  await page.evaluate(() => {
+    window.app.closeProject = () =>
+      new Promise((_, refuse) => {
+        addEventListener("refuse", () => refuse(new Error("The disk is full.")));
+      });
+    window.app.quitBlockedShown = async () => {};
+  });
+  await page.getByRole("button", { name: /^Project / }).click();
+  await page.getByRole("menuitem", { name: "All projects" }).click();
+  await expect(page.locator(".editor")).toHaveAttribute("inert", "");
+  await page.keyboard.type("Cut off");
+  await page.clock.runFor(3100);
+  const question = page.getByRole("dialog", { name: "The project is still being saved" });
+  await expect(question.getByRole("button")).toHaveText(["Close without saving"]);
+  // Neither the space bar nor Escape chooses anything.
+  await page.keyboard.press("Space");
+  await page.keyboard.press("Escape");
+  await expect(question).toBeVisible();
+  await page.evaluate(() => dispatchEvent(new Event("refuse")));
+  await expect(page.getByRole("dialog").getByRole("button")).toHaveCount(3);
+  await page.getByRole("button", { name: "Go on working" }).click();
+  expect(await callsOf(page, "applyEdit")).toEqual([]);
+  // The keyboard is still somewhere in the window, and the words can be changed again.
+  await expect(page.locator(":focus")).toHaveCount(1);
+  await headline.fill("Kept");
+  await expect(clip(page, /^Kept/)).toBeVisible();
+});
+
+for (const share of [0.6, 0.95]) {
+  test(`a slow pinch at ${share} of the opening view keeps its place`, async ({ page, open }) => {
+    await open();
+    await openFirst(page);
+    const box = await page.locator(".tl").boundingBox();
+    if (!box) throw new Error("There is no timeline.");
+    const x = Math.round(box.x + box.width * share);
+    await page.mouse.move(x, box.y + box.height / 2);
+    /** The frame under the pointer, and how many pixels wide a frame is. */
+    const place = () =>
+      page.locator(".tl").evaluate((timeline, x) => {
+        const grid = timeline.querySelector<HTMLElement>("[role=grid]");
+        const width = Number.parseFloat(grid?.style.getPropertyValue("--frame") ?? "");
+        const { left } = timeline.getBoundingClientRect();
+        return { frame: (timeline.scrollLeft + x - left - 112) / width, width };
+      }, x);
+    const before = await place();
+    await page.keyboard.down("Control");
+    for (let n = 0; n < 100; n++) await page.mouse.wheel(0, -2);
+    await page.keyboard.up("Control");
+    await expect
+      .poll(async () => (await place()).width / before.width)
+      .toBeCloseTo(1.004 ** 200, 2);
+    const { frame, width } = await place();
+    expect(Math.abs(frame - before.frame) * width).toBeLessThan(1.5);
+  });
+}
+
 test("shows odd names and words as they are, never as HTML", async ({ page, open }) => {
   await open("sample=odd");
   await openFirst(page);

@@ -5,6 +5,9 @@
 //   window works out starts from there.
 // - Undo takes back the last change in this list, and only then what the project has.
 // - All is in the project when the list is empty.
+//
+// The app gets them strictly one after the other, however long one of them takes: a later change
+// may rest on an earlier one, and must never be undone by it.
 import { withEdits } from "@motionwright/timeline-ui";
 import type {
   App,
@@ -23,9 +26,6 @@ const QUIET = 400;
 export const PATIENCE = 3000;
 /** The app goes on closing after 3 seconds, so the window has to answer before that. */
 export const CLOSING_PATIENCE = 2500;
-/** Making a graphic can take long. It holds up what comes after it no longer than this. */
-const SLOW_LIMIT = 3000;
-
 /** What a change does, with graphics that the project does not have yet. */
 export interface Work extends EditRequest {
   graphics?: Graphic[];
@@ -43,8 +43,8 @@ export interface Step {
   prepare?(state: ProjectState): Promise<void> | undefined;
   /** Sends it, where it is no simple edit. `state` is the project as the app has it. */
   send?(state: ProjectState): Promise<ProjectState>;
-  /** The app may take as long as it needs. */
-  isSlow?: boolean;
+  /** Whether what it is about is still there. Without it, the app is asked. */
+  fits?(state: ProjectState): boolean;
   /** What is shown of it until it is there. */
   shows?: { making: Making } | { copyFor: ClipId };
 }
@@ -72,7 +72,7 @@ export function editStep(make: Make): Step {
 type History = { which: "undo" | "redo"; target?: Change };
 
 class Change {
-  phase: "typing" | "waiting" | "running" | "done" = "waiting";
+  phase: "typing" | "waiting" | "running" = "waiting";
   /** What it is called, once that is known. */
   label = "";
   /** Whether it changes anything, once that is known. */
@@ -82,7 +82,7 @@ class Change {
   isSent = false;
   /** The user has taken it back. */
   isUnwanted = false;
-  /** It has not been answered in time, so nothing waits for it any more. */
+  /** It has not been answered for so long that something may be wrong. */
   isLate = false;
   timer: ReturnType<typeof setTimeout> | undefined;
   /** Whether it was made, once that is known. */
@@ -120,6 +120,8 @@ export interface Seen {
   making: readonly Making[];
   copying: readonly ClipId[];
   isWaiting: boolean;
+  /** Something has held up the changes after it, or a copy the words for it, for a long time. */
+  isHeldUp: boolean;
 }
 
 export type Settled =
@@ -150,16 +152,14 @@ export class Changes {
   #list: Change[] = [];
   /** What can be done again, the last one first: by the app, or because it was never sent. */
   #again: ("app" | Change)[] = [];
-  /** What was made while something before it is still not answered. */
-  #made: Change[] = [];
   #answered: ProjectState | undefined;
-  /** What the list is put on top of. It stays behind while an undo is on its way. */
+  /** What the list is put on top of. It stays behind while a change that is made is taken back. */
   #base: ProjectState | undefined;
   #refusals: string[] = [];
   readonly #waitingForAll = new Set<() => void>();
   seen: Seen = {
     ...{ open: undefined, answered: undefined, typed: {}, making: [], copying: [] },
-    isWaiting: false,
+    ...{ isWaiting: false, isHeldUp: false },
   };
 
   constructor(host: Host) {
@@ -180,7 +180,6 @@ export class Changes {
     }
     this.#list = [];
     this.#again = [];
-    this.#made = [];
     this.#answered = undefined;
     this.#update();
   }
@@ -301,7 +300,7 @@ export class Changes {
   async settle(limit = PATIENCE): Promise<Settled> {
     this.letGo();
     const before = this.#refusals.length;
-    if (this.#pending.length > 0) {
+    if (this.#list.length > 0) {
       await new Promise<void>((resolve) => {
         const end = () => {
           clearTimeout(timer);
@@ -314,17 +313,13 @@ export class Changes {
     }
     const reason = this.#refusals.slice(before).at(-1);
     if (reason !== undefined) return { state: "refused", reason };
-    if (this.#pending.length === 0) return { state: "done" };
+    if (this.#list.length === 0) return { state: "done" };
     return { state: "late", reason: this.#describe() };
-  }
-
-  get #pending() {
-    return this.#list.filter(({ phase }) => phase !== "done");
   }
 
   /** What is still to come, in words. */
   #describe(): string {
-    const names = this.#pending.map(({ label, history }) =>
+    const names = this.#list.map(({ label, history }) =>
       history ? (history.which === "undo" ? "Undo" : "Redo") : label,
     );
     const [first = "", second, ...others] = [...new Set(names)];
@@ -336,13 +331,10 @@ export class Changes {
 
   // ---- One after the other ----
 
-  /** Sends what is next, unless it has to wait for what is before it. */
+  /** Sends the first one, unless it is still being typed or has been sent. */
   #go() {
-    for (const change of [...this.#list]) {
-      if (change.phase === "typing") return;
-      if (change.phase === "waiting") this.#start(change);
-      if (change.phase === "running" && !change.isLate) return;
-    }
+    const [first] = this.#list;
+    if (first?.phase === "waiting") this.#start(first);
   }
 
   #start(change: Change) {
@@ -350,16 +342,10 @@ export class Changes {
     const state = this.#answered;
     const preparing = state && change.step?.prepare?.(state);
     change.isPreparing = preparing !== undefined;
-    const isSlow = change.isPreparing || change.step?.isSlow === true;
-    // What never answers must not hold up all that comes after it.
-    change.timer = setTimeout(
-      () => {
-        change.isLate = true;
-        this.#update();
-        this.#go();
-      },
-      isSlow ? SLOW_LIMIT : ANSWER_LIMIT,
-    );
+    change.timer = setTimeout(() => {
+      change.isLate = true;
+      this.#update();
+    }, ANSWER_LIMIT);
     if (preparing) this.#update();
     this.#run(change, preparing).then(
       (isMade) => this.#end(change, isMade),
@@ -381,7 +367,13 @@ export class Changes {
     // By now it may have been taken back, or the project closed.
     if (!step || !this.#answered || !this.#list.includes(change)) return false;
     const work = step.work(this.#answered);
-    if (!work) return false;
+    if (!work) {
+      // What was undone before it may have taken away what it was for. If not, all is as it wants.
+      if (step.fits?.(this.#answered) !== false) return false;
+      throw new Error(
+        `“${change.label}” could not be made, because its clip is not there any more.`,
+      );
+    }
     change.isSent = true;
     const { label, edits } = work;
     const sending = step.send
@@ -391,15 +383,11 @@ export class Changes {
   }
 
   async #goBackOrOn(change: Change, { which, target }: History): Promise<boolean> {
-    if (target) {
-      if (!(await target.finished)) return false;
-      // The app can only take back what it did last.
-      if (this.#made.at(-1) !== target) return false;
-    }
+    // If it was refused, nothing of it is left to take back.
+    if (target && !(await target.finished)) return false;
     const label = this.#answered?.[which];
     if (!label || !this.#list.includes(change)) return false;
     if (!this.#answer(change, await this.#host.app[which]())) return false;
-    if (which === "undo") this.#made.pop();
     this.#host.say(`${which === "undo" ? "Undone" : "Done again"}: ${label}`);
     return true;
   }
@@ -414,14 +402,8 @@ export class Changes {
     clearTimeout(change.timer);
     change.finish(isMade);
     if (!this.#list.includes(change)) return;
-    if (isMade) {
-      change.phase = "done";
-      if (change.history?.which !== "undo") this.#made.push(change);
-      this.#host.closeMessages(change.messages);
-    } else this.#remove(change);
-    // What was made is only remembered as long as something before it is not answered.
-    while (this.#list[0]?.phase === "done") this.#list.shift();
-    if (this.#list.length === 0) this.#made = [];
+    this.#remove(change);
+    if (isMade) this.#host.closeMessages(change.messages);
     this.#update();
     this.#go();
   }
@@ -442,14 +424,12 @@ export class Changes {
 
   #update() {
     // While something is taken back that the app has just made, it is not shown again.
-    const isGoingBack = this.#list.some(
-      ({ history, phase, isLate }) => history?.target && phase !== "done" && !isLate,
-    );
+    const isGoingBack = this.#list.some(({ history }) => history?.target);
     if (!isGoingBack || !this.#answered) this.#base = this.#answered;
-    const shown = this.#list.filter(({ phase, isUnwanted }) => phase !== "done" && !isUnwanted);
-    const pending = this.#pending;
+    const shown = this.#list.filter(({ isUnwanted }) => !isUnwanted);
+    const [first, ...others] = this.#list;
     this.seen = {
-      open: this.#base && keepSame(this.seen.open, this.#onTopOf(this.#base, isGoingBack)),
+      open: this.#base && keepSame(this.seen.open, this.#onTopOf(this.#base)),
       answered: this.#answered,
       typed: Object.fromEntries(shown.flatMap(({ typed }) => (typed ? [entry(typed)] : []))),
       making: shown.flatMap(({ step }) =>
@@ -458,21 +438,22 @@ export class Changes {
       copying: shown.flatMap(({ step, isPreparing }) =>
         isPreparing && step?.shows && "copyFor" in step.shows ? [step.shows.copyFor] : [],
       ),
-      isWaiting: pending.length > 0,
+      isWaiting: first !== undefined,
+      // Making a graphic may take as long as it needs, unless something waits for it.
+      isHeldUp: first?.isLate === true && (others.length > 0 || first.isPreparing),
     };
-    if (pending.length === 0) for (const end of [...this.#waitingForAll]) end();
+    if (!first) for (const end of [...this.#waitingForAll]) end();
     this.#host.changed();
   }
 
-  #onTopOf(base: ProjectState, isBehind: boolean): ProjectState {
+  /**
+   * What an undo or redo without a target will answer is not known, so what comes after it stands
+   * on what the user sees meanwhile.
+   */
+  #onTopOf(base: ProjectState): ProjectState {
     let { project, graphics } = base;
     for (const change of this.#list) {
-      if (change.isUnwanted || (change.phase === "done" && !isBehind)) continue;
-      if (change.history) {
-        // What the app will answer is not known, so what comes after it is worked out then.
-        if (!change.history.target && !change.isLate && change.phase !== "done") break;
-        continue;
-      }
+      if (change.isUnwanted || change.history) continue;
       const work = change.step?.work({ ...base, project, graphics });
       change.hasEffect = work !== undefined;
       if (!work) continue;
@@ -482,9 +463,7 @@ export class Changes {
     }
     const undo = this.#newest()?.label ?? base.undo;
     const again = this.#again.at(-1);
-    const isNew = this.#list.some(
-      ({ phase, isUnwanted, history }) => phase !== "done" && !isUnwanted && !history,
-    );
+    const isNew = this.#list.some(({ isUnwanted, history }) => !isUnwanted && !history);
     let redo = isNew && !again ? null : base.redo;
     if (again && again !== "app") redo = again.label;
     const isSame = project === base.project && graphics === base.graphics;
