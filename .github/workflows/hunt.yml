@@ -1,5 +1,6 @@
-# For a while only: finds out why a graphic sometimes does not load in time on Windows.
-# See packages/engine-hyperframes/test/hunt.ts. To be deleted once the cause is known.
+# For a while only: found out why a graphic sometimes did not load in time on Windows (a virus
+# scanner that keeps the disk busy), and now has to show that no good graphic is refused for it.
+# See packages/engine-hyperframes/test/hunt.ts. To be deleted after that run.
 name: Hunt for loads that stand still
 
 on:
