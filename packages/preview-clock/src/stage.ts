@@ -66,6 +66,11 @@ export interface Stage {
 const TICK_MS = 250;
 /** While it plays, the clips that come next are loaded this far apart. */
 const LOAD_EVERY_MS = 150;
+const SOON_SECONDS = 1;
+/** Without a refresh for this long the window is hidden, though not every system says so. */
+const AWAY_AFTER_MS = 1500;
+/** Words that come back on the stage within this time are no news to a screen reader's user. */
+const NEWS_AFTER_MS = 45_000;
 /** Without a sound output by then, the project plays without sound until there is one. */
 const OUTPUT_LIMIT_MS = 600;
 
@@ -100,6 +105,8 @@ export function makeStage(
   let sounds: Sounds | undefined;
   const layers = new Map<string, Layer>();
   let lastDrawn = 0;
+  let lastRefresh = performance.now();
+  let wasAway = false;
   /** What was last told of clips that have a problem. */
   const messages = new Map<ClipId, string>();
   const listeners = new Map<keyof StageEvents, Set<(payload: never) => void>>();
@@ -119,11 +126,17 @@ export function makeStage(
 
   // ---- What is on the stage ----
 
+  /** Whether nobody can see the window now. */
+  const isAway = (now: number) => document.hidden || now - lastRefresh > AWAY_AFTER_MS;
+
   const redraw = () => {
     if (nextDraw !== 0 || isClosed) return;
     nextDraw = requestAnimationFrame((at) => {
       nextDraw = 0;
       const now = performance.now();
+      // While the project stands still nothing is drawn in between that could have noticed it.
+      wasAway ||= isAway(now);
+      lastRefresh = now;
       if (run) {
         shared.refresh.saw(at);
         advance(now);
@@ -197,7 +210,10 @@ export function makeStage(
       layer.close();
       layers.delete(name);
     }
-    const moment: Moment = { now, frame };
+    const isHidden = isAway(now);
+    if (wasAway && !isHidden) for (const layer of layers.values()) layer.wake(now);
+    wasAway = isHidden;
+    const moment: Moment = { now, frame, isAway: isHidden };
     // Until the sound is heard, the first frame stands.
     const early = framesPerSecond / shared.refresh.hz / 2;
     if (run && position !== undefined && position >= run.from - early) moment.position = position;

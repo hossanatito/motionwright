@@ -10,7 +10,7 @@ const DRAW_LIMIT_MS = 5000;
 export class GraphicPage {
   readonly element = document.createElement("iframe");
   readonly #connection: ReturnType<typeof connectPreview>;
-  readonly #startedAt = performance.now();
+  #startedAt = performance.now();
   readonly #onChange: () => void;
   #isReady = false;
   #wanted: number | undefined;
@@ -94,6 +94,13 @@ export class GraphicPage {
   /** It was not on the screen until now, so its time starts anew. */
   appear(now: number): void {
     if (this.#waitingSince !== undefined) this.#waitingSince = now;
+  }
+
+  /** The window was hidden until now, where a page draws nothing. */
+  wake(now: number): void {
+    this.#startedAt = now;
+    this.appear(now);
+    this.#tooLate = undefined;
   }
 
   close(): void {
