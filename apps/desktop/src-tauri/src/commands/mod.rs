@@ -14,6 +14,7 @@ pub mod graphics;
 pub mod media;
 pub mod preview;
 pub mod project;
+pub mod quit;
 pub mod setup;
 
 /// Adds what the groups need before the window opens: their state, plugins and schemes. A group
@@ -23,6 +24,7 @@ pub fn prepare(mut builder: tauri::Builder<Wry>) -> tauri::Builder<Wry> {
     // anything else begins.
     for group in [
         project::prepare,
+        quit::prepare,
         graphics::prepare,
         media::prepare,
         preview::prepare,

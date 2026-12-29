@@ -21,7 +21,7 @@ test("its methods take what the commands take and answer what they answer", () =
     (name: string, shape: Shape) => Promise<ProjectState>
   >();
   expectTypeOf<App["undo"]>().toEqualTypeOf<() => Promise<ProjectState>>();
-  expectTypeOf<App["closeProject"]>().toEqualTypeOf<() => Promise<void>>();
+  expectTypeOf<App["closeProject"]>().toEqualTypeOf<(discard: boolean) => Promise<void>>();
   expectTypeOf<App["onProjectChanged"]>().toEqualTypeOf<
     (listener: (state: ProjectState) => void) => Promise<() => void>
   >();

@@ -12,7 +12,7 @@ use mw_project::{
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use tauri::{AppHandle, Manager, RunEvent, Wry};
+use tauri::{AppHandle, Manager, Wry};
 use tauri_plugin_dialog::DialogExt;
 use tauri_specta::Event;
 use tokio::sync::oneshot;
@@ -54,7 +54,8 @@ pub struct ProjectState {
     /// The full path of the project's folder.
     pub folder: String,
     pub project: Project,
-    /// Every graphic in the project's folder that could be read, used by a clip or not.
+    /// The graphics that a clip or a transition uses, and those that `copy_graphic` has made since
+    /// the project was opened. Others can be in its folder, such as one that was undone.
     pub graphics: Vec<Graphic>,
     /// What the project rules find now.
     pub problems: Vec<Problem>,
@@ -265,7 +266,17 @@ impl CurrentProject {
         state
     }
 
-    fn close(&self) -> Result<(), String> {
+    /// Closes the open project as it is. What is not saved comes back when it is opened again.
+    /// This waits for nothing, also not for a save that hangs.
+    fn discard(&self) {
+        let Ok(open) = self.get() else { return };
+        open.0.project.close_without_saving();
+        self.let_go(&open);
+        // The last handle waits for the save that is under way.
+        std::thread::spawn(move || drop(open));
+    }
+
+    pub(super) fn close(&self) -> Result<(), String> {
         let _switching = lock(&self.switching);
         self.close_open()
     }
@@ -570,12 +581,6 @@ pub fn prepare(builder: tauri::Builder<Wry>) -> tauri::Builder<Wry> {
                     app.manage(Arc::new(CurrentProject::new(app.clone(), projects, recent)));
                     Ok(())
                 })
-                .on_event(|app, event| {
-                    if let RunEvent::Exit = event {
-                        // What cannot be saved now is in the journal, and why is in the log.
-                        let _ = app.state::<Arc<CurrentProject>>().close();
-                    }
-                })
                 .build(),
         )
 }
@@ -628,10 +633,20 @@ pub async fn choose_project(app: AppHandle) -> Result<Option<ProjectState>, Stri
     Ok(Some(opened))
 }
 
-/// Saves what is not saved yet, then closes the project.
+/// Saves what is not saved yet, then closes the project. If it cannot be saved, it stays open.
+/// With `discard` it closes at once, without saving; what is not saved comes back when the
+/// project is opened again.
 #[tauri::command]
-pub async fn close_project(app: AppHandle) -> Result<(), String> {
-    with_current(&app, |current| current.close()).await
+pub async fn close_project(app: AppHandle, discard: bool) -> Result<(), String> {
+    with_current(&app, move |current| {
+        if discard {
+            current.discard();
+            Ok(())
+        } else {
+            current.close()
+        }
+    })
+    .await
 }
 
 /// The projects opened before, the latest first.
@@ -845,6 +860,35 @@ mod tests {
                 reason: reason.into()
             }
         );
+    }
+
+    #[test]
+    fn a_project_that_cannot_be_saved_can_be_closed_as_it_is() {
+        let (_folder, current, told) = start();
+        current.discard();
+        current.create("Film", Shape::Wide).unwrap();
+        let open = current.get().unwrap();
+        // Nothing can be written over a folder.
+        let file = open.folder().join("motionwright.json");
+        let old = fs::read(&file).unwrap();
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        open.apply(&rename("Mine")).unwrap();
+        current.close().unwrap_err();
+        states(&told);
+
+        current.discard();
+        assert_eq!(current.get().err().unwrap(), "No project is open.");
+        assert!(open.closed().is_cancelled());
+        assert_eq!(
+            open.apply(&rename("Late")).unwrap_err(),
+            "The project has been closed."
+        );
+        assert_eq!(states(&told), []);
+        // The work comes back with the project.
+        fs::remove_dir(&file).unwrap();
+        fs::write(&file, old).unwrap();
+        assert_eq!(current.open(open.folder()).unwrap().project.name, "Mine");
     }
 
     #[test]

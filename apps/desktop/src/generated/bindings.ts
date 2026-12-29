@@ -15,10 +15,24 @@ export const commands = {
 	openProject: (folder: string, options?: InvokeOptions) => __TAURI_INVOKE<ProjectState_Serialize>("open_project", { folder }, options),
 	/** Lets the user pick a project's folder, and opens it. The answer is empty if they pick none. */
 	chooseProject: (options?: InvokeOptions) => __TAURI_INVOKE<ProjectState_Serialize | null>("choose_project", undefined, options),
-	/** Saves what is not saved yet, then closes the project. */
-	closeProject: (options?: InvokeOptions) => __TAURI_INVOKE<null>("close_project", undefined, options),
+	/**
+	 * Saves what is not saved yet, then closes the project. If it cannot be saved, it stays open.
+	 * With `discard` it closes at once, without saving; what is not saved comes back when the
+	 * project is opened again.
+	 */
+	closeProject: (discard: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("close_project", { discard }, options),
 	/** The projects opened before, the latest first. */
 	recentProjects: (options?: InvokeOptions) => __TAURI_INVOKE<RecentProject[]>("recent_projects", undefined, options),
+	/**
+	 * Ends the app. What is not saved comes back when the project is opened again, as after a
+	 * crash. If the project has been closed, nothing is left behind.
+	 */
+	quitWithoutSaving: (options?: InvokeOptions) => __TAURI_INVOKE<null>("quit_without_saving", undefined, options),
+	/**
+	 * The window has shown what `QuitBlocked` says. Until it does, the app takes the window for
+	 * broken, and ends 15 seconds after the user has tried to close it a second time.
+	 */
+	quitBlockedShown: (options?: InvokeOptions) => __TAURI_INVOKE<null>("quit_blocked_shown", undefined, options),
 	/** Makes all the edits in the request, or none of them. They are one undo step. */
 	applyEdit: (request: EditRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ProjectState_Serialize>("apply_edit", { request }, options),
 	/** Takes back the last step. With nothing to undo, the state stays as it is. */
@@ -85,6 +99,7 @@ export const events = {
 	importChanged: makeEvent<ImportChanged, ImportChanged>("import-changed"),
 	mediaViewChanged: makeEvent<MediaViewChanged, MediaViewChanged>("media-view-changed"),
 	projectChanged: makeEvent<ProjectChanged_Serialize, ProjectChanged_Deserialize>("project-changed"),
+	quitBlocked: makeEvent<QuitBlocked, QuitBlocked>("quit-blocked"),
 	saveChanged: makeEvent<SaveChanged, SaveChanged>("save-changed"),
 	setupChanged: makeEvent<SetupChanged, SetupChanged>("setup-changed"),
 };
@@ -516,7 +531,10 @@ export type ProjectState_Deserialize = {
 	/**  The full path of the project's folder. */
 	folder: string,
 	project: Project_Deserialize,
-	/**  Every graphic in the project's folder that could be read, used by a clip or not. */
+	/**
+	 *  The graphics that a clip or a transition uses, and those that `copy_graphic` has made since
+	 *  the project was opened. Others can be in its folder, such as one that was undone.
+	 */
 	graphics: Graphic_Deserialize[],
 	/**  What the project rules find now. */
 	problems: Problem[],
@@ -536,7 +554,10 @@ export type ProjectState_Serialize = {
 	/**  The full path of the project's folder. */
 	folder: string,
 	project: Project_Serialize,
-	/**  Every graphic in the project's folder that could be read, used by a clip or not. */
+	/**
+	 *  The graphics that a clip or a transition uses, and those that `copy_graphic` has made since
+	 *  the project was opened. Others can be in its folder, such as one that was undone.
+	 */
 	graphics: Graphic_Serialize[],
 	/**  What the project rules find now. */
 	problems: Problem[],
@@ -568,6 +589,15 @@ export type Project_Serialize = {
 	/**  The first track is at the back. */
 	tracks: Track_Serialize[],
 	media: MediaItem_Serialize[],
+};
+
+/**
+ *  The user wants to close the app, but the project cannot be saved. The window stays. It calls
+ *  `quit_blocked_shown` at once, and asks the user what to do.
+ */
+export type QuitBlocked = {
+	/**  Written for the user. */
+	reason: string,
 };
 
 export type RecentProject = {
