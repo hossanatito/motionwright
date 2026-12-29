@@ -635,6 +635,11 @@ export type Project_Serialize = {
 export type QuitBlocked = {
 	/**  Written for the user. */
 	reason: string,
+	/**
+	 *  The only reason is that the project is still being saved. The app ends once that has
+	 *  worked, so the window may not offer to go on working.
+	 */
+	stillSaving: boolean,
 };
 
 export type RecentProject = {

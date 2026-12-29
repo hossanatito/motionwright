@@ -86,8 +86,11 @@ test("a project that cannot be saved stays open, unless it is closed as it is", 
 test("acts out closing the app while the project cannot be saved", async () => {
   await app.openProject(LAUNCH);
   const blocked = await heard("onQuitBlocked");
-  app.send("quitBlocked", { reason: "The disk is full." });
-  expect(blocked()).toEqual([{ reason: "The disk is full." }]);
+  const saving = { reason: "The project is still being saved.", stillSaving: true };
+  app.send("quitBlocked", saving);
+  const failed = { reason: "The disk is full.", stillSaving: false };
+  app.send("quitBlocked", failed);
+  expect(blocked()).toEqual([saving, failed]);
   await app.quitBlockedShown();
   expect((await app.undo()).folder).toBe(LAUNCH);
   await app.quitWithoutSaving();
@@ -108,14 +111,14 @@ test("acts out closing the app: it waits for the window, which may have a proble
   await app.readyToClose(1, "The words are too long.");
   // Only the first answer counts.
   await app.readyToClose(1, null);
-  expect(blocked()).toEqual([{ reason: "The words are too long." }]);
+  expect(blocked()).toEqual([{ reason: "The words are too long.", stillSaving: false }]);
   expect((await app.undo()).folder).toBe(LAUNCH);
 
   app.send("saveChanged", { state: "failed", reason: "The disk is full." });
   app.send("closing", { attempt: 2 });
   await app.readyToClose(2, null);
   expect(blocked()).toHaveLength(2);
-  expect(blocked()[1]).toEqual({ reason: "The disk is full." });
+  expect(blocked()[1]).toEqual({ reason: "The disk is full.", stillSaving: false });
 
   app.send("saveChanged", { state: "saved" });
   app.send("closing", { attempt: 3 });
