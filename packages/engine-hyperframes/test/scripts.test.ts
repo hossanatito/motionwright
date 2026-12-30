@@ -321,8 +321,8 @@ test("a style sheet that cannot be loaded is reported, and the graphic is descri
 });
 
 test("nothing in a preview listens for `beforeunload`, so that a page that hangs can be ended", async () => {
-  // A browser asks such a page before it lets another into its frame, and one that hangs never
-  // answers. HyperFrames itself listens for it, too.
+  // A browser asks such a page before it lets another into its frame, and one that hangs does not
+  // answer. HyperFrames itself listens for it, too.
   const body = `<script>
     addEventListener("beforeunload", (event) => event.preventDefault());
     window.addEventListener("beforeunload", { handleEvent() {} }, true);

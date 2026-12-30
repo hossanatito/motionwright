@@ -33,7 +33,16 @@ import type {
   ProjectState,
   RecentProject,
 } from "../../../apps/desktop/src/generated/bindings.ts";
-import { CASES, checkEnded, findBusy, HUNG_PAGE, renderers, useOf, watchHung } from "./hung.ts";
+import {
+  CASES,
+  checkEnded,
+  findBusy,
+  HUNG_PAGE,
+  renderers,
+  useOf,
+  watchAlone,
+  watchHung,
+} from "./hung.ts";
 import {
   ASK_NEARBY,
   attempts,
@@ -94,6 +103,8 @@ function checkSwitches(browser: Browser): void {
     lines,
     Number(readFileSync(join(appData, "preview-port"), "utf8")),
   );
+  const waits = lines.some((line) => line.includes("--disable-hang-monitor")) ? "with" : "without";
+  console.log(`The window's browser was started ${waits} --disable-hang-monitor.`);
   if (missing.length === 0) return;
   throw new Error(
     `The window's browser was started without ${missing.join(" and ")}. ` +
@@ -274,6 +285,10 @@ async function test(page: Page, browser: Browser): Promise<boolean> {
   const faults = await watchHung(browser, page, all.slice(2), "the app's window");
   if (faults.length > 0) throw new Error(`A graphic that hangs: ${faults.join(", ")}`);
   await checkStage(page, browser);
+  const { addresses: last } = await makePreviews(page, 2);
+  await replacePages(last, HUNG_PAGE);
+  // This lets go of the browser, so it comes last.
+  await watchAlone(browser, page, last);
   return isCounted;
 }
 
@@ -302,9 +317,7 @@ function hangOnceDrawn() {
 
 /** Graphics of the app's own that begin to hang on its stage, and leave it in two ways. */
 async function checkStage(page: Page, browser: Browser): Promise<void> {
-  // An order to the page itself would count as a click in it. A browser waits for ever for the answer of
-  // a page that was clicked, listens for `beforeunload` as the engine's pages do, and hangs. On the
-  // stage no graphic ever gets a click or a key.
+  // An order to the page itself would count as a click in it, and on the stage no graphic ever gets one.
   await page.evaluateOnNewDocument(hangOnceDrawn);
   await page.reload();
   const app = { evaluate: (expression: string) => page.evaluate(expression) };
