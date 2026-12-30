@@ -546,6 +546,56 @@ async fn a_sound_that_breaks_off_is_named_before_graphics_are_rendered() {
     assert!(log.exists());
 }
 
+/// Rendering takes long enough for a file to be changed after it was looked at.
+#[tokio::test]
+async fn a_sound_that_gets_shorter_while_graphics_are_rendered_is_named() {
+    let helper = helper(&[]).await;
+    for (is_replaced, speed_percent, length, is_enough) in [
+        (false, 100, 90, false),
+        (true, 100, 90, false),
+        (false, 300, 30, false),
+        (true, 300, 30, false),
+        // What is left of it is enough here.
+        (false, 100, 30, true),
+        (true, 300, 10, true),
+    ] {
+        let mut film = Film::new();
+        let song = film.file("song.wav", MediaKind::Audio, |to| {
+            write_wav(to, &vec![1000; 192_000]);
+        });
+        let item = &mut film.document.project.media[0];
+        (item.length, item.has_audio) = (Some(120), true);
+        let file = film.folder().join("media/song.wav");
+        let title = film.drawn(json!({ "kind": "number" }), length);
+        film.track(TrackKind::Graphics, vec![clip(title, 0, length)]);
+        let part = Clip {
+            speed_percent,
+            ..clip(song, 0, length)
+        };
+        film.track(TrackKind::Sound, vec![part]);
+        let done = film.export_as(1, &helper, CancellationToken::new(), |now| {
+            if now != Progress::Combining(0.0) {
+                return;
+            }
+            if is_replaced {
+                write_wav(&file, &vec![2000; 76_800]);
+            } else {
+                let bytes = fs::read(&file).unwrap();
+                fs::write(&file, &bytes[..bytes.len() * 2 / 5]).unwrap();
+            }
+        });
+        let about = format!("{is_replaced} {speed_percent} {length}");
+        match done.await {
+            Ok(_) => assert!(is_enough, "nobody noticed: {about}"),
+            Err(ExportError::FileCut { name }) if !is_enough => {
+                assert_eq!(name, "song.wav");
+                assert_clean(&mut film, &[]);
+            }
+            Err(error) => panic!("{about}: {error:?}"),
+        }
+    }
+}
+
 /// Some sounds do not tell how long they are, and FFprobe guesses. The import has counted.
 #[tokio::test]
 async fn a_whole_sound_of_a_guessed_length_is_used_to_its_end() {

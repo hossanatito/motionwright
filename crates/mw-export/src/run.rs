@@ -474,27 +474,12 @@ impl<P: FnMut(Progress) + Send> Export<'_, P> {
             let probe = probe_of(self.tools, project, item, &self.cancel).await;
             let probe = probe.map_err(|error| self.media_trouble(item, error))?;
             let rate = self.plan.frame_rate;
-            let has = probe.frames(f64::from(rate.num) / f64::from(rate.den));
-            // How long a sound is, FFprobe may only guess, so it is counted as the import has done.
-            // The WAV for that is in the cache, or has to be made for this export in any case.
+            // How long a sound is, FFprobe may only guess.
             let has = match is_counted(item) {
-                true => {
-                    let cancel = self.cancel.clone();
-                    let wav = sound_at_speed(self.tools, project, item, 100, cancel).await;
-                    let wav = wav.map_err(|error| self.media_trouble(item, error))?;
-                    let samples =
-                        blocking(move || samples_in(&wav).map_err(ExportError::in_project));
-                    let samples = samples.await?;
-                    Some(whole::frames_in(samples, rate))
-                }
-                false => has,
+                true => Some(self.count(item).await?),
+                false => probe.frames(f64::from(rate.num) / f64::from(rate.den)),
             };
-            let used = whole::used(&self.plan, item.id);
-            if whole::has_lost(item.length, has, used, rate) {
-                return Err(ExportError::FileCut {
-                    name: name_of(item),
-                });
-            }
+            self.check_length(item, has)?;
             starts.insert(item.id, probe.clock.start);
             let source = Source::Media(item.id);
             if !seen.contains(&source) {
@@ -518,6 +503,27 @@ impl<P: FnMut(Progress) + Send> Export<'_, P> {
             materials.insert(source, material);
         }
         Ok((materials, starts))
+    }
+
+    /// How long a sound is now, counted as the import has done. The WAV for that is in the cache,
+    /// or has to be made for this export in any case.
+    async fn count(&self, item: &MediaItem) -> Result<Frames, ExportError> {
+        let (project, cancel) = (&self.places.project, self.cancel.clone());
+        let wav = sound_at_speed(self.tools, project, item, 100, cancel).await;
+        let wav = wav.map_err(|error| self.media_trouble(item, error))?;
+        let samples = blocking(move || samples_in(&wav).map_err(ExportError::in_project));
+        Ok(whole::frames_in(samples.await?, self.plan.frame_rate))
+    }
+
+    /// Refuses a file that has become too short for its clips since the import.
+    fn check_length(&self, item: &MediaItem, has: Option<Frames>) -> Result<(), ExportError> {
+        let used = whole::used(&self.plan, item.id);
+        match whole::has_lost(item.length, has, used, self.plan.frame_rate) {
+            true => Err(ExportError::FileCut {
+                name: name_of(item),
+            }),
+            false => Ok(()),
+        }
     }
 
     fn media_trouble(&self, item: &MediaItem, reason: MediaError) -> ExportError {
@@ -555,6 +561,11 @@ impl<P: FnMut(Progress) + Send> Export<'_, P> {
                     let cancel = self.cancel.clone();
                     let file = sound_at_speed(self.tools, project, item, key.1, cancel).await;
                     let file = file.map_err(|error| self.media_trouble(item, error))?;
+                    // It was looked at before the graphics were rendered, and can have changed
+                    // since then.
+                    if is_counted(item) {
+                        self.check_length(item, Some(self.count(item).await?))?;
+                    }
                     files.insert(key, file.clone());
                     file
                 }
