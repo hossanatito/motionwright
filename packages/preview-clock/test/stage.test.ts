@@ -128,30 +128,110 @@ describe("after a jump to where a graphic is that was not there before", () => {
   const photographOf = async (opened: Awaited<ReturnType<typeof openLate>>): Promise<Photograph> =>
     (await opened.photograph(0, 1)).map((frame) => frame ?? NONE);
 
+  /** Goes to a frame, and fails if anything but the picture before and the whole new one is seen. */
+  const goTo = async (
+    opened: Awaited<ReturnType<typeof openLate>>,
+    frame: number,
+    before: Photograph,
+    after: Photograph,
+  ) => {
+    await opened.run((preview, frame) => preview.stage.seek(frame), frame);
+    const sought = Date.now();
+    const early: Photograph[] = [];
+    let seen: Photograph = [];
+    while (Date.now() < sought + 30_000 && String(seen) !== String(after)) {
+      seen = await photographOf(opened);
+      // The old picture is held for a second. A slow computer may need more.
+      if (Date.now() < sought + 1000) early.push(seen);
+    }
+    expect(seen).toEqual(after);
+    expect(early.filter((one) => ![before, after].map(String).includes(String(one)))).toEqual([]);
+  };
+
   test.each([
     ["rendered", true],
     ["live", false],
   ])("a %s one and the footage change together", async (_, rendered) => {
     const opened = await openLate(rendered, 400);
-    const { run } = opened;
-    const goTo = async (frame: number, before: Photograph, after: Photograph) => {
-      await run((preview, frame) => preview.stage.seek(frame), frame);
-      const sought = Date.now();
-      const early: Photograph[] = [];
-      let seen: Photograph = [];
-      while (Date.now() < sought + 30_000 && String(seen) !== String(after)) {
-        seen = await photographOf(opened);
-        // The old picture is held for a second. A slow computer may need more.
-        if (Date.now() < sought + 1000) early.push(seen);
-      }
-      expect(seen).toEqual(after);
-      expect(early.filter((one) => ![before, after].map(String).includes(String(one)))).toEqual([]);
-    };
-    await goTo(270, [0, NONE], [270, 70]);
-    await goTo(20, [270, 70], [20, NONE]);
+    await goTo(opened, 270, [0, NONE], [270, 70]);
+    await goTo(opened, 20, [270, 70], [20, NONE]);
     // Now it is loaded already if it is near, and has to go to another frame.
-    await goTo(150, [20, NONE], [150, NONE]);
-    await goTo(260, [150, NONE], [260, 60]);
+    await goTo(opened, 150, [20, NONE], [150, NONE]);
+    await goTo(opened, 260, [150, NONE], [260, 60]);
+  });
+
+  test.each([
+    ["rendered", true],
+    ["live", false],
+  ])("a %s one of which the app tells late comes with the footage, too", async (_, rendered) => {
+    const opened = await openLate(rendered, 100);
+    // The footage is at its new frame by then.
+    await opened.run((preview) => {
+      preview.lateMs.graphic = 400;
+    });
+    await goTo(opened, 270, [0, NONE], [270, 70]);
+  });
+
+  test("footage and a graphic that are both new there come together", async () => {
+    const opened = await openLate(false, 300);
+    const { run, untilSeen } = opened;
+    const other = footage("other", frames);
+    await run((preview, videoUrl) => {
+      Object.assign(preview.answers.views, { other: { videoUrl } });
+      preview.lateMs = { view: 100, graphic: 200 };
+    }, `${opened.server.address}/field.mp4`);
+    const state = project(look, {
+      ...{ media: [field, other], graphics: [title] },
+      tracks: [
+        track("footage", clip(field), clip(other, { start: 1000 })),
+        track("graphics", clip(title, { start: 1000 })),
+      ],
+    });
+    await run((preview, state) => preview.set(state), state);
+    await untilSeen(0, "field.mp4");
+    await goTo(opened, 1150, [0, NONE], [150, 150]);
+  });
+
+  test("a step over a cut is seen at once if all is there", async () => {
+    const opened = await openLate(true, 0);
+    const { run } = opened;
+    const other = footage("other", frames);
+    await run((preview, videoUrl) => {
+      Object.assign(preview.answers.views, { other: { videoUrl } });
+    }, `${opened.server.address}/field.mp4`);
+    const state = project(look, {
+      media: [field, other],
+      tracks: [track("footage", clip(field), clip(other, { start: 300 }))],
+    });
+    await run((preview, state) => {
+      preview.set(state);
+      preview.stage.seek(299);
+    }, state);
+    await expect.poll(() => photographOf(opened), { timeout: 30_000 }).toEqual([299, NONE]);
+    // In refreshes, as a slow computer has fewer of them. The next look at the stage without a reason
+    // comes a quarter of a second later, which is 15 of them.
+    const waits = await run(async (preview) => {
+      const videos = () => [...document.querySelectorAll<HTMLVideoElement>("#stage video[src]")];
+      while (videos().length < 2 || videos().some(({ readyState }) => readyState < 2)) {
+        await preview.watchFor(50);
+      }
+      const isSeen = (video: HTMLVideoElement) =>
+        video.checkVisibility({ visibilityProperty: true });
+      const waits: number[] = [];
+      for (let step = 0; step < 12; step++) {
+        await preview.watchFor(400 + step * 20);
+        const before = videos().filter(isSeen);
+        preview.stage.seek(step % 2 === 0 ? 300 : 299);
+        let wait = 0;
+        while (before.some(isSeen)) {
+          await new Promise(requestAnimationFrame);
+          wait++;
+        }
+        waits.push(wait);
+      }
+      return waits.sort((a, b) => a - b);
+    });
+    expect(waits[6]).toBeLessThan(5);
   });
 
   test("they come together while it plays, too", async () => {

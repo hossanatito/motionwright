@@ -7,6 +7,7 @@ import { clip, footage, graphic, project, track } from "./project.ts";
 import {
   expectOnTime,
   field,
+  isAt,
   keptUp,
   look,
   page,
@@ -662,6 +663,40 @@ describe("a graphic that never ends drawing", () => {
     // One that is fast enough can keep the empty page out for good. Then its host is not used again.
     const early = (await ends()).filter(([, last]) => last === "gone");
     expect(early).toEqual(early.map(() => ["the empty page", "gone"]));
+  });
+
+  test("goes in a browser that cannot move a frame, too, and its host is used again", async () => {
+    const { run, until, pageOf } = await open();
+    await run(() => {
+      Object.assign(Element.prototype, { moveBefore: undefined });
+    });
+    const [first, second] = [graphic("title", 300), graphic("other", 300)];
+    const liveUrl = pageOf("title");
+    const stateOf = (one: typeof first) =>
+      project(look, {
+        ...{ media: [], graphics: [first, second] },
+        tracks: [track("graphics", clip(one))],
+      });
+    const answerOf = (key: string, liveUrl: string) => ({ key, liveUrl, renderedUrl: null });
+    await run(
+      (preview, state, answers) => preview.open(state, answers, { liveGraphics: true }),
+      ...([
+        stateOf(first),
+        {
+          ...{ views: {}, sounds: {} },
+          graphics: { title: answerOf("a", liveUrl), other: answerOf("b", `${liveUrl}?again`) },
+        },
+      ] as const),
+    );
+    await until("the first", isAt, 0, page);
+    await run((preview, state) => preview.set(state), stateOf(second));
+    const isOnlySecond = (preview: Api, page: string) => {
+      const frames = [...document.querySelectorAll("iframe")];
+      return (
+        frames.length === 1 && frames[0]?.src.endsWith("?again") && preview.shown()[page] === 0
+      );
+    };
+    await until("the second", isOnlySecond, page);
   });
 
   test("is to blame if the next page at its host never says a word", async () => {

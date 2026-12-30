@@ -23,9 +23,15 @@ export function leave(
   /** Whether it has said that its page is loaded. */
   isLoaded: boolean,
   slowness: number,
-  /** `isEmpty` is false if the empty page never came, so a page that hangs may go on. */
+  /** `isEmpty` is false if the empty page did not come in time, so a page that hangs may go on. */
   onGone: (isEmpty: boolean) => void,
 ): void {
+  // An older browser cannot move a frame without loading its page again.
+  if (typeof frame.moveBefore !== "function") {
+    frame.remove();
+    onGone(true);
+    return;
+  }
   // With its page the frame would end, too, if the stage were taken away now. So it goes elsewhere.
   const place = document.createElement("div");
   place.hidden = true;
