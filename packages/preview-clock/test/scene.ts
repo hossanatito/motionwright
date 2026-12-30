@@ -101,6 +101,14 @@ export function useScene() {
     const followPage = await browserScript("follow-page");
     await Promise.all([
       makeFootage(ffmpegPath, join(folder, "field.mp4"), look, 0),
+      ...[24, 60].map((framesPerSecond) =>
+        makeFootage(
+          ffmpegPath,
+          join(folder, `at-${framesPerSecond}.mp4`),
+          { ...look, framesPerSecond },
+          0,
+        ),
+      ),
       makeRender(ffmpegPath, join(folder, "title.webm"), look, 1),
       makePage(join(folder, "title"), look, 1, followPage),
       makePage(join(folder, "loops"), look, 2, followPage, LOOPS_FROM),

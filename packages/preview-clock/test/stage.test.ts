@@ -32,6 +32,51 @@ describe("while it stands still", () => {
     }
   });
 
+  test.each([
+    ["once", 1],
+    ["twice", 2],
+  ])("the right frame comes, though the browser leaves another %s", async (_, times) => {
+    const { run, untilSeen, photograph } = await openAll({ rendered: true });
+    await untilSeen(0, "field.mp4", "title.webm");
+    await run((preview, times) => {
+      for (const name of ["field.mp4", "title.webm"]) preview.missFrames(name, times);
+      preview.stage.seek(120);
+    }, times);
+    await untilSeen(120, "field.mp4", "title.webm");
+    // And it stays.
+    await run((preview) => preview.watchFor(1000));
+    expect(await photograph(0, 1)).toEqual([120, 120]);
+  });
+
+  test.each([24, 60])(
+    "a file of %d frames a second is sent to each frame only once",
+    async (fps) => {
+      const { run, until, server } = await openAll({ hasMusic: false });
+      const name = `at-${fps}.mp4`;
+      await run((preview, videoUrl) => {
+        preview.answer({ views: { field: { videoUrl } } });
+        preview.send("viewChanged", { mediaId: "field" });
+      }, `${server.address}/${name}`);
+      await until("the file", (preview, name) => preview.shown()[name] !== undefined, name);
+      const seeks = await run(async (preview, name) => {
+        const videos = [...document.querySelectorAll<HTMLVideoElement>("#stage video[src]")];
+        const video = videos.find(({ src }) => src.endsWith(name));
+        if (!video) throw new Error("There is no such video.");
+        let count = 0;
+        video.addEventListener("seeking", () => count++);
+        const seeks: number[] = [];
+        for (const frame of [31, 32, 33, 34, 35]) {
+          count = 0;
+          preview.stage.seek(frame);
+          await preview.watchFor(1000);
+          seeks.push(count);
+        }
+        return seeks;
+      }, name);
+      expect(seeks).toEqual([1, 1, 1, 1, 1]);
+    },
+  );
+
   test("only the last of many quick steps counts", async () => {
     const { run, untilSeen, photograph } = await openAll();
     await run((preview) => {
