@@ -7,7 +7,7 @@ import { stripTypeScriptTypes } from "node:module";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, extname, join, resolve, sep } from "node:path";
-import puppeteer, { type Browser } from "puppeteer-core";
+import puppeteer, { type Browser, type Frame, type Page } from "puppeteer-core";
 import type { EngineContext, PreparedPreview, Size } from "./types.js";
 
 /**
@@ -202,7 +202,7 @@ export async function openPreview(
   size: Size,
   { hold }: { hold?: (path: string) => Promise<void> | undefined } = {},
 ) {
-  /** What the page tried to load from outside its folder, or asked for and did not find. */
+  /** What the page tried to load from outside its folder, or asked for and did not get. */
   const refused: string[] = [];
 
   const graphic = await serve(async (path) => {
@@ -241,11 +241,17 @@ export async function openPreview(
   }, refused);
 
   const page = await browser.newPage();
+  const requests = noteRequests(page);
   await page.setViewport(size);
   await page.goto(`${host.address}/`, { timeout: PATIENCE });
 
-  const events = () =>
-    page.evaluate(() => (globalThis as unknown as { events: PreviewEvent[] }).events);
+  const events = async () => {
+    const seen = await page.evaluate(
+      () => (globalThis as unknown as { events?: PreviewEvent[] }).events,
+    );
+    if (seen) return seen;
+    throw new Error(`The page around the preview did not start. ${await stateOf(page, requests)}`);
+  };
 
   const waitFor = async (
     what: string,
@@ -259,7 +265,8 @@ export async function openPreview(
       if (Date.now() > end) {
         throw new Error(
           `The preview page did not say "${what}" within ${limit / 1000} seconds. ` +
-            `It said: ${JSON.stringify(seen)}. Refused requests: ${JSON.stringify(refused)}`,
+            `It said: ${JSON.stringify(seen)}. Refused requests: ${JSON.stringify(refused)}. ` +
+            (await stateOf(page, requests)),
         );
       }
       await new Promise((done) => setTimeout(done, 20));
@@ -284,6 +291,52 @@ export async function openPreview(
       await Promise.all([graphic.close(), host.close()]);
     },
   };
+}
+
+/** What becomes of each request of a page and its frames, from now on. */
+function noteRequests(page: Page): () => string[] {
+  const all = new Map<unknown, string>();
+  const note = (request: { url(): string }, what: unknown) =>
+    all.set(request, `${request.url().slice(0, 200)}: ${what}`);
+  page.on("request", (request) => note(request, "not answered"));
+  page.on("response", (answer) => note(answer.request(), `${answer.status()}, but not all of it`));
+  page.on("requestfinished", (request) => note(request, request.response()?.status()));
+  page.on("requestfailed", (request) => note(request, request.failure()?.errorText));
+  return () => [...all.values()];
+}
+
+/** Runs in a page. It is text, as the helper builds this file without the names that a browser has. */
+const LOOK = `(async () => {
+  const drawn = new Promise((done) => requestAnimationFrame(() => done(true)));
+  const late = new Promise((done) => setTimeout(done, 1000, false));
+  return {
+    address: location.href,
+    readyState: document.readyState,
+    visibility: document.visibilityState,
+    waitsForFiles: window.motionwright?.waitsForFiles?.(),
+    draws: await Promise.race([drawn, late]),
+  };
+})()`;
+
+/** What can be told of a preview that does not do what it should: the page around it and its own. */
+async function stateOf(page: Page, requests: () => string[]): Promise<string> {
+  const ask = (frame: Frame) => {
+    const answer = frame.evaluate(LOOK);
+    const silence = new Promise((done) => setTimeout(done, 5000, "It does not answer."));
+    return Promise.race([answer.catch(String), silence]);
+  };
+  const processes = async () => {
+    const session = await page.browser().target().createCDPSession();
+    const { processInfo } = await session.send("SystemInfo.getProcessInfo");
+    await session.detach();
+    return processInfo.map(({ type, id, cpuTime }) => `${type} ${id}: ${cpuTime.toFixed(1)} s`);
+  };
+  const state = {
+    requests: requests(),
+    pages: await Promise.all(page.frames().map(ask)),
+    processes: await processes().catch(String),
+  };
+  return `State: ${JSON.stringify(state, null, 1)}`;
 }
 
 function hostPage(address: string, size: Size): string {
@@ -334,6 +387,7 @@ async function serve(
       const found = await answer(path);
       response.writeHead(found ? 200 : 404, found?.headers).end(found?.body);
     } catch (error) {
+      refused.push(`${request.url} (${error})`);
       response.writeHead(500).end(String(error));
     }
   });

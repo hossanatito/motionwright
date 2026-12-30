@@ -455,3 +455,25 @@ test("Chrome lets neither packets nor name lookups out for WebRTC", async () => 
     listener.close();
   }
 });
+
+test("a preview that never gets ready says what is needed to find out why", async () => {
+  await writeFile(join(root, "index.html"), '<script type="module" src="gone.js"></script>');
+  const hold = async (path: string) => {
+    if (path === "/gone.js") throw new Error("EBUSY");
+  };
+  const size = { width: 160, height: 90 };
+  preview = await openPreview(browser, { root, entry: "index.html" }, size, { hold });
+  // Its 90 seconds pass in less than one.
+  const { now } = Date;
+  const began = now();
+  vi.spyOn(Date, "now").mockImplementation(() => began + (now() - began) * 200);
+  const failure = await preview
+    .waitForReady()
+    .catch((error: Error) => error.message)
+    .finally(() => vi.restoreAllMocks());
+  expect(failure).toContain('It said: []. Refused requests: ["/gone.js (Error: EBUSY)"]');
+  expect(failure).toMatch(/index\.html: 200",\s+"[^"]+\/gone\.js: net::ERR_/);
+  // The page around it, and its own.
+  expect(failure).toMatch(/("readyState": "complete"[^}]+"draws": true[^}]+\}[^}]+){2}/);
+  expect(failure).toMatch(/"renderer \d+: [\d.]+ s"/);
+});
