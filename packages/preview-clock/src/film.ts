@@ -66,6 +66,8 @@ export class Film {
   #left: HTMLCanvasElement | undefined;
   #leftAt = Number.NEGATIVE_INFINITY;
   #isHidden = true;
+  /** What was on the screen when `hold` was called stays there, and what comes is not seen. */
+  #isHeld = false;
   /** Since when it should have been seen, while it plays. */
   #hiddenSince = 0;
   isLost = false;
@@ -98,6 +100,25 @@ export class Film {
   /** It plays, and is where the clock is. */
   get isFlowing(): boolean {
     return this.#isPlaying && !this.#isHidden && this.#steering.settled;
+  }
+
+  /** Keeps what is on the screen there until `release`, wherever the video goes meanwhile. */
+  hold(): void {
+    if (this.#isHeld) return;
+    this.#isHeld = true;
+    // One that cannot be seen yet has the picture of the one before it, or nothing.
+    if (this.#isHidden) return;
+    const picture = pictureOf(this.#video, this.#left) ?? this.#left;
+    if (!picture) return;
+    [this.#left, this.#leftAt] = [picture, performance.now()];
+    this.element.append(picture);
+  }
+
+  release(): void {
+    if (!this.#isHeld) return;
+    this.#isHeld = false;
+    this.#left?.remove();
+    if (!this.#isHidden) this.#reveal();
   }
 
   /** Stands still at the frame that the clip shows there. */
@@ -252,7 +273,7 @@ export class Film {
 
   #goTo(second: number): void {
     const now = performance.now();
-    if (!this.#isHidden && now - this.#leftAt >= PICTURE_EVERY_MS) {
+    if (!this.#isHidden && !this.#isHeld && now - this.#leftAt >= PICTURE_EVERY_MS) {
       const picture = pictureOf(this.#video, this.#left);
       if (picture) [this.#left, this.#leftAt] = [picture, now];
     }
@@ -360,6 +381,10 @@ export class Film {
     this.#tries.worked();
     if (!this.#isHidden) return;
     this.#isHidden = false;
+    if (!this.#isHeld) this.#reveal();
+  }
+
+  #reveal(): void {
     this.#video.style.visibility = "inherit";
     this.#kept?.remove();
     this.#kept = undefined;
@@ -375,7 +400,7 @@ export class Film {
       this.#rescue.begin(now);
     }
     if (!this.#isHidden) {
-      this.#kept = pictureOf(old) ?? this.#left;
+      this.#kept = this.#isHeld ? this.#left : (pictureOf(old) ?? this.#left);
       [this.#left, this.#leftAt] = [undefined, Number.NEGATIVE_INFINITY];
       this.#isHidden = true;
       this.#hiddenSince = now;

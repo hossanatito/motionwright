@@ -51,14 +51,19 @@ function wordsOf(look?: Look): string {
   return difference === undefined ? seen : `${seen}, unlike the live one ${percent(difference)}`;
 }
 
-/** Fails unless an opening title is seen in every state. The window shows the start screen. */
-export async function checkSeen(app: AppWindow): Promise<void> {
+/** Makes a project with an opening title in it. The window shows the start screen. */
+export async function addTitle(app: Pick<AppWindow, "evaluate">): Promise<void> {
   await click(app, "button", "Make project");
   await click(app, "[role=tab]", "Graphics");
   await click(app, "button", "Opening title");
   await until("the clip of the graphic", LIMIT_MS, async () =>
     app.evaluate(`document.querySelectorAll("[data-clip]").length === 1`),
   );
+}
+
+/** Fails unless an opening title is seen in every state. The window shows the start screen. */
+export async function checkSeen(app: AppWindow): Promise<void> {
+  await addTitle(app);
 
   let live: string | undefined;
   for (let tries = 1; ; tries++) {
@@ -234,7 +239,11 @@ async function changeHeadline(app: AppWindow): Promise<void> {
 }
 
 /** Presses the first thing of this kind whose name begins so. */
-async function click(app: AppWindow, kind: string, name: string): Promise<void> {
+export async function click(
+  app: Pick<AppWindow, "evaluate">,
+  kind: string,
+  name: string,
+): Promise<void> {
   await until(`"${name}"`, LIMIT_MS, () =>
     app.evaluate(`(() => {
       const nameOf = (one) => one.ariaLabel ?? one.innerText.trim();

@@ -37,7 +37,9 @@ const POLICY: &str = "default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eva
 /// Every change of a graphic makes a new preview, and `Previews` keeps 24 at most. So some 230 others
 /// come before a name is used again. While the user drags a slider that can be half a minute, and the
 /// old look may still be on the stage. So the stage takes that page away before it loads another from
-/// the same host, and gives its process a second to end. The policy has 14 KB with the names.
+/// the same host, and gives its process a second to end. A host where a page hung it never uses
+/// again (`Hosts` in `pages.ts`): a graphic that gets one waits for its render, as without a live page.
+/// So each graphic that hangs costs one name of 256. The policy has 14 KB with the names.
 const NAMES: usize = 256;
 
 /// How much of a file is read at once.

@@ -1,5 +1,6 @@
 // Lets a graphic loose in the real window of a built MotionWright that tries to get out, and to
-// read what is not its own. It fails if anything gets through.
+// read what is not its own. It fails if anything gets through, and also if a graphic that hangs goes on
+// using the processor after the stage has done with it.
 //
 //   node packages/preview-clock/safety/window.ts <program> --devtools-port <port> --net-log <file>
 //
@@ -30,7 +31,7 @@ import type {
   ProjectState,
   RecentProject,
 } from "../../../apps/desktop/src/generated/bindings.ts";
-import { CASES, HUNG_PAGE, watchHung } from "./hung.ts";
+import { CASES, checkEnded, findBusy, HUNG_PAGE, renderers, useOf, watchHung } from "./hung.ts";
 import {
   attempts,
   closeFully,
@@ -50,6 +51,7 @@ import {
 } from "./kit.ts";
 import { openAppOnLinux } from "./linux-window.ts";
 import { LIMIT_MS, needPrograms, openApp, until } from "./real-window.ts";
+import { addTitle, click } from "./seen.ts";
 
 /** What the project is called that a graphic would make if it could give the app an order. */
 const TAKEN_OVER = "Taken over";
@@ -228,7 +230,7 @@ async function test(page: Page, browser: Browser): Promise<void> {
   checkSwitches(browser);
   await checkPolicy(page);
   // Two are for the hostile page.
-  const { addresses: all, media } = await makePreviews(page, 2 + CASES.length + 1);
+  const { addresses: all, media } = await makePreviews(page, 2 + CASES.length);
   const addresses = all.slice(0, 2);
   await checkMedia(page, media);
   await replacePages(addresses, HOSTILE_PAGE);
@@ -257,8 +259,85 @@ async function test(page: Page, browser: Browser): Promise<void> {
   console.log(`Nothing got through, of ${ports.length + tried.size} attempts and more:`);
   console.log([...tried].join(", "));
   await checkRefusals(page, addresses[0] ?? "", media);
+  // From here on the window's policy counts again.
+  await page.setBypassCSP(false);
+  await page.reload();
   await replacePages(all, HUNG_PAGE);
-  await watchHung(browser, page, all.slice(2), "the app's window");
+  const faults = await watchHung(browser, page, all.slice(2), "the app's window");
+  if (faults.length > 0) throw new Error(`A graphic that hangs: ${faults.join(", ")}`);
+  await checkStage(page, browser);
+}
+
+/**
+ * Runs in every page before its own scripts. A graphic hangs once it is at rest at its first frame. It
+ * owes the stage nothing then, so nobody notices. It tells the window before.
+ */
+function hangOnceDrawn() {
+  if (window === top) {
+    addEventListener("message", ({ data }) => {
+      if (data === "hangs") document.documentElement.dataset.hangs = "yes";
+    });
+    return;
+  }
+  let rest: ReturnType<typeof setTimeout> | undefined;
+  addEventListener("message", () => {
+    clearTimeout(rest);
+    rest = setTimeout(() => {
+      parent.postMessage("hangs", "*");
+      setTimeout(() => {
+        for (;;);
+      });
+    }, 3000);
+  });
+}
+
+/** Graphics of the app's own that begin to hang on its stage, and leave it in two ways. */
+async function checkStage(page: Page, browser: Browser): Promise<void> {
+  // An order to the page itself would count as a click in it. A browser waits for ever for the answer of
+  // a page that was clicked, listens for `beforeunload` as the engine's pages do, and hangs. On the
+  // stage no graphic ever gets a click or a key.
+  await page.evaluateOnNewDocument(hangOnceDrawn);
+  await page.reload();
+  const app = { evaluate: (expression: string) => page.evaluate(expression) };
+  const session = await browser.target().createCDPSession();
+  // The window's own process has work to do, too. No other has done as much by now.
+  const [[own = 0] = []] = [...(await renderers(session))].sort(([, a], [, b]) => b - a);
+  const known = new Set([own]);
+  const letHang = async () => {
+    await addTitle(app);
+    await until("A graphic that hangs", () =>
+      page.evaluate(() => {
+        const { dataset } = document.documentElement;
+        const isThere = dataset.hangs !== undefined;
+        delete dataset.hangs;
+        return isThere;
+      }),
+    );
+    const id = await findBusy(session, known);
+    const use = id === undefined ? undefined : await useOf(id);
+    if (id === undefined || !use) throw new Error("The graphic that hangs was not found.");
+    known.add(id);
+    return [id, use] as const;
+  };
+  const [stopped, itsUse] = await letHang();
+  await page.keyboard.press("ArrowRight");
+  await until("The end of a graphic that hangs", () =>
+    app.evaluate(
+      `document.querySelector(".stage-picture").innerText.includes("This graphic has stopped.")`,
+    ),
+  );
+  await checkEnded(stopped, itsUse, "The stage gave up a graphic that hung");
+  const leave = async () => {
+    await click(app, "button", "Project");
+    await click(app, "[role=menuitem]", "All projects");
+  };
+  await leave();
+  const [left, use] = await letHang();
+  await leave();
+  await until("The start screen", () =>
+    app.evaluate(`document.querySelector(".stage-picture") === null`),
+  );
+  await checkEnded(left, use, "The user left the project of a graphic that hung");
 }
 
 /**

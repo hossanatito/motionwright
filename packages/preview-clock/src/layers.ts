@@ -22,6 +22,8 @@ export interface Moment {
   position?: number;
   /** Nobody can see the window, and it is not drawn. */
   isAway: boolean;
+  /** The picture before the last jump still stands, until all of the new one is there. */
+  isHeld: boolean;
 }
 
 export interface Layer {
@@ -32,7 +34,12 @@ export interface Layer {
   readonly problem: string | undefined;
   /** What it is waiting for, for the user. */
   readonly note: string | undefined;
+  /** What it should show is not there yet, but may be in a moment. */
+  readonly isComing: boolean;
   update(clip: Clip, moment: Moment): void;
+  /** Keeps what is on the screen until `release`, while the new picture gets ready behind it. */
+  hold(): void;
+  release(): void;
   /**
    * The window can be seen again, after so long. What did not come meanwhile may still come in time.
    */
@@ -97,6 +104,18 @@ export class MediaLayer implements Layer {
   get note(): string | undefined {
     const { view } = this.#answer();
     return view?.preparing && this.#url === undefined ? "Getting this file ready." : undefined;
+  }
+
+  get isComing(): boolean {
+    return !this.isShown && this.problem === undefined && this.note === undefined;
+  }
+
+  hold(): void {
+    this.#film?.hold();
+  }
+
+  release(): void {
+    this.#film?.release();
   }
 
   update(clip: Clip, moment: Moment): void {
@@ -189,6 +208,9 @@ export class GraphicLayer implements Layer {
   #broken: { url: string; at: number } | undefined;
   /** Whether it may have a page. It counts only while it wants one. */
   mayBeLive = true;
+  /** What is on the screen has to stay as it is. */
+  #isHeld = false;
+  #isMoving = false;
 
   constructor(
     graphic: () => Graphic,
@@ -197,7 +219,11 @@ export class GraphicLayer implements Layer {
     isLive: boolean,
   ) {
     this.#graphic = graphic;
-    this.#answer = () => (this.mayBeLive ? answer() : { ...answer(), liveUrl: undefined });
+    this.#answer = () => {
+      const { liveUrl, ...rest } = answer();
+      const isUsable = liveUrl !== undefined && this.mayBeLive && !shared.hosts.isSpoilt(liveUrl);
+      return isUsable ? { ...rest, liveUrl } : rest;
+    };
     this.#shared = shared;
     this.#isLive = isLive;
   }
@@ -231,20 +257,42 @@ export class GraphicLayer implements Layer {
       : undefined;
   }
 
+  get isComing(): boolean {
+    if (this.problem !== undefined) return false;
+    const { key } = this.#answer();
+    // Without a page it waits for its render, which can take minutes.
+    const isThere = this.#pictures.filter((one) => one.key === key);
+    if (key !== undefined && isThere.length === 0) return false;
+    return !isThere.some((one) => (one.page && !this.#isMoving ? one.page.isShown : isReady(one)));
+  }
+
+  hold(): void {
+    this.#isHeld = this.#seen !== undefined;
+    this.#seen?.film?.hold();
+  }
+
+  release(): void {
+    this.#isHeld = false;
+    for (const { film } of this.#pictures) film?.release();
+  }
+
   update(clip: Clip, moment: Moment): void {
     const { now, frame, position } = moment;
     this.#collect(now);
     const isCovered = covers(clip, frame);
     const isMoving = isCovered && position !== undefined;
+    this.#isMoving = isMoving;
     for (const one of this.#pictures) {
       const { page, film } = one;
       // A render that cannot take the page's place yet would play for nothing.
       if (film && !(isMoving && this.#mustWait(one))) moveFilm(film, clip, moment);
-      page?.show(this.#frameForPage(clip, moment), now);
+      // No copy can be made of what a page shows, so it is asked for the new frame at the end.
+      if (!this.#isHeld || one !== this.#seen) page?.show(this.#frameForPage(clip, moment), now);
     }
-    this.#choose(isMoving);
+    if (!this.#isHeld || !this.#seen) this.#choose(isMoving);
+    const isSeen = moment.isHeld ? this.#isHeld : isCovered;
     for (const one of this.#pictures) {
-      one.page?.see(isCovered, one === this.#seen, now);
+      one.page?.see(isSeen, one === this.#seen, now);
       if (!moment.isAway) one.page?.check(now);
     }
   }
@@ -265,7 +313,8 @@ export class GraphicLayer implements Layer {
 
   /** Whether it has a page, or has nothing of what it looks like now and would get one if it may. */
   get wantsPage(): boolean {
-    return this.hasPage || !this.#has(this.#answer().key);
+    const { key, liveUrl } = this.#answer();
+    return this.hasPage || (liveUrl !== undefined && !this.#has(key));
   }
 
   #has(look: string | undefined): boolean {
@@ -275,7 +324,9 @@ export class GraphicLayer implements Layer {
   /** Makes what there is to show and is not here yet. */
   #collect(now: number): void {
     const { key, liveUrl, renderedUrl } = this.#answer();
-    if (!this.mayBeLive) for (const one of this.#pictures) if (one.page) this.#drop(one);
+    for (const one of this.#pictures) {
+      if (one.page && (!this.mayBeLive || this.#shared.hosts.isSpoilt(one.url))) this.#drop(one);
+    }
     if (key === undefined) return;
     const has = (url: string) => this.#pictures.some((one) => one.key === key && one.url === url);
     const broken = this.#pictures.find(({ film }) => film?.isBroken);

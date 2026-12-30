@@ -1,6 +1,6 @@
 import { createStage, type Stage } from "@motionwright/preview-clock";
 import { endOfProject, timecode } from "@motionwright/timeline-ui";
-import { type CSSProperties, useEffect, useRef, useState } from "react";
+import { type CSSProperties, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useEditor, useEditorState } from "../state.ts";
 import { Icon } from "../ui/icons.tsx";
 import { useFrame, useIsPlaying } from "./playhead.ts";
@@ -12,7 +12,9 @@ export function StagePanel() {
   const element = useRef<HTMLDivElement>(null);
   const [stage, setStage] = useState<Stage>();
 
-  useEffect(() => {
+  // The stage has to be closed while it is still in the window. Once it is taken out, it can no longer
+  // end a graphic that hangs.
+  useLayoutEffect(() => {
     if (!element.current) return;
     const made = createStage(element.current, editor.app);
     const release = editor.showOn(made);
