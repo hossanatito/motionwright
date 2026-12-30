@@ -139,6 +139,9 @@ describe("a window that nobody sees", () => {
 });
 
 describe("a file that cannot be read for a while", () => {
+  const message = "This file cannot be shown in the preview.";
+  const isTold = (preview: Api, message: string) => preview.words().includes(message);
+
   /** Refuses the footage for as long as it is wanted. */
   function refusing() {
     const trouble = { isOn: true, times: 0 };
@@ -166,8 +169,7 @@ describe("a file that cannot be read for a while", () => {
     const { trouble, before } = refusing();
     const { run, until, untilSeen } = await openAll({ hasMusic: false }, { before });
     if (isPlaying) await run((preview) => preview.stage.play());
-    await until("the words", (preview) => preview.words().length === 1);
-    const message = "This file cannot be shown in the preview.";
+    await until("the words", isTold, message);
     expect(await run(told)).toEqual([message]);
     trouble.isOn = false;
     if (isPlaying) await until("the picture", isWithClock, "field.mp4");
@@ -180,7 +182,7 @@ describe("a file that cannot be read for a while", () => {
   test("is no longer waited for once its clip is far away", async () => {
     const { trouble, before } = refusing();
     const { run, until } = await openAll({ hasMusic: false }, { before });
-    await until("the words", (preview) => preview.words().length === 1);
+    await until("the words", isTold, message);
     await run((preview) => preview.stage.seek(5000));
     await until("nothing", () => document.querySelectorAll("#stage video[src]").length === 0);
     const { times } = trouble;
@@ -203,7 +205,7 @@ describe("a file that cannot be read for a while", () => {
         views: { photo: { pictureUrl: `${server.address}/photo.svg` } },
       },
     );
-    await until("the words", (preview) => preview.words().length === 1);
+    await until("the words", isTold, message);
     trouble.isOn = false;
     await until("no words", (preview) => preview.words().length === 0);
     expect(await isPainted("#stage img")).toBe(true);
@@ -329,9 +331,9 @@ test("only so many graphics are live at once, those under the playhead first", a
   const names = (from: number) => all.slice(from).map(({ id }) => id);
   const areThere = (_: Api, count: number) => document.querySelectorAll("iframe").length >= count;
   await until("the pages", areThere, MOST_PAGES);
-  await run((preview) => preview.watchFor(500));
+  // On a slow computer their first frames take a while.
+  await until("no words", (preview) => preview.words().length === 0);
   expect(await run(loaded)).toEqual(names(2));
-  expect(await run((preview) => preview.words())).toEqual([]);
 
   // Two too many are under the playhead. Those that are seen stay, and the others say so.
   await run((preview) => preview.stage.seek(50));

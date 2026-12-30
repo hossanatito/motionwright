@@ -199,7 +199,10 @@ describe("the memory for sound", () => {
   const LIMIT = 100_000_000;
   const names = Array.from({ length: 30 }, (_, index) => `song${index}`);
 
-  test("has one limit for all files, and what is due is always there", async () => {
+  test("has one limit for all files, and what is due is always there", {
+    // It goes through more than twenty minutes of sound.
+    timeout: 60_000,
+  }, async () => {
     const { sounds, pass, goTo, play } = open(...names);
     for (let second = 0; second < names.length * SECONDS; second += 5) {
       goTo(second);

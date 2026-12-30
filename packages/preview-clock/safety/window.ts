@@ -32,6 +32,7 @@ import type {
 } from "../../../apps/desktop/src/generated/bindings.ts";
 import {
   attempts,
+  closeFully,
   HOSTILE_PAGE,
   LAST_WAY_OUT,
   letArrive,
@@ -202,6 +203,33 @@ async function test(page: Page, browser: Browser): Promise<void> {
   }
   console.log(`Nothing got through, of ${ports.length + tried.size} attempts and more:`);
   console.log([...tried].join(", "));
+  await checkRefusals(page, addresses[0] ?? "", media);
+}
+
+/**
+ * With the window's own policy out of the way, so that a frame may go anywhere, the app still has to
+ * keep its pages and the user's media from every name but the plain one.
+ */
+async function checkRefusals(page: Page, preview: string, media: string): Promise<void> {
+  await page.setBypassCSP(true);
+  await page.reload();
+  const { port } = new URL(preview);
+  const { pathname } = new URL(media);
+  const places = (rest: string) => [`http://tauri${rest}/`, `http://mwmedia${rest}${pathname}`];
+  const refused = [`.localhost:${port}`, ".x.localhost", `.x.localhost:${port}`].flatMap(places);
+  for (const address of [...places(".localhost"), ...refused]) {
+    const answered = page.waitForResponse((response) => response.url() === address);
+    await page.evaluate((address) => {
+      const frame = document.createElement("iframe");
+      frame.src = address;
+      document.body.append(frame);
+    }, address);
+    const status = (await answered).status();
+    // The plain names prove that a frame can go there at all now.
+    const expected = refused.includes(address) ? 403 : 200;
+    if (status !== expected) throw new Error(`${address} answered ${status}, not ${expected}`);
+  }
+  console.log(`The app itself refused ${refused.length} other names of its own.`);
 }
 
 /** Closes the window as a user does, because the browser finishes its log only then. */
@@ -211,7 +239,7 @@ async function checkNames(file: string, browser: Browser): Promise<void> {
     const script = `(Get-Process -Id ${onWindows.app.process.pid}).CloseMainWindow()`;
     spawnSync("powershell", ["-NoProfile", "-Command", script], { stdio: "ignore" });
   } else {
-    await browser.close();
+    await closeFully(browser);
   }
   const end = Date.now() + LIMIT_MS;
   let asked: string[] | undefined;

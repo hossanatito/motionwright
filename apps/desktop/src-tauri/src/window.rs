@@ -5,10 +5,12 @@
 //! its browser goes on for a moment. So a start right after it is refused if the arguments have
 //! changed, as they do after an update or when the port of the previews has to change.
 
+use std::borrow::Cow;
 use std::fmt::Display;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use tauri::http::{Request, Response, StatusCode};
 use tauri::{AppHandle, WebviewWindowBuilder};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
@@ -54,6 +56,7 @@ fn make(app: &AppHandle, is_first: bool) -> tauri::Result<()> {
     let config = &app.config().app.windows[0];
     let window = WebviewWindowBuilder::from_config(app, config)?
         .visible(is_first)
+        .on_web_resource_request(refuse_other_names)
         .build()?;
     if !is_first {
         // These fail only when the app is ending already.
@@ -61,6 +64,19 @@ fn make(app: &AppHandle, is_first: bool) -> tauri::Result<()> {
         let _ = window.set_focus();
     }
     Ok(())
+}
+
+/// Gives the app's pages only under their plain name. On Windows the browser asks the app for
+/// everything that begins with `http://tauri.`, so also for `tauri.localhost:50123`, and Tauri gives
+/// its first page for whatever it does not know. There it would trust that page with its commands.
+/// The window's policy keeps a graphic's frame from going there; this holds if it ever does not.
+fn refuse_other_names(request: Request<Vec<u8>>, response: &mut Response<Cow<'static, [u8]>>) {
+    let name = request.uri().authority();
+    if name.is_some_and(|name| name.as_str() == "localhost") {
+        return;
+    }
+    *response = Response::new(Cow::Borrowed(&[]));
+    *response.status_mut() = StatusCode::FORBIDDEN;
 }
 
 /// Calls `attempt` until it works or the time is over, and tells it whether it is the first try. The
@@ -95,6 +111,43 @@ mod tests {
 
     const LONG: Duration = Duration::from_secs(60);
     const SHORT: Duration = Duration::from_millis(1);
+
+    #[test]
+    fn the_pages_of_the_app_are_given_only_under_their_plain_name() {
+        let answer = |address: &str| {
+            let request = Request::get(address).body(Vec::new()).unwrap();
+            let mut response = Response::new(Cow::Borrowed(&b"the app's page"[..]));
+            let policy = "default-src 'self'".parse().unwrap();
+            response
+                .headers_mut()
+                .insert("content-security-policy", policy);
+            refuse_other_names(request, &mut response);
+            response
+        };
+        // What wry makes of `http://tauri.localhost/`.
+        for address in ["tauri://localhost/", "tauri://localhost/assets/a.js?b"] {
+            let response = answer(address);
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.body().len(), 14);
+            assert_eq!(response.headers().len(), 1);
+        }
+        for address in [
+            "tauri://localhost:50123/",
+            "tauri://localhost:80/index.html",
+            "tauri://localhost./",
+            "tauri://x.localhost/",
+            "tauri://x.localhost:50123/assets/a.js",
+            "tauri://me@localhost/",
+            "tauri://LOCALHOST/",
+            "tauri://tauri.localhost/",
+            "/index.html",
+        ] {
+            let response = answer(address);
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{address}");
+            assert!(response.body().is_empty(), "{address}");
+            assert!(response.headers().is_empty(), "{address}");
+        }
+    }
 
     #[test]
     fn a_window_that_is_refused_at_first_is_made_again() {

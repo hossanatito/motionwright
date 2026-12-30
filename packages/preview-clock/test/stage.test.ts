@@ -501,10 +501,9 @@ test("footage that nothing can get going is named, and the sound goes on", async
   await run((preview) => preview.record());
   await run((preview) => preview.holdAll());
   await run((preview) => preview.stage.play());
-  await until("the words", (preview) => preview.words().length === 1);
-  expect(await run((preview) => preview.words())).toEqual([
-    "This video keeps stopping in the preview. It goes on as soon as it can.",
-  ]);
+  const message = "This video keeps stopping in the preview. It goes on as soon as it can.";
+  await until("the words", (preview, message) => preview.words().includes(message), message);
+  expect(await run((preview) => preview.words())).toEqual([message]);
   const frame = await run((preview) => preview.stage.frame);
   await run((preview) => preview.letGo());
   await until("no more words", (preview) => preview.words().length === 0);
