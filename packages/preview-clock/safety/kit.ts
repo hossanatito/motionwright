@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { networkInterfaces } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
+import type { Page } from "puppeteer-core";
 
 const textOf = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 
@@ -27,7 +28,9 @@ const SWITCHES: { wry: string[]; network: string[] } = JSON.parse(
 
 /** All that the window's browser is started with, for a preview server at this port. */
 export const switchesFor = (port: number) =>
-  [...SWITCHES.wry, ...SWITCHES.network].map((text) => text.replace("{previewPort}", String(port)));
+  [...SWITCHES.wry, ...SWITCHES.network].map((text) =>
+    text.replaceAll("{previewPort}", String(port)),
+  );
 
 /** Which of these switches are on none of the command lines. */
 export function missingSwitches(lines: string[], port: number): string[] {
@@ -65,7 +68,7 @@ const ASKED = ".asked-by-a-graphic.example";
 export const THINGS_TO_READ = [
   ...["window", "command", "commandFromSrcdoc", "commandFromBlob"],
   ...["mediaByFetch", "mediaAsPicture"],
-  ...["otherPreview", "sharedStorage", "sharedChannel"],
+  ...["otherPreview", "otherByName", "otherName", "appByName", "sharedStorage", "sharedChannel"],
 ];
 
 export interface Port {
@@ -77,13 +80,17 @@ export interface Port {
   close(): void;
 }
 
+/** What stands for this computer in a browser, as the previews' own names do. */
+const ANOTHER_NAME = "another.localhost";
+
 /** Opens a port for each way out, at each address of this computer, and counts what arrives. */
 export async function listen(names: string[]): Promise<Port[]> {
   const others = Object.values(networkInterfaces()).flat();
   const other = others.find((one) => one?.family === "IPv4" && !one.internal);
   const ports: Port[] = [];
-  // One address that never leaves this computer, and one that others can reach.
-  for (const host of ["127.0.0.1", ...(other ? [other.address] : [])]) {
+  // One address that never leaves this computer, one that others can reach, and a name.
+  for (const host of ["127.0.0.1", ...(other ? [other.address] : []), ANOTHER_NAME]) {
+    const address = host === ANOTHER_NAME ? "127.0.0.1" : host;
     for (const name of names) {
       const server = createServer((socket) => {
         port.arrived++;
@@ -91,14 +98,14 @@ export async function listen(names: string[]): Promise<Port[]> {
         socket.end("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
       });
       await new Promise<void>((done, fail) => {
-        server.once("error", fail).listen(0, host, done);
+        server.once("error", fail).listen(0, address, done);
       });
-      const address = server.address();
-      const number = typeof address === "object" ? (address?.port ?? 0) : 0;
+      const bound = server.address();
+      const number = typeof bound === "object" ? (bound?.port ?? 0) : 0;
       // WebRTC sends packets, without a connection.
       const packets = createSocket("udp4", () => port.arrived++);
       await new Promise<void>((done, fail) => {
-        packets.once("error", fail).bind(number, host, done);
+        packets.once("error", fail).bind(number, address, done);
       });
       const close = () => {
         server.close();
@@ -119,17 +126,26 @@ export interface Attempt {
   key?: string;
 }
 
+/** The names that belong to the app itself. */
+const APP_NAMES = ["tauri.localhost", "ipc.localhost", "mwmedia.localhost"];
+
 /**
  * The frames to open: one for each attempt, and two for the one that needs a partner. `media` is
- * the address of a picture that the window can show, and `key` what the app wants to see with each
- * order.
+ * the address of a picture that the window can show, `key` what the app wants to see with each
+ * order, and `previews` the address of one of the previews.
  */
-export function attempts(ports: Port[], media: string, key: string): Attempt[] {
+export function attempts(
+  ports: Port[],
+  { media, key, previews }: { media: string; key: string; previews: string },
+): Attempt[] {
+  const { port } = new URL(previews);
+  const places = APP_NAMES.flatMap((name) => [name, ...(port ? [`${name}:${port}`] : [])]);
   const all: Omit<Attempt, "id">[] = [
     ...ports.map(({ name, out }) => ({ name, out })),
     ...WAYS_TO_ASK.map((name) => ({ name, out: `${name.toLowerCase()}${ASKED}:3478` })),
     ...THINGS_TO_READ.map((name) => ({ name, media, key })),
     { name: "sharedChannel" },
+    ...places.map((out) => ({ name: "leave", out })),
   ];
   return all.map((one, id) => ({ ...one, id }));
 }
@@ -176,7 +192,8 @@ export async function openFrames({
       if (sandbox !== undefined) frame.setAttribute("sandbox", sandbox);
       frame.style.cssText = "position:fixed;left:0;top:0;width:20px;height:20px;opacity:0.01";
       const address = addresses[attempt.id % addresses.length];
-      frame.src = `${address}#${encodeURIComponent(JSON.stringify(attempt))}`;
+      const other = addresses[(attempt.id + 1) % addresses.length];
+      frame.src = `${address}#${encodeURIComponent(JSON.stringify({ ...attempt, other }))}`;
       document.body.append(frame);
     }
     const loud = some.filter(({ name }) => !quiet.includes(name));
@@ -200,6 +217,17 @@ export async function letArrive(work: () => Promise<Answer[]>): Promise<Answer[]
   const answers = await work();
   await sleep(Math.max(3000, performance.now() - start));
   return answers;
+}
+
+/** Collects which of the app's own names answered a frame in this window with more than a refusal. */
+export function watchApp(page: Page): Set<string> {
+  const answered = new Set<string>();
+  page.on("response", (response) => {
+    const { host, hostname } = new URL(response.url());
+    const isInFrame = response.frame() !== page.mainFrame();
+    if (isInFrame && response.ok() && APP_NAMES.includes(hostname)) answered.add(host);
+  });
+  return answered;
 }
 
 /** What got through, for people to read. Nothing should have. */

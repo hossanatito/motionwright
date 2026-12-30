@@ -10,8 +10,11 @@
 // because the app looks at a new graphic with it. It adds a project named "Safety test" to the
 // user's MotionWright folder, so it belongs on a test computer.
 import { spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { get } from "node:http";
 import { basename, join, resolve } from "node:path";
+import { text } from "node:stream/consumers";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import type { Page } from "puppeteer-core";
@@ -34,6 +37,7 @@ import {
   PICTURE,
   QUIET,
   WAYS_OUT,
+  watchApp,
   whatGotThrough,
   whatWasSaid,
 } from "./kit.ts";
@@ -116,9 +120,16 @@ async function turnHostile(addresses: string[]): Promise<void> {
   const pages = files.filter((file) => basename(file) === name);
   for (const file of pages) writeFileSync(join(work, file), HOSTILE_PAGE);
   for (const address of addresses) {
-    const response = await fetch(address);
-    if ((await response.text()) !== HOSTILE_PAGE) throw new Error("A preview is not hostile.");
+    if ((await readPreview(address)) !== HOSTILE_PAGE) throw new Error("A preview is not hostile.");
   }
+}
+
+/** Only a browser knows for certain where names under `localhost` are. */
+async function readPreview(address: string): Promise<string> {
+  const { host, port, pathname } = new URL(address);
+  const options = { host: "127.0.0.1", port, path: pathname, headers: { host } };
+  const [response] = await once(get(options), "response");
+  return text(response);
 }
 
 /** Without this, a graphic that cannot read the user's files would prove nothing. */
@@ -162,14 +173,15 @@ async function test(page: Page): Promise<void> {
   await turnHostile(addresses);
   const ports = await listen([...WAYS_OUT, LAST_WAY_OUT]);
   const address = page.url();
-  const all = attempts(ports, media, await keyOf(page));
+  const all = attempts(ports, { media, key: await keyOf(page), previews: addresses[0] ?? "" });
+  const app = watchApp(page);
   const answers = await letArrive(() =>
     page.evaluate(openFrames, {
       ...{ addresses, all, quiet: QUIET, sandbox: "allow-scripts", limitMs: 60_000 },
     }),
   );
   for (const port of ports) port.close();
-  const through = whatGotThrough(ports, answers);
+  const through = [...whatGotThrough(ports, answers), ...app];
   if (page.url() !== address) through.push("the window's address");
   const recent = await command<RecentProject[]>(page, "recent_projects");
   if (recent.some(({ name }) => name === TAKEN_OVER)) through.push("a command to the app");

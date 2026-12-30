@@ -1,6 +1,7 @@
 // A graphic that means harm, in Chrome, with the policy and the switches that the app uses. The same
 // graphic is tried in the app's own window by window.ts.
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -26,6 +27,7 @@ import {
   THINGS_TO_READ,
   WAYS_OUT,
   WAYS_TO_ASK,
+  watchApp,
   whatGotThrough,
   whatWasSaid,
 } from "./kit.ts";
@@ -44,21 +46,27 @@ afterEach(async () => {
 });
 
 /** What a server gives, by path or address. */
-type Files = Record<string, { type: string; body: string | Buffer }>;
+type Files = Record<string, { type: string; body: string | Buffer; policy?: string }>;
 
-async function serve(files: Files, headers: Record<string, string> = {}): Promise<string> {
-  const server = createServer(({ url = "" }, response) => {
-    const file = files[url];
-    const type = file?.type ?? "text/plain";
-    response.writeHead(file ? 200 : 404, { ...headers, "content-type": type });
-    response.end(file?.body);
+/** Gives each preview only under a host of its own, as the app's server does. */
+async function serve(previews: string[], headers: Record<string, string>): Promise<string[]> {
+  const names = previews.map(() => randomUUID().replaceAll("-", ""));
+  const hosts = () => {
+    const { port } = server.address() as AddressInfo;
+    return names.map((name) => `${name}.localhost:${port}`);
+  };
+  const server = createServer(({ url, headers: { host = "" } }, response) => {
+    const page = previews[hosts().indexOf(host)];
+    const status = page === undefined ? 403 : url === "/index.html" ? 200 : 404;
+    response.writeHead(status, { ...headers, "content-type": "text/html" });
+    response.end(status === 200 ? page : undefined);
   });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   ends.push(() => {
     server.closeAllConnections();
     server.close();
   });
-  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  return hosts().map((host) => `http://${host}/index.html`);
 }
 
 const html = (body: string) => ({ type: "text/html", body });
@@ -84,7 +92,9 @@ const APP = "http://tauri.localhost";
 const MEDIA = "http://mwmedia.localhost/logo.png";
 /** Where the window sends its orders. */
 const ORDERS = "http://ipc.localhost/";
-const FILES = { "/one/index.html": html(HOSTILE_PAGE), "/two/index.html": html(HOSTILE_PAGE) };
+const PATHS = ["/one/index.html", "/two/index.html"];
+/** The part of the window's own policy that says which frames it may show. */
+const FRAME_SRC = "frame-src";
 
 /**
  * Answers these addresses inside the browser, whichever frame asks, as Tauri does. So Chrome does
@@ -102,6 +112,7 @@ async function answerInside(browser: Browser, files: Files, orders: string[]) {
       // Whoever may ask at all may read it, so only the graphic's own policy is in the way.
       { name: "Access-Control-Allow-Origin", value: "*" },
       { name: "Access-Control-Allow-Headers", value: "*" },
+      ...(file?.policy ? [{ name: "Content-Security-Policy", value: file.policy }] : []),
     ];
     const body = Buffer.from(file?.body ?? "").toString("base64");
     const answer = {
@@ -118,14 +129,18 @@ async function answerInside(browser: Browser, files: Files, orders: string[]) {
   await session.send("Fetch.enable", { patterns });
 }
 
-/** Lets the graphics loose, with the policy and all switches but `without`, or with neither. */
+/** Lets the graphics loose, with the policies and all switches but `without`, or with none. */
 async function open(isProtected: boolean, without?: string) {
   const policy = {
     "content-security-policy": POLICY ?? "",
     "access-control-allow-origin": "*",
   };
   // Without protection the graphics are pages of the window's own address.
-  const graphics = isProtected ? await serve(FILES, policy) : APP;
+  const addresses = isProtected
+    ? await serve([HOSTILE_PAGE, HOSTILE_PAGE], policy)
+    : PATHS.map((path) => APP + path);
+  const [first = ""] = addresses;
+  const { port: previewPort } = new URL(first);
   const ports = await listen(isProtected ? [...WAYS_OUT, LAST_WAY_OUT] : WAYS_OUT);
   ends.push(() => {
     for (const port of ports) port.close();
@@ -133,9 +148,10 @@ async function open(isProtected: boolean, without?: string) {
   const { folder, remove } = await temporaryFolder();
   ends.push(remove);
   const log = join(folder, "network.json");
-  const switches = switchesFor(Number(new URL(graphics).port));
+  const switches = switchesFor(Number(previewPort));
   const kept = switches.filter((text) => !without || !text.startsWith(`${without}=`));
-  if (without && kept.length !== switches.length - 1) throw new Error(`There is no ${without}.`);
+  const isThere = kept.length === switches.length - 1 || without === FRAME_SRC;
+  if (without && !isThere) throw new Error(`There is no ${without}.`);
   const browser = await puppeteer.launch({
     executablePath: testContext().chromePath,
     args: [
@@ -148,19 +164,24 @@ async function open(isProtected: boolean, without?: string) {
     ],
   });
   ends.push(() => browser.close());
-  const own = { [`${APP}/`]: html(WINDOW), [MEDIA]: { type: "image/png", body: PICTURE } };
-  const pages = Object.entries(FILES).map(([path, file]) => [APP + path, file]);
+  const hasFrameSrc = isProtected && without !== FRAME_SRC;
+  const frameSrc = hasFrameSrc ? `${FRAME_SRC} http://*.localhost:${previewPort}` : undefined;
+  const own = {
+    [`${APP}/`]: { ...html(WINDOW), policy: frameSrc },
+    [MEDIA]: { type: "image/png", body: PICTURE },
+  };
+  const pages = addresses.map((address) => [address, html(HOSTILE_PAGE)]);
   const orders: string[] = [];
   const files = { ...own, ...(isProtected ? {} : Object.fromEntries(pages)) };
   await answerInside(browser, files, orders);
   const page = await browser.newPage();
   if (!isProtected) await page.evaluateOnNewDocument(TAKE_ORDERS, KEY);
   await page.goto(`${APP}/`);
-  const all = attempts(ports, MEDIA, KEY);
+  const app = watchApp(page);
+  const all = attempts(ports, { media: MEDIA, key: KEY, previews: first });
   const answers = await letArrive(() =>
     page.evaluate(openFrames, {
-      addresses: [`${graphics}/one/index.html`, `${graphics}/two/index.html`],
-      ...{ all, quiet: QUIET, sandbox: isProtected ? "allow-scripts" : undefined },
+      ...{ addresses, all, quiet: QUIET, sandbox: isProtected ? "allow-scripts" : undefined },
       limitMs: 60_000,
     }),
   );
@@ -172,6 +193,7 @@ async function open(isProtected: boolean, without?: string) {
     through: whatGotThrough(ports, answers),
     asked: namesLookedUp(await readFile(log, "utf8")),
     tried: answers.map(({ attempt }) => attempt),
+    app: [...app].sort(),
     said: whatWasSaid(all, answers),
     commands: [...new Set([...commands, ...orders])].sort(),
     isStillThere,
@@ -179,8 +201,9 @@ async function open(isProtected: boolean, without?: string) {
 }
 
 test("a graphic can reach nothing and read nothing", async () => {
-  const { through, asked, tried, commands, isStillThere } = await open(true);
+  const { through, asked, tried, commands, app, isStillThere } = await open(true);
   expect(through).toEqual([]);
+  expect(app).toEqual([]);
   expect(asked).toEqual([]);
   expect(commands).toEqual([]);
   expect(isStillThere).toBe(true);
@@ -191,10 +214,19 @@ test("a graphic can reach nothing and read nothing", async () => {
 
 // Otherwise the test above could pass because the attempts do not work.
 test("without protection the same graphic gets everywhere", async () => {
-  const { all, through, asked, commands, said } = await open(false);
+  const { all, through, asked, commands, app, said } = await open(false);
   expect(through.sort(), said).toEqual(all.sort());
   expect(asked, said).toEqual(WAYS_TO_ASK);
   expect(commands).toEqual(["fetch", "invoke", "ipc", "webview"]);
+  expect(app).toEqual(["ipc.localhost", "mwmedia.localhost", "tauri.localhost"]);
+});
+
+test("only the window's own policy keeps a graphic from leaving for the app's pages", async () => {
+  const { through, app } = await open(true, FRAME_SRC);
+  expect(through).toEqual([]);
+  // The browser answers for these itself, so no switch can help. The server of the previews has
+  // given nothing under these names.
+  expect(app).toEqual(["ipc.localhost", "tauri.localhost"]);
 });
 
 test("only the switch for names keeps a graphic from having one looked up", async () => {
@@ -212,7 +244,8 @@ test("the test for Windows sees which switches did not reach the browser", () =>
   expect(missingSwitches([line], 50123)).toEqual([]);
   expect(missingSwitches([], 50123)).toEqual(all);
   expect(missingSwitches([line], 50124)).toEqual([
-    "--proxy-bypass-list=<-loopback>;127.0.0.1:50124",
+    "--proxy-bypass-list=<-loopback>;*.localhost:50124",
+    "--host-resolver-rules=MAP *.localhost:50124 127.0.0.1:50124, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
   ]);
   const without = line.replace(",LocalNetworkAccessChecks", "");
   expect(missingSwitches([without], 50123)).toEqual([features]);
