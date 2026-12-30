@@ -1,5 +1,7 @@
 // Plays a project of a minute, with two tracks of footage, two of graphics, and music, and says how
-// far each layer was from the playhead. It does so for each way that the preview can be set up:
+// far each layer was from the playhead, from the first moment on. The place of the music is found in
+// a recording of what went to the sound output, and the output says when that was heard. All this is
+// done once for each way that the preview can be set up, and every run is in the table at the end:
 //
 //   node packages/preview-clock/test/measure.ts [--seconds 60]
 //
@@ -21,11 +23,10 @@ const seconds = Number(values.seconds);
 const CLIPS = 3;
 const look: Look = { width: 1280, height: 720, framesPerSecond: 30, seconds: seconds / CLIPS };
 const length = look.seconds * look.framesPerSecond;
-/** How long it may take until everything has started. */
-const START_MS = 1000;
 const ROWS = { back: 0, front: 1, title: 2, caption: 3 };
 const footageNames = ["back", "front"] as const;
 const graphicNames = ["title", "caption"] as const;
+const rows: object[] = [];
 const parts = Array.from({ length: CLIPS }, (_, part) => part);
 
 const { folder, remove } = await temporaryFolder();
@@ -55,7 +56,7 @@ await makeNoise(join(folder, "music.wav"), seconds);
 
 async function measure(liveGraphics: boolean, softwareDecoding: boolean) {
   const args = softwareDecoding ? ["--disable-accelerated-video-decode"] : [];
-  const { run, until, photograph, server, close } = await openStage(folder, look, { args });
+  const { run, until, photograph, server, pageOf, close } = await openStage(folder, look, { args });
   try {
     const song = music("music", length * CLIPS);
     const media = footageNames.flatMap((name) => parts.map((part) => footage(name + part, length)));
@@ -77,7 +78,7 @@ async function measure(liveGraphics: boolean, softwareDecoding: boolean) {
     const { address } = server;
     const views = media.map(({ id }) => [id, { videoUrl: `${address}/${id}.mp4` }]);
     const looks = graphics.map(({ id }) => {
-      const liveUrl = `${address}/${id}/index.html`;
+      const liveUrl = pageOf(id);
       return [
         id,
         { key: "a", liveUrl, renderedUrl: liveGraphics ? null : `${address}/${id}.webm` },
@@ -97,27 +98,42 @@ async function measure(liveGraphics: boolean, softwareDecoding: boolean) {
       return frames.length === 4 && frames.every((frame) => frame === 0);
     };
     await until("the first frame", isReady);
+    await run((preview) => preview.record());
     const load = loadavg()[0]?.toFixed(1);
     await run((preview) => preview.stage.play());
     const samples = await run((preview, ms) => preview.watch(ms), seconds * 1000 - 200);
     await run((preview) => preview.stage.pause());
+    const loadAfter = loadavg()[0]?.toFixed(1);
+    await until("a rest", (preview) => preview.output() === "suspended");
+    const recording = await run(
+      async (preview, url) => preview.compareRecording(await preview.samples(url), 0),
+      `${address}/music.wav`,
+    );
     const [first, last] = [samples[0], samples.at(-1)];
     const lasted = (last?.at ?? 0) - (first?.at ?? 0);
-    const settled = samples.filter(({ at }) => at - (first?.at ?? 0) > START_MS);
-    const layers = [...footageNames, ...graphicNames].map((name) => {
-      const distances = settled.map(({ clock, shown }) => {
+    const rate = ((samples.length / lasted) * 1000).toFixed(1);
+    const layers = [...footageNames, ...graphicNames, "music"].map((name) => {
+      const distances = samples.map(({ clock, shown, heard }) => {
+        if (name === "music") {
+          const second = heard + (recording.shift - recording.begin) / 48_000;
+          // Before its first sample it stands at the beginning, as the pictures do.
+          return Math.abs(Math.max(0, Math.floor(second * look.framesPerSecond)) - clock);
+        }
         const own = Object.entries(shown).find(([file]) => file.startsWith(name));
         const part = Number(own?.[0][name.length]);
         return own ? Math.abs(own[1] + part * length - clock) : Number.POSITIVE_INFINITY;
       });
-      return {
-        layer: name,
+      const row = {
+        ...{ live: liveGraphics, software: softwareDecoding, layer: name },
+        ...{ "load before": load, "load after": loadAfter, "refreshes/s": rate },
         "at most 1 frame off, %": share(distances, (distance) => distance <= 1),
         "at most 2 frames off, %": share(distances, (distance) => distance <= 2),
         "most frames off": Math.max(...distances),
         "and when, s":
-          Math.round((settled[distances.indexOf(Math.max(...distances))]?.clock ?? 0) / 3) / 10,
+          Math.round((samples[distances.indexOf(Math.max(...distances))]?.clock ?? 0) / 3) / 10,
       };
+      rows.push(row);
+      return row;
     });
 
     // What was really on the screen together. A photograph disturbs what plays, so these are
@@ -134,11 +150,12 @@ async function measure(liveGraphics: boolean, softwareDecoding: boolean) {
     }
     const title = `Live graphics: ${liveGraphics}. Decoding in software: ${softwareDecoding}.`;
     console.log(`\n${title}`);
-    console.log(
-      `Load before: ${load}, after: ${loadavg()[0]?.toFixed(1)}, of ${cpus().length} cores.`,
-    );
-    console.log(`Refreshes a second: ${((samples.length / lasted) * 1000).toFixed(1)}.`);
+    console.log(`Load before: ${load}, after: ${loadAfter}, of ${cpus().length} cores.`);
     console.table(layers);
+    const { exact, rest } = recording;
+    console.log(
+      `Music without a gap or a jump: ${exact / 48_000} s, and then ${rest} samples more.`,
+    );
     console.log(`Frames between the layers in 12 photographs: ${spreads.join(" ")}`);
     const { started } = await run((preview) => preview.sound());
     console.log(`Pieces of sound started: ${started}.`);
@@ -156,6 +173,8 @@ try {
   for (const liveGraphics of [true, false]) {
     for (const softwareDecoding of [false, true]) await measure(liveGraphics, softwareDecoding);
   }
+  console.log("\nAll of it, in the order in which it was measured:");
+  console.table(rows);
 } finally {
   await remove();
 }
