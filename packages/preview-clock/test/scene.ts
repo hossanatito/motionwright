@@ -132,6 +132,17 @@ export function useScene() {
         const seen = () => own.photograph(...rows);
         await expect.poll(seen, { timeout: 30_000 }).toEqual(rows.map(() => frame));
       },
+      /** Waits until the first piece of the music has been read. Sound that comes later starts later. */
+      async untilSoundIsThere() {
+        await own.until("the sound", () =>
+          performance
+            .getEntriesByType("resource")
+            // An entry comes when the whole answer has.
+            .some(({ name }) => name.endsWith("/music.wav")),
+        );
+        // What was read is taken apart in the same moment.
+        await own.run((preview) => preview.watchFor(50));
+      },
       /**
        * Pauses, and compares a recording with the music from this frame on. Answers with how many
        * seconds were heard from the right place, without a gap or a jump. A soft end may follow.

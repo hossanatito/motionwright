@@ -16,17 +16,24 @@ const param = () => ({
 });
 const node = () => ({ gain: param(), connect: (to: unknown) => to, disconnect() {} });
 /** The stretches that were handed over to be heard, in seconds of the output. */
-let heard: { at: number; seconds: number }[];
+let heard: { at: number; offset: number; seconds: number; early: number }[];
+/** How long it takes to hand a piece over, and how much time has passed with that. */
+let handover: { takes: number; passed: number };
 class Context {
   destination = node();
   get currentTime() {
-    return performance.now() / 1000;
+    return performance.now() / 1000 + handover.passed;
   }
   createGain = node;
-  createBuffer = (_: number, length: number) => ({ length, copyToChannel() {} });
+  createBuffer(_: number, length: number) {
+    handover.passed += handover.takes;
+    return { length, copyToChannel() {} };
+  }
   createBufferSource = () => ({
     ...node(),
-    start: (at: number, _: number, seconds: number) => heard.push({ at, seconds }),
+    start: (at: number, offset: number, seconds: number) => {
+      heard.push({ at, offset, seconds, early: at - this.currentTime });
+    },
     stop() {},
   });
 }
@@ -48,6 +55,7 @@ const size = 44 + SECONDS * SAMPLE_RATE * 4;
 beforeEach(() => {
   vi.useFakeTimers();
   [answers, asked, heard] = [{}, [], []];
+  handover = { takes: 0, passed: 0 };
   vi.stubGlobal(
     "fetch",
     async (
@@ -129,6 +137,28 @@ function open(...ids: string[]) {
 }
 
 const CANNOT = "The sound of this clip cannot be played.";
+
+describe("the first moment", () => {
+  // The output's time goes on while the pieces are handed over.
+  test.each([
+    ["is heard of every clip on a computer that takes its time", 0.015, 0],
+    ["is cut off, but nothing is heard late, if it takes far too long", 0.2, 0.4 + 0.1 - 0.12],
+  ])("%s", async (_, takes, cut) => {
+    const { clips, pass, play } = open("one", "two", "three", "four");
+    for (const clip of clips) clip.start = 0;
+    await pass(1);
+    handover.takes = takes;
+    const start = performance.now() / 1000 + 0.12;
+    play();
+    expect(heard).toHaveLength(4);
+    for (const { at, offset, early } of heard) {
+      expect(at - offset).toBeCloseTo(start, 4);
+      expect(early).toBeGreaterThanOrEqual(0.05 - 1e-4);
+    }
+    expect(heard[1]?.offset).toBeCloseTo(cut, 4);
+    if (cut === 0) expect(heard.map(({ offset }) => offset)).toEqual([0, 0, 0, 0]);
+  });
+});
 
 describe("a piece of sound that fails", () => {
   test("once is there a moment later, and nobody is told", async () => {

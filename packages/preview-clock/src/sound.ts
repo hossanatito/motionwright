@@ -237,8 +237,13 @@ const AHEAD_WHEN_STILL_SECONDS = 2;
 /** Sound that starts or stops in the middle goes up or down this fast, so that it does not click. */
 const SOFT_SECONDS = 0.005;
 /** Sound cannot start at once: the output has taken what comes next already. */
+const TAKEN_SECONDS = 0.05;
+/** Sound that is too late for its place starts so much later, to be there in time for certain. */
 const SOONEST_SECONDS = 0.1;
-/** Playing starts this much after it is asked for, so that its first moment is not cut off. */
+/**
+ * Playing starts this much after it is asked for, so that its first moment is not cut off. The time of
+ * the output goes on while the pieces are handed over.
+ */
 export const LEAD_SECONDS = 0.12;
 
 /** A piece that the clip needs now. */
@@ -356,19 +361,25 @@ export class ClipSound {
     this.#fetch(now, AHEAD_SECONDS);
     for (const part of this.#parts) {
       const samples = this.#needed.get(part.piece)?.samples;
-      if (samples && !this.#playing.has(part.piece)) this.#start(part, samples, now);
+      if (samples && !this.#playing.has(part.piece)) this.#start(part, samples);
     }
   }
 
-  #start({ piece, offset, start, length }: Part, samples: Samples, now: number): void {
+  #start({ piece, offset, start, length }: Part, samples: Samples): void {
     const zero = this.#zero ?? 0;
-    const soonest = Math.max(this.#from, Math.ceil(now + SOONEST_SECONDS * SAMPLE_RATE));
-    const late = Math.max(0, soonest - start);
     // The file can also be shorter than the clip.
-    const count = Math.min(length, samples[0].length - offset) - late;
-    if (count <= 0) return;
+    const end = start + Math.min(length, samples[0].length - offset);
+    const now = () => this.#context.currentTime * SAMPLE_RATE - zero;
+    if (end <= Math.max(this.#from, now())) return;
     const buffer = this.#context.createBuffer(CHANNELS, samples[0].length, SAMPLE_RATE);
     for (const [channel, values] of samples.entries()) buffer.copyToChannel(values, channel);
+    // Copying takes a while, so the time is looked at again.
+    const taken = now() + TAKEN_SECONDS * SAMPLE_RATE;
+    const first = Math.max(this.#from, start);
+    const behind = (SOONEST_SECONDS - TAKEN_SECONDS) * SAMPLE_RATE;
+    const late = (first >= taken ? first : Math.ceil(taken + behind)) - start;
+    const count = end - start - late;
+    if (count <= 0) return;
     const source = this.#context.createBufferSource();
     const gate = this.#context.createGain();
     source.buffer = buffer;

@@ -164,6 +164,9 @@ describe("a graphic", () => {
 
   test("without a live page says when its render cannot be shown", async () => {
     const { run, until, server } = await openAll({ hasPage: false });
+    // The app tells of a render only after the stage has asked for the graphic.
+    const note = "Getting this graphic ready.";
+    await until("the note", (preview, note) => preview.words().includes(note), note);
     await run(render, `${server.address}/music.wav`, "first");
     const words = "This graphic cannot be shown in the preview.";
     await until("the words", (preview, words) => preview.words().includes(words), words);
@@ -442,9 +445,10 @@ describe("what cannot be shown", () => {
 describe("footage that stands still while it should play", () => {
   /** Plays, and holds the video still for so long behind the stage's back. */
   async function stop(ms: number) {
-    const { run, untilSeen, heardFrom } = await openAll();
+    const { run, untilSeen, untilSoundIsThere, heardFrom } = await openAll();
     await run((preview) => preview.record());
     await untilSeen(0, "field.mp4");
+    await untilSoundIsThere();
     await run((preview) => preview.stage.play());
     await run((preview) => preview.watch(1200));
     await run((preview, ms) => preview.hold("field.mp4", ms), ms);
@@ -482,7 +486,7 @@ describe("footage that stands still while it should play", () => {
 });
 
 test("footage that nothing can get going is named, and the sound goes on", async () => {
-  const { run, until, untilSeen, heardFrom, server } = await open();
+  const { run, until, untilSeen, untilSoundIsThere, heardFrom, server } = await open();
   const long = footage("field", 26 * 30);
   const state = project(look, {
     media: [long, song],
@@ -498,6 +502,7 @@ test("footage that nothing can get going is named, and the sound goes on", async
     },
   );
   await untilSeen(0, "field.mp4");
+  await untilSoundIsThere();
   await run((preview) => preview.record());
   await run((preview) => preview.holdAll());
   await run((preview) => preview.stage.play());

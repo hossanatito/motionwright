@@ -530,9 +530,10 @@ describe("the computer's sound output", () => {
   });
 
   test("plays from the right place after a rest, without a gap", async () => {
-    const { run, until, heardFrom } = await openAll();
+    const { run, until, untilSoundIsThere, heardFrom } = await openAll();
     const rests = (preview: Api) => preview.output() === "suspended";
     await run((preview) => preview.record());
+    await untilSoundIsThere();
     for (const from of [90, 137]) {
       await until("a rest", rests);
       await run((preview, from) => preview.stage.seek(from), from);
