@@ -80,10 +80,15 @@ const NO_NETWORK = [
   // would go around the proxy.
   "--proxy-server=http://127.0.0.1:9",
   "--proxy-bypass-list=<-loopback>",
-  // WebRTC's UDP goes around a proxy unless told not to.
+  // WebRTC's UDP goes around a proxy unless told not to. Both are needed: full Chrome knows only the
+  // first, the headless shell only the second, and each ignores the other without a word.
   "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+  "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
   // WebRTC looks up the names of its TCP servers itself, and a name can carry data out.
   "--host-resolver-rules=MAP * ~NOTFOUND",
+  // For a name that ends in ".local", WebRTC would still ask every computer nearby for the
+  // "~NOTFOUND" that the rule makes of it.
+  "--disable-features=WebRtcHideLocalIpsWithMdns",
 ];
 
 /** Makes a picture of a page show it as it is, and the same on every machine. */

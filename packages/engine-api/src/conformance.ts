@@ -20,7 +20,14 @@ import type {
   Size,
 } from "./types.js";
 
-export { browserScript, launchChrome, openPreview, testContext } from "./test-tools.js";
+export {
+  browserScript,
+  COUNTS_LOOKUPS,
+  launchChrome,
+  lookupsBy,
+  openPreview,
+  testContext,
+} from "./test-tools.js";
 
 const FRAME_RATE = { num: 30, den: 1 };
 /** 29.97 frames a second, which no whole number of milliseconds a frame can give. */
