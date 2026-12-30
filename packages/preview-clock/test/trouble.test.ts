@@ -8,6 +8,7 @@ import {
   expectOnTime,
   field,
   keptUp,
+  ROWS,
   look,
   page,
   title,
@@ -58,6 +59,31 @@ describe("a video that comes in the place of another", () => {
     // A computer that is too slow may not get there before the end.
     if (keptUp(looks)) expect(looks.at(-1)).toSatisfy(isNear);
   });
+
+  // A video that is on its way to another place still shows its old picture, but gives none.
+  test.each([
+    ["it stands still", false],
+    ["it plays", true],
+  ])(
+    "leaves the last picture if the old one starved on its way, while %s",
+    async (_, isPlaying) => {
+      // Only the beginning of the file ever comes.
+      const most = 64 * 1024;
+      const before = (path: string, start: number) =>
+        path.endsWith(".mp4") && start >= most ? new Promise<void>(() => {}) : undefined;
+      const { run, until, untilSeen, photograph } = await openAll(
+        { hasMusic: false },
+        { before, most },
+      );
+      await untilSeen(0, "field.mp4");
+      await run((preview, isPlaying) => {
+        preview.stage.seek(290);
+        if (isPlaying) preview.stage.play();
+      }, isPlaying);
+      await until("another video", (preview) => preview.videosOf("field.mp4") > 1);
+      expect(await photograph(ROWS["field.mp4"] ?? 0)).toEqual([0]);
+    },
+  );
 
   test("shows nothing before that if there was no picture yet", async () => {
     const { run, untilSeen } = await openAll({ hasMusic: false }, slow);
