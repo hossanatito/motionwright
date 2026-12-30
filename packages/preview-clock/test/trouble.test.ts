@@ -348,7 +348,36 @@ describe("a graphic that never ends drawing", () => {
     expect(await run((preview) => preview.words())).toEqual([]);
   });
 
-  // The app has only so many hosts, and gives them out again one day.
+  // The app has only so many hosts, and gives them out again one day. On some systems the process of a
+  // page that hung goes on, and no page of its host would ever run.
+  const getHostOf = (preview: Api, again: { key: string; liveUrl: string }) => {
+    const { title: old, ...others } = preview.answers.graphics;
+    preview.answer({ graphics: { ...others, title: { ...again, renderedUrl: null } } });
+    const state = structuredClone(preview.state);
+    for (const one of state.graphics) if (one.id === "title") one.values = { look: "newer" };
+    preview.set(state);
+  };
+  const isLoaded = (_: Api, url: string) =>
+    [...document.querySelectorAll("iframe")].some(({ src }) => src === url);
+
+  test("leaves its host to nobody", async () => {
+    const { run, until, untilSeen, pageOf, server } = await openLive("loops", "title");
+    await run((preview) => preview.stage.seek(120));
+    await until("the words", hasStopped, STOPPED);
+    const again = { key: "newer", liveUrl: pageOf("title").replace("title.", "loops.") };
+    await run(getHostOf, again);
+    // The old look is still there, and that is said.
+    const note = "Getting this graphic ready.";
+    await until("the note", hasStopped, note);
+    await run((preview) => preview.watchFor(1500));
+    expect(await run(isLoaded, again.liveUrl)).toBe(false);
+    expect((await run((preview) => preview.words())).sort()).toEqual([note, STOPPED].sort());
+    const event = { graphicId: "title", key: "newer", url: `${server.address}/title.webm` };
+    await run((preview, event) => preview.send("rendered", event), event);
+    await untilSeen(120, "title.webm");
+    expect(await run((preview) => preview.words())).toEqual([STOPPED]);
+  });
+
   test("does not stop a graphic that gets its host", async () => {
     const { run, until, untilSeen, pageOf } = await openLive("loops", "title");
     await untilSeen(0, page, "loops/index.html");
@@ -356,13 +385,7 @@ describe("a graphic that never ends drawing", () => {
     await untilSeen(120, page);
     // Its frame is still there, and hangs.
     const again = { key: "newer", liveUrl: pageOf("title").replace("title.", "loops.") };
-    await run((preview, again) => {
-      const { title: old, ...others } = preview.answers.graphics;
-      preview.answer({ graphics: { ...others, title: { ...again, renderedUrl: null } } });
-      const state = structuredClone(preview.state);
-      for (const one of state.graphics) if (one.id === "title") one.values = { look: "newer" };
-      preview.set(state);
-    }, again);
+    await run(getHostOf, again);
     // Its old page goes when the new one has drawn.
     const isAlone = (_: Api, url: string) =>
       [...document.querySelectorAll("iframe")].map(({ src }) => src).join() === url;
@@ -371,6 +394,84 @@ describe("a graphic that never ends drawing", () => {
     await untilSeen(130, page);
     // The other one lost its place, and never had the time to be given up.
     expect(await run(told)).toEqual([]);
+  });
+
+  /** From now on every frame that is gone for good is noted, with what was in it at the end. */
+  const noteGone = () => {
+    const gone: (string | null)[] = [];
+    Object.assign(window, { gone });
+    new MutationObserver((records) => {
+      for (const node of records.flatMap(({ removedNodes }) => [...removedNodes])) {
+        if (!(node instanceof Element) || node.isConnected) continue;
+        const frames = node.matches("iframe") ? [node] : [...node.querySelectorAll("iframe")];
+        for (const frame of frames) gone.push(frame.getAttribute("src"));
+      }
+    }).observe(document, { childList: true, subtree: true });
+  };
+  const gone = () => (window as unknown as { gone: string[] }).gone;
+  const deleteClip = (preview: Api) => {
+    const state = structuredClone(preview.state);
+    state.project.tracks.shift();
+    preview.set(state);
+  };
+  const changeLook = (preview: Api, liveUrl: string) => {
+    const loops = { key: "newer", liveUrl, renderedUrl: null };
+    preview.answer({ graphics: { ...preview.answers.graphics, loops } });
+    const state = structuredClone(preview.state);
+    for (const one of state.graphics) if (one.id === "loops") one.values = { look: "newer" };
+    preview.set(state);
+  };
+
+  // On Windows the process of a page that hung goes on for seconds after its frame is gone, and for
+  // good if another page of its host comes. An empty page in its frame ends it at once.
+  test.each<[string, (preview: Api, liveUrl: string) => void, number]>([
+    ["its clip is deleted", deleteClip, 1],
+    ["the playhead goes far away", (preview) => preview.stage.seek(5000), 2],
+    ["its look changes", changeLook, 1],
+    ["another project is opened", (preview) => preview.set({ ...preview.state, folder: "b" }), 1],
+    ["the stage is closed", (preview) => preview.stage.close(), 2],
+  ])("leaves no process behind when %s before it is found out", async (_, leave, least) => {
+    const { run, until, untilSeen, pageOf, busyPages } = await openLive("loops", "title");
+    await untilSeen(0, page, "loops/index.html");
+    await run(noteGone);
+    await run((preview) => preview.stage.seek(120));
+    await untilSeen(120, page);
+    expect(await busyPages()).toBe(1);
+    await run(leave, pageOf("title").replace("title.", "another."));
+    await until(
+      "the end of its frame",
+      (_, least) => {
+        return (window as unknown as { gone: string[] }).gone.length >= least;
+      },
+      least,
+    );
+    expect(new Set(await run(gone))).toEqual(new Set(["about:blank"]));
+    // With another project the same page comes back, and hangs again.
+    if (_ !== "another project is opened") expect(await busyPages()).toBe(0);
+  });
+
+  test("is to blame if the next page at its host never says a word", async () => {
+    const { run, until, untilSeen, pageOf, server } = await openLive("loops", "title");
+    await untilSeen(0, page, "loops/index.html");
+    // A picture stands in for a page that cannot run.
+    const liveUrl = pageOf("title")
+      .replace("title.", "loops.")
+      .replace(/title.*/, "photo.svg");
+    await run(getHostOf, { key: "newer", liveUrl });
+    await until("its frame", isLoaded, liveUrl);
+    await until(
+      "the end of its frame",
+      (_, url) => {
+        return ![...document.querySelectorAll("iframe")].some(({ src }) => src === url);
+      },
+      liveUrl,
+    );
+    const note = "Getting this graphic ready.";
+    await until("the note", hasStopped, note);
+    expect(await run(told)).toEqual([]);
+    const event = { graphicId: "title", key: "newer", url: `${server.address}/title.webm` };
+    await run((preview, event) => preview.send("rendered", event), event);
+    await untilSeen(0, "title.webm");
   });
 
   test("does not hold up the others while they play", async () => {
@@ -424,7 +525,8 @@ describe("more graphics than may be live", () => {
   }
   const note = "Getting this graphic ready.";
   const isNoted = (preview: Api, note: string) => preview.words().includes(note);
-  const arePages = (_: Api, count: number) => document.querySelectorAll("iframe").length === count;
+  const arePages = (_: Api, count: number) =>
+    document.querySelectorAll("#stage iframe").length === count;
   const send = (preview: Api, id: string, key: string, url: string) =>
     preview.send("rendered", { graphicId: id, key, url });
 
@@ -471,7 +573,8 @@ describe("more graphics than may be live", () => {
       const counts = window as unknown as { most: number };
       counts.most = 0;
       new MutationObserver(() => {
-        counts.most = Math.max(counts.most, document.querySelectorAll("iframe").length);
+        const pages = document.querySelectorAll('iframe:not([src="about:blank"])');
+        counts.most = Math.max(counts.most, pages.length);
       }).observe(document, { childList: true, subtree: true });
     });
     // The very last one: it was over the limit when all of them asked for a page.
