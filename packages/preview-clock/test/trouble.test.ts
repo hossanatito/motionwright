@@ -379,15 +379,20 @@ describe("a file that cannot be read for a while", () => {
 
 describe("a graphic that never ends drawing", () => {
   /** Graphics that play live, all at once. */
-  async function openLive(...names: string[]) {
-    const opened = await open();
+  const openLive = (...names: string[]) => openLiveIn([], "", ...names);
+
+  /** The same in a Chrome that is started with these switches. `search` ends the pages' addresses. */
+  async function openLiveIn(args: string[], search: string, ...names: string[]) {
+    const opened = await open(undefined, args);
     const all = names.map((name) => (name === "title" ? title : graphic(name, 300)));
     const clips = all.map((one) => clip(one));
     const state = project(look, {
       ...{ media: [], graphics: all },
       tracks: clips.map((one) => track("graphics", one)),
     });
-    const live = (name: string) => ({ key: name, liveUrl: opened.pageOf(name), renderedUrl: null });
+    const live = (name: string) => {
+      return { key: name, liveUrl: opened.pageOf(name) + search, renderedUrl: null };
+    };
     const graphics = Object.fromEntries(names.map((name) => [name, live(name)]));
     await opened.run(
       (preview, state, answers) => preview.open(state, answers, { liveGraphics: true }),
@@ -572,6 +577,31 @@ describe("a graphic that never ends drawing", () => {
     expect(new Set(await run(gone))).toEqual(new Set(["about:blank"]));
     // With another project the same page comes back, and hangs again.
     if (_ !== "another project is opened") expect(await busyPages()).toBe(0);
+  });
+
+  test("goes in the end if it keeps the empty page out, and leaves its host to nobody", async () => {
+    // An engine keeps its pages from listening for `beforeunload`, but a page can get around that.
+    // Without this feature Chrome always waits for its answer, as other versions do.
+    const args = ["--disable-features=AsyncBeforeUnload"];
+    const opened = await openLiveIn(args, "?stays", "loops", "title");
+    const { run, until, untilSeen, pageOf, busyPages } = opened;
+    await untilSeen(0, page, "loops/index.html");
+    await run(noteGone);
+    await run((preview) => preview.stage.seek(120));
+    await untilSeen(120, page);
+    expect(await busyPages()).toBe(1);
+    await run(deleteClip);
+    await until("the end of its frame", () => {
+      return (window as unknown as { gone: string[] }).gone.length > 0;
+    });
+    // Windows can let the process go on for a while.
+    if (process.platform === "linux") expect(await busyPages()).toBe(0);
+
+    const again = { key: "newer", liveUrl: pageOf("title").replace("title.", "loops.") };
+    await run(getHostOf, again);
+    await until("the note", hasStopped, "Getting this graphic ready.");
+    await run((preview) => preview.watchFor(1500));
+    expect(await run(isLoaded, again.liveUrl)).toBe(false);
   });
 
   test("is to blame if the next page at its host never says a word", async () => {
