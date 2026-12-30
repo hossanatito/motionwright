@@ -188,7 +188,9 @@ test("refuses what would break the project, and changes nothing", () => {
   expect(before).toEqual(document());
 
   expect(refusal({ type: "removeClip", clipId: id("nothing") })).toMatch(/no longer there/);
-  expect(refusal({ type: "removeMedia", mediaId: id("video") })).toMatch(/still used/);
+  expect(refusal({ type: "removeMedia", mediaId: id("video") })).toMatch(
+    /still used.* Delete its clips/,
+  );
   const logo: Edit = {
     ...{
       type: "setGraphicValue",
@@ -197,7 +199,9 @@ test("refuses what would break the project, and changes nothing", () => {
       value: "media/logo.png",
     },
   };
-  expect(refusal(logo, { type: "removeMedia", mediaId: id("logo") })).toMatch(/still used/);
+  expect(refusal(logo, { type: "removeMedia", mediaId: id("logo") })).toMatch(
+    /still used.* choose another picture/,
+  );
   expect(refusal({ type: "updateClip", clipId: id("a"), speedPercent: 501 })).toMatch(
     /past the end/,
   );

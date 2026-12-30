@@ -187,14 +187,17 @@ fn add_media_and_take_it_off_again() {
 
 #[test]
 fn media_in_use_stays() {
-    let still_used = "This file is still used in the project.";
+    let has_clips =
+        "This file is still used in the project. Delete its clips from the timeline first.";
+    let is_shown = "This file is still used in the project. A graphic shows it, so choose another \
+                    picture there first.";
     let remove = |id| json!({ "type": "removeMedia", "mediaId": id });
     let remove_clip = |id| json!({ "type": "removeClip", "clipId": id });
-    assert_eq!(refusal(json!([remove(SONG_FILE)])), still_used);
+    assert_eq!(refusal(json!([remove(SONG_FILE)])), has_clips);
     // The title's logo setting names the picture, also when no clip shows it.
     assert_eq!(
         refusal(json!([remove_clip(LOGO), remove(LOGO_FILE)])),
-        still_used
+        is_shown
     );
     // Once no clip shows the title, its settings no longer count.
     let all_gone = after(json!([
@@ -242,7 +245,8 @@ fn a_picture_that_a_default_or_a_matte_names_is_in_use() {
         let refused = apply(&document, &request(remove.clone())).unwrap_err();
         assert_eq!(
             refused.to_string(),
-            "This file is still used in the project."
+            "This file is still used in the project. A graphic shows it, so choose another \
+             picture there first."
         );
     }
 }
@@ -560,7 +564,7 @@ fn every_refusal_says_why() {
         (json!({ "type": "removeMedia", "mediaId": NEW }), gone),
         (
             json!({ "type": "removeMedia", "mediaId": SONG_FILE }),
-            "This file is still used in the project.",
+            "This file is still used in the project. Delete its clips from the timeline first.",
         ),
         (new_clip(NEW, NEW_2, FILM_FILE), gone),
         (new_clip(SONG, MUSIC, FILM_FILE), twice),

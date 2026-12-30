@@ -76,7 +76,7 @@ function applyEdit({ project, graphics }: Document, edit: Edit): void {
       return;
     case "removeMedia": {
       const item = found(media.find(({ id }) => id === edit.mediaId));
-      if (isUsed(item, project, graphics)) refuse("This file is still used in the project.");
+      checkUnused(item, project, graphics);
       remove(media, item);
       return;
     }
@@ -157,8 +157,10 @@ function split(clip: Clip, at: number, newId: string): Clip {
   return second;
 }
 
-/** Whether a clip shows the file, or a graphic that a clip or a transition uses names it. */
-function isUsed(item: MediaItem, project: Project, graphics: Graphic[]): boolean {
+const STILL_USED = "This file is still used in the project.";
+
+/** Refuses if a clip shows the file, or if a graphic that a clip or a transition uses names it. */
+function checkUnused(item: MediaItem, project: Project, graphics: Graphic[]) {
   const clips = project.tracks.flatMap((track) => track.clips);
   const shown = new Set(
     clips.flatMap(({ source, transitionIn }) => [
@@ -171,7 +173,10 @@ function isUsed(item: MediaItem, project: Project, graphics: Graphic[]): boolean
     typeof value === "string" && value.toLowerCase() === item.file.toLowerCase();
   const names = ({ values, settings }: Graphic) =>
     [...Object.values(values), ...settings.map((setting) => setting.default)].some(isIt);
-  return shown.has(item.id) || graphics.some((graphic) => shown.has(graphic.id) && names(graphic));
+  if (shown.has(item.id)) refuse(`${STILL_USED} Delete its clips from the timeline first.`);
+  if (graphics.some((graphic) => shown.has(graphic.id) && names(graphic))) {
+    refuse(`${STILL_USED} A graphic shows it, so choose another picture there first.`);
+  }
 }
 
 type LooseClip = Extract<Edit, { type: "addClip" }>["clip"];
