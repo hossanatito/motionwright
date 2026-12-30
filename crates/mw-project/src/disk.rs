@@ -5,6 +5,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::is_same_file;
+
 /// Each step in which a save changes the disk. Tests put one in its place that fails or ends
 /// the program at a chosen step.
 pub trait Disk: Send + Sync {
@@ -31,6 +33,10 @@ pub struct RealDisk;
 
 impl Disk for RealDisk {}
 
+/// The ends of the names under which a save writes a file before it takes the place of the old one.
+pub(crate) const NEW: &str = ".new";
+const NEWER: &str = ".newer";
+
 /// Replaces a file, or makes it. The text goes into a new file beside it, which then takes its
 /// place, so that there is always a whole file: the old one or the new one.
 pub(crate) fn replace_file(disk: &dyn Disk, path: &Path, text: &str) -> io::Result<()> {
@@ -40,7 +46,7 @@ pub(crate) fn replace_file(disk: &dyn Disk, path: &Path, text: &str) -> io::Resu
     }
     // The file itself is gone, so `.new` may be the last whole copy. It stays until there is
     // another.
-    replace_through(disk, &with_end(path, ".newer"), path, text)?;
+    replace_through(disk, &with_end(path, NEWER), path, text)?;
     // If it cannot be deleted now, the next save does it.
     let _ = fs::remove_file(new);
     Ok(())
@@ -64,7 +70,14 @@ fn replace_through(disk: &dyn Disk, new: &Path, path: &Path, text: &str) -> io::
 
 /// Where a save writes a file before it takes the place of the old one.
 pub(crate) fn new_name(path: &Path) -> PathBuf {
-    with_end(path, ".new")
+    with_end(path, NEW)
+}
+
+/// Whether this is the name of a file, or one of those that a save of it writes beside it.
+pub(crate) fn is_name_of(file: &str, name: &str) -> bool {
+    ["", NEW, NEWER]
+        .iter()
+        .any(|end| is_same_file(name, &format!("{file}{end}")))
 }
 
 fn with_end(path: &Path, end: &str) -> PathBuf {
@@ -187,4 +200,47 @@ pub(crate) fn is_there(folder: &Path, path: &str) -> bool {
         place.push(part);
         fs::symlink_metadata(&place).is_ok_and(|found| !found.file_type().is_symlink())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+
+    /// Writes down which names a file has before it gets its own.
+    #[derive(Default)]
+    struct Names(Mutex<Vec<String>>);
+
+    impl Disk for Names {
+        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+            let name = from.file_name().unwrap().to_str().unwrap();
+            self.0.lock().unwrap().push(name.to_owned());
+            fs::rename(from, to)
+        }
+    }
+
+    #[test]
+    fn every_name_that_a_save_gives_a_file_is_known() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("graphic.json");
+        let names = Names::default();
+        replace_file(&names, &path, "one").unwrap();
+        // The last whole copy is the one that a save was about to put there.
+        fs::rename(&path, new_name(&path)).unwrap();
+        replace_file(&names, &path, "two").unwrap();
+        let names = names.0.into_inner().unwrap();
+        assert_eq!(names, ["graphic.json.new", "graphic.json.newer"]);
+        for name in names.iter().map(String::as_str).chain(["graphic.json"]) {
+            assert!(is_name_of("graphic.json", name), "{name}");
+        }
+        for name in [
+            "graphic.json.old",
+            "graphic.json.new.new",
+            "src/graphic.json",
+            "logo.png",
+        ] {
+            assert!(!is_name_of("graphic.json", name), "{name}");
+        }
+    }
 }

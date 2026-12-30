@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use mw_project::{EditError, Graphic, GraphicId, Project, ProjectId, SettingKind, SettingValue};
+use mw_project::{
+    EditError, Graphic, GraphicId, Project, ProjectId, SettingKind, SettingValue, is_graphic_file,
+};
 use mw_runtime::{HelperError, files};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -641,13 +643,13 @@ fn add_file(hash: &mut Sha256, path: &Path) -> io::Result<()> {
     }
 }
 
-/// The files of a graphic, but not `graphic.json`: it is saved a while after each change, and
-/// what counts of it is in the key already.
+/// The files of a graphic, but not `graphic.json` and what a save has beside it: that is saved a
+/// while after each change, and what counts of it is in the key already.
 fn list_files(folder: &Path, before: &str, names: &mut Vec<String>) -> io::Result<()> {
     for entry in fs::read_dir(folder)? {
         let entry = entry?;
         let name = format!("{before}{}", entry.file_name().to_string_lossy());
-        if name == "graphic.json" {
+        if is_graphic_file(&name) {
             continue;
         }
         let kind = entry.file_type()?;
@@ -769,6 +771,8 @@ pub async fn prepare_graphic(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use mw_project::{FrameRate, Setting, parse_graphic};
     use mw_runtime::HelperConfig;
     use tempfile::TempDir;
@@ -1231,6 +1235,41 @@ mod tests {
         other.graphic.edited_by_hand.clear();
         fs::write(folder.join("graphic.json"), "{}").unwrap();
         assert_eq!(key_of(&other), same.key);
+        // Nor what a save under way has beside it. Further down, such a file is the graphic's own.
+        for name in ["graphic.json.new", "graphic.json.newer"] {
+            fs::write(folder.join(name), "half").unwrap();
+            assert_eq!(key_of(&other), same.key, "{name}");
+            fs::write(folder.join("src").join(name), "whole").unwrap();
+            expect_new(key_of(&other), name);
+            fs::remove_file(folder.join("src").join(name)).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn saves_go_on_while_the_key_is_made() {
+        let test = Test::start(json!({}));
+        let id = test.add("Title");
+        let folder = test.project.graphic_folder(id).unwrap();
+        let look = test.previews.look(&test.project, id).await.unwrap();
+        let is_over = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let new = folder.join("graphic.json.new");
+                while !is_over.load(Ordering::Relaxed) {
+                    let _ = fs::write(&new, "{}");
+                    let _ = files::rename(&new, &folder.join("graphic.json"));
+                }
+            });
+            // In any of these it can be there when the files are listed and gone when they are read.
+            let keys: Vec<_> = (0..500)
+                .map(|_| key_of(&look, test.project.folder()).map_err(|error| error.kind()))
+                .collect();
+            is_over.store(true, Ordering::Relaxed);
+            assert!(
+                keys.iter().all(|key| key.as_ref() == Ok(&look.key)),
+                "{keys:?}"
+            );
+        });
     }
 
     #[tokio::test]

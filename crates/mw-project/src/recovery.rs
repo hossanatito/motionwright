@@ -8,13 +8,15 @@ use std::path::Path;
 
 use time::OffsetDateTime;
 
-use crate::disk::{Disk, is_there, new_name, patiently, write_free};
+use crate::disk::{Disk, NEW, is_name_of, is_there, new_name, patiently, write_free};
 use crate::journal::{ChangedFile, Found, Journal, fingerprint};
 use crate::problems::clips_without_graphic;
 use crate::store::{OpenError, read_document};
 use crate::{ClipId, LoadError, Problem, parse_graphic, parse_project};
 
 pub(crate) const PROJECT_FILE: &str = "motionwright.json";
+/// The file that makes a folder in `graphics/` a graphic.
+pub const GRAPHIC_FILE: &str = "graphic.json";
 pub(crate) const HISTORY_FOLDER: &str = ".motionwright/history";
 const JOURNAL: &str = ".motionwright/history/journal.jsonl";
 
@@ -188,13 +190,24 @@ pub(crate) fn keep_copy(
 }
 
 pub(crate) fn graphic_file(folder: &str) -> String {
-    format!("graphics/{folder}/graphic.json")
+    format!("graphics/{folder}/{GRAPHIC_FILE}")
+}
+
+/// Whether a file in a graphic's folder is the project's own: its `graphic.json`, or what a save
+/// has beside it for a moment. `path` is from that folder. All other files belong to the graphic,
+/// also one with such a name further down.
+///
+/// These come and go while a project is open, and can be older than the graphic. So whoever copies
+/// the folder, or wants to know whether something in it has changed, leaves them out.
+pub fn is_graphic_file(path: &str) -> bool {
+    is_name_of(GRAPHIC_FILE, path)
 }
 
 /// The name of the graphic's folder, if this is the file of a graphic.
 pub(crate) fn graphic_folder(file: &str) -> Option<&str> {
     file.strip_prefix("graphics/")?
-        .strip_suffix("/graphic.json")
+        .strip_suffix(GRAPHIC_FILE)?
+        .strip_suffix('/')
 }
 
 /// Puts the `.new` file that a save had written in the place of a file that is missing or
@@ -244,7 +257,7 @@ fn put_back_notice(
 
 /// What is in the `.new` beside a file, if that is a whole file.
 fn whole_copy(folder: &Path, file: &str) -> io::Result<Option<Vec<u8>>> {
-    if !is_there(folder, &format!("{file}.new")) {
+    if !is_there(folder, &format!("{file}{NEW}")) {
         return Ok(None);
     }
     let bytes = patiently(|| fs::read(new_name(&folder.join(file))))?;

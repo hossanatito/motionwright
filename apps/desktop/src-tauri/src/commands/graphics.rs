@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use mw_project::{
     Clip, ClipId, ClipSource, Disk, Edit, EditError, EditRequest, EngineRef, FORMAT_VERSION, Fit,
-    FrameRate, Frames, Graphic, GraphicId, Setting, Track, TrackId, is_same_file, patiently,
+    FrameRate, Frames, GRAPHIC_FILE, Graphic, GraphicId, Setting, Track, TrackId, is_graphic_file,
+    patiently,
 };
 use mw_runtime::{Helper, HelperError};
 use serde::{Deserialize, Serialize};
@@ -23,7 +24,6 @@ use crate::programs::Programs;
 
 /// How long a new graphic takes to go away at the end of its clip. It never leaves by itself.
 const FADE_OUT: Frames = 12;
-const GRAPHIC_FILE: &str = "graphic.json";
 /// How much of a file is copied between two looks at whether the project is still open.
 const PIECE: usize = 1 << 20;
 
@@ -402,15 +402,9 @@ fn copy(disk: &dyn Disk, project: &ProjectHandle, id: GraphicId) -> Result<Graph
     Ok(copied.id)
 }
 
-/// The files in a graphic's folder, from there, without its `graphic.json` and without links, and
-/// how many links there are.
+/// The files in a graphic's folder, from there, without its `graphic.json`, what a save has beside
+/// that, and links, and how many links there are.
 fn files_in(folder: &Path) -> io::Result<(Vec<PathBuf>, usize)> {
-    // A save writes to the other two first.
-    let is_its_own = |name: &str| {
-        ["", ".new", ".newer"]
-            .iter()
-            .any(|end| is_same_file(name, &format!("{GRAPHIC_FILE}{end}")))
-    };
     let mut files = Vec::new();
     let mut left_out = 0;
     let mut folders = vec![PathBuf::new()];
@@ -418,13 +412,17 @@ fn files_in(folder: &Path) -> io::Result<(Vec<PathBuf>, usize)> {
         for entry in fs::read_dir(folder.join(&inside))? {
             let entry = entry?;
             let path = inside.join(entry.file_name());
+            // One of these can be gone by now, so nothing is asked of it.
+            if path.to_str().is_some_and(is_graphic_file) {
+                continue;
+            }
             // This is of the link itself, if it is one.
             let kind = entry.file_type()?;
             if kind.is_dir() {
                 folders.push(path);
             } else if !kind.is_file() {
                 left_out += 1;
-            } else if !path.to_str().is_some_and(is_its_own) {
+            } else {
                 files.push(path);
             }
         }
