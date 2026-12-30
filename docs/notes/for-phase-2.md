@@ -28,6 +28,7 @@ Things decided, learned or put off while building the editor. The Phase 2 plan m
 - A graphic gets 15 seconds of its own time for each step, a slow computer up to 90, and a render 5 minutes for such waits together. A Chrome that hangs while it starts is not started again.
 - If Chrome's drawing part ends on the way, the render stops and asks for another try (`painter.ts`). A driver that restarts without ending it is not noticed, and a graphic that always brings it down is told to try again each time.
 - A file of about 75 MB or more inside a graphic breaks the connection to Chrome.
+- **An older Chrome can draw a graphic wrongly without a word.** Chrome 153 lacks `drawElementImage`, and one of HyperFrames' effects was simply missing from the render. The Chrome that the app fetches (158) has it. Run the tests of `packages/engine-hyperframes` with the new one before its version in `tools.json` changes.
 - Every job starts a Chrome of its own, each still too. Nothing else may connect to it while it draws, or the background is no longer transparent.
 - Emoji come from the computer's own font. Vietnamese is drawn partly by the computer in seven of the eight fonts, so it looks mixed.
 
