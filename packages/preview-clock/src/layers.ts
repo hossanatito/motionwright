@@ -33,8 +33,10 @@ export interface Layer {
   /** What it is waiting for, for the user. */
   readonly note: string | undefined;
   update(clip: Clip, moment: Moment): void;
-  /** The window can be seen again. What did not come until now may still come in time. */
-  wake(now: number): void;
+  /**
+   * The window can be seen again, after so long. What did not come meanwhile may still come in time.
+   */
+  wake(now: number, away: number): void;
   close(): void;
 }
 
@@ -152,8 +154,8 @@ export class MediaLayer implements Layer {
     this.#tries = new Tries();
   }
 
-  wake(now: number): void {
-    this.#film?.wake(now);
+  wake(now: number, away: number): void {
+    this.#film?.wake(now, away);
   }
 
   close(): void {
@@ -332,8 +334,8 @@ export class GraphicLayer implements Layer {
     for (const one of this.#pictures.slice(0, this.#pictures.indexOf(best))) this.#drop(one);
   }
 
-  wake(now: number): void {
-    for (const { film, page } of this.#pictures) (film ?? page).wake(now);
+  wake(now: number, away: number): void {
+    for (const { film, page } of this.#pictures) (film ?? page).wake(now, away);
   }
 
   close(): void {

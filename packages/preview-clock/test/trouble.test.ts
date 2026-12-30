@@ -85,6 +85,21 @@ describe("a video that comes in the place of another", () => {
     },
   );
 
+  // Such a pause also tells that the window was hidden, where nothing is a video's fault.
+  test("also comes when the computer stands still for two seconds now and then", async () => {
+    const { run, until, untilSeen } = await openAll({ hasMusic: false });
+    await untilSeen(0, "field.mp4");
+    await run((preview) => {
+      preview.stage.play();
+      preview.hold("field.mp4", Number.POSITIVE_INFINITY);
+      const standStill = () => {
+        for (const end = performance.now() + 2000; performance.now() < end; );
+      };
+      setInterval(standStill, 5000);
+    });
+    await until("a new one", (preview) => preview.videosOf("field.mp4") > 1);
+  });
+
   test("shows nothing before that if there was no picture yet", async () => {
     const { run, untilSeen } = await openAll({ hasMusic: false }, slow);
     await untilSeen(0, "field.mp4");
@@ -515,9 +530,10 @@ describe("the computer's sound output", () => {
   });
 
   test("plays from the right place after a rest, without a gap", async () => {
-    const { run, until, heardFrom } = await openAll();
+    const { run, until, untilSoundIsThere, heardFrom } = await openAll();
     const rests = (preview: Api) => preview.output() === "suspended";
     await run((preview) => preview.record());
+    await untilSoundIsThere();
     for (const from of [90, 137]) {
       await until("a rest", rests);
       await run((preview, from) => preview.stage.seek(from), from);

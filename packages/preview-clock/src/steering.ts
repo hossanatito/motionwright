@@ -326,6 +326,12 @@ export class Rescue {
     this.#inARow = 0;
   }
 
+  /** So much time has passed in which nothing could play. It does not count. */
+  skip(ms: number): void {
+    this.#playedAt += ms;
+    this.#renewedAt += ms;
+  }
+
   sawFrame(at: number, slowness = 1): void {
     this.#inARow = at - this.#lastAt < SOON_MS * slowness ? this.#inARow + 1 : 1;
     this.#lastAt = at;

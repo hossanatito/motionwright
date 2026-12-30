@@ -68,7 +68,10 @@ const TICK_MS = 250;
 /** While it plays, the clips that come next are loaded this far apart, unless they are due soon. */
 const LOAD_EVERY_MS = 150;
 const SOON_SECONDS = 1;
-/** Without a refresh for this long the window is hidden, though not every system says so. */
+/**
+ * Without a refresh for this long the window is hidden, though not every system says so. Or the
+ * computer stood still. In both cases that time does not count.
+ */
 const AWAY_AFTER_MS = 1500;
 /** Words that come back on the stage within this time are no news to a screen reader's user. */
 const NEWS_AFTER_MS = 45_000;
@@ -107,7 +110,8 @@ export function makeStage(
   const layers = new Map<string, Layer>();
   let lastDrawn = 0;
   let lastRefresh = performance.now();
-  let wasAway = false;
+  /** Since when nobody can see the stage. */
+  let awaySince: number | undefined;
   let hasRoom = true;
   /** What was last told of clips that have a problem. */
   const messages = new Map<ClipId, string>();
@@ -144,7 +148,7 @@ export function makeStage(
       nextDraw = 0;
       const now = performance.now();
       // While the project stands still nothing is drawn in between that could have noticed it.
-      wasAway ||= isAway(now);
+      if (isAway(now)) awaySince ??= lastRefresh;
       lastRefresh = now;
       if (run) {
         shared.refresh.saw(at);
@@ -222,8 +226,11 @@ export function makeStage(
       layers.delete(name);
     }
     const isHidden = isAway(now);
-    if (wasAway && !isHidden) for (const layer of layers.values()) layer.wake(now);
-    wasAway = isHidden;
+    if (isHidden) awaySince ??= lastRefresh;
+    else if (awaySince !== undefined) {
+      for (const layer of layers.values()) layer.wake(now, now - awaySince);
+      awaySince = undefined;
+    }
     const moment: Moment = { now, frame, isAway: isHidden };
     // Until the sound is heard, the first frame stands.
     const early = framesPerSecond / shared.refresh.hz / 2;
