@@ -35,8 +35,9 @@ const POLICY: &str = "default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eva
 /// the app itself answers for these inside the browser, whatever the port.
 ///
 /// Every change of a graphic makes a new preview, and `Previews` keeps 24 at most. So some 230 others
-/// come before a name is used again. That is minutes at least, and the process of its last preview goes
-/// on for a few seconds at most, as far as we have seen. The policy has 14 KB with them.
+/// come before a name is used again. While the user drags a slider that can be half a minute, and the
+/// old look may still be on the stage. So the stage takes that page away before it loads another from
+/// the same host, and gives its process a second to end. The policy has 14 KB with the names.
 const NAMES: usize = 256;
 
 /// How much of a file is read at once.
