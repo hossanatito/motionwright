@@ -428,7 +428,7 @@ mod tests {
             helper.request("echo", Value::Null).await.unwrap();
             let stuck = timeout(PATIENCE, helper.request("block", Value::Null)).await;
             let stuck = stuck.expect("it should be noticed").unwrap_err();
-            assert_eq!(stuck.to_string(), "The graphics helper stopped answering.");
+            assert_eq!(stuck.to_string(), "The video engine stopped answering.");
             assert_eq!(running.next().await, ready());
             assert_eq!(running.next().await, HelperStatus::Starting);
         }
