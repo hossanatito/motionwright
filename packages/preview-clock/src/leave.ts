@@ -3,7 +3,7 @@
 /**
  * So long the empty page may take, times how slow the computer is. It takes a few hundredths of a
  * second, unless a page hangs that listens for `beforeunload`: a browser asks it first. WebView2 ended such
- * a page within 2.5 seconds, and Chrome 159 on Linux within one. Only while DevTools or a test look into
+ * a page within a few seconds, and Chrome 159 on Linux within one. Only while DevTools or a test look into
  * them, or with the switch `--disable-hang-monitor`, they wait for longer than this. Engines keep their
  * pages from listening. A page that sends itself elsewhere faster than the empty page comes goes without
  * it after this time.
@@ -23,7 +23,9 @@ export function leave(
   /** `isEmpty` is false if the empty page did not come in time, so a page that hangs may go on. */
   onGone: (isEmpty: boolean) => void,
 ): void {
-  // An older browser cannot move a frame without loading its page again.
+  // An older browser cannot move a frame without loading its page again. So no empty page comes, and
+  // nobody knows whether the page hangs and goes on. Its host is still used again: each graphic would
+  // use one up otherwise.
   if (typeof frame.moveBefore !== "function") {
     frame.remove();
     onGone(true);

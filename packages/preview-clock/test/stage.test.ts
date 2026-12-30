@@ -217,14 +217,21 @@ describe("after a jump to where a graphic is that was not there before", () => {
     await goTo(opened, 270, [0, NONE], [270, 70]);
   });
 
-  test("footage and a graphic that are both new there come together", async () => {
+  test.each([
+    ["the graphic", { view: 100, graphic: 200 }],
+    ["the footage", { view: 300, graphic: 0 }],
+  ])("both are new there and come together if %s is told last", async (_, lateMs) => {
     const opened = await openLate(false, 300);
     const { run, untilSeen } = opened;
     const other = footage("other", frames);
-    await run((preview, videoUrl) => {
-      Object.assign(preview.answers.views, { other: { videoUrl } });
-      preview.lateMs = { view: 100, graphic: 200 };
-    }, `${opened.server.address}/field.mp4`);
+    await run(
+      (preview, videoUrl, lateMs) => {
+        Object.assign(preview.answers.views, { other: { videoUrl } });
+        preview.lateMs = lateMs;
+      },
+      `${opened.server.address}/field.mp4`,
+      lateMs,
+    );
     const state = project(look, {
       ...{ media: [field, other], graphics: [title] },
       tracks: [
@@ -277,6 +284,57 @@ describe("after a jump to where a graphic is that was not there before", () => {
       return waits.sort((a, b) => a - b);
     });
     expect(waits[6]).toBeLessThan(5);
+  });
+
+  test("the old picture stays if footage that is there gets a new address in that moment", async () => {
+    const opened = await open();
+    const { run } = opened;
+    const other = footage("other", frames);
+    const state = project(look, {
+      media: [field, other],
+      tracks: [track("footage", clip(field), clip(other, { start: 300 }))],
+    });
+    const videoUrl = `${opened.server.address}/field.mp4`;
+    await run(
+      (preview, state, videoUrl) => {
+        const views = { field: { videoUrl }, other: { videoUrl } };
+        preview.open(state, { views, sounds: {}, graphics: {} }, { liveGraphics: true });
+        preview.stage.seek(299);
+      },
+      state,
+      videoUrl,
+    );
+    await expect.poll(() => photographOf(opened), { timeout: 30_000 }).toEqual([299, NONE]);
+    const blank = await run(async (preview, videoUrl) => {
+      const videos = () => [...document.querySelectorAll<HTMLVideoElement>("#stage video[src]")];
+      const areReady = () =>
+        videos().length === 2 && videos().every(({ readyState }) => readyState >= 2);
+      const refresh = () => new Promise(requestAnimationFrame);
+      const isSeen = (one: Element) => one.checkVisibility({ visibilityProperty: true });
+      const blank: number[] = [];
+      for (let time = 0; time < 5; time++) {
+        while (!areReady()) await refresh();
+        await preview.watchFor(400);
+        preview.stage.seek(300);
+        // The stage has asked for the new picture by then, and has yet to look whether it is there.
+        await refresh();
+        preview.answer({
+          views: { field: { videoUrl }, other: { videoUrl: `${videoUrl}?again=${time}` } },
+        });
+        preview.send("viewChanged", { mediaId: "other" });
+        let count = 0;
+        const until = performance.now() + 250;
+        while (performance.now() < until) {
+          await refresh();
+          if (!videos().some((video) => isSeen(video) && video.readyState >= 2)) count++;
+        }
+        blank.push(count);
+        while (!areReady()) await refresh();
+        preview.stage.seek(299);
+      }
+      return blank;
+    }, videoUrl);
+    expect(blank).toEqual([0, 0, 0, 0, 0]);
   });
 
   test("they come together while it plays, too", async () => {

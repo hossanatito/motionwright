@@ -8,7 +8,7 @@
 // a test like this one looks into the browser, it waits for longer than ten seconds: Chrome 159 if the
 // page has had a click or a key, and WebView2 always, though it ended the page within 15 seconds. When
 // nobody looks, as `watchAlone` sees to, Chrome 159 waited for half a second, and in WebView2 the page
-// had ended within 2.5 seconds. To be safe, an engine lets nothing in a preview listen for it. What
+// had ended within a few seconds. To be safe, an engine lets nothing in a preview listen for it. What
 // becomes of a graphic that gets around that is only printed: after ten seconds the stage takes its
 // frame away as it is.
 import { execFile } from "node:child_process";
