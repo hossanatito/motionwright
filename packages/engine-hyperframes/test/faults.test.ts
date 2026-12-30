@@ -950,7 +950,8 @@ describe("when the program that draws for Chrome ends", () => {
       await expect(render).rejects.toMatchObject(STOPPED);
       const log = project.logged.join("\n");
       expect(log).toContain(`had ended, noticed ${noticed}`);
-      expect(log).toMatch(/At first there was \d+ \(.+\), last \d+ \(.+\), and then \d+ \(/);
+      // Chrome may not have started the next one yet.
+      expect(log).toMatch(/At first there was \d+ \(.+\), last \d+ \(.+\), and then (none|\d+ \()/);
     };
     endBefore([4]);
     await stops("at frame ");
