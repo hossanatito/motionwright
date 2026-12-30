@@ -11,7 +11,7 @@ import type {
 import { FileAnswers, GraphicAnswers } from "./answers.ts";
 import { PlayClock } from "./clock.ts";
 import { GraphicLayer, type Layer, MediaLayer, type Moment } from "./layers.ts";
-import { chooseLive, StoppedPages } from "./pages.ts";
+import { chooseLive, Hosts, StoppedPages } from "./pages.ts";
 import { LIVE_GRAPHICS } from "./playback.ts";
 import { keepFullRefresh, RefreshRate } from "./refresh.ts";
 import { clipsNear, covers, endOf, levels, type NearClip } from "./schedule.ts";
@@ -162,6 +162,7 @@ export function makeStage(
     refresh: new RefreshRate(),
     group: new Set<Steering>(),
     stopped: new StoppedPages(),
+    hosts: new Hosts(),
     onChange: redraw,
   };
 
@@ -256,7 +257,9 @@ export function makeStage(
   const shareOutPages = (seen: NearClip[]) => {
     const all = seen.flatMap(({ clip }) => {
       const layer = layers.get(nameOf(clip));
-      if (!(layer instanceof GraphicLayer) || !layer.wantsPage) return [];
+      if (!(layer instanceof GraphicLayer)) return [];
+      layer.mayBeLive = true;
+      if (!layer.wantsPage) return [];
       const { hasPage } = layer;
       return [{ layer, hasPage, isCovered: covers(clip, frame), wait: until(clip) }];
     });

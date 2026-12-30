@@ -21,8 +21,10 @@ const TYPES: Record<string, string> = {
 
 /** Holds back or refuses files, so that a test can act out what goes wrong. */
 export interface Trouble {
-  /** Told of each request; answers with how long to wait, or "refuse". */
-  before?(path: string): Promise<void> | "refuse" | undefined;
+  /** Told of each request and its first byte; answers with how long to wait, or "refuse". */
+  before?(path: string, start: number): Promise<void> | "refuse" | undefined;
+  /** How many bytes are given at once. */
+  most?: number;
 }
 
 export interface Server {
@@ -37,7 +39,8 @@ export async function serve(folder: string, trouble: Trouble = {}): Promise<Serv
     const file = resolve(folder, `.${path}`);
     const isInside = file.startsWith(folder + sep);
     const known = isInside ? statSync(file, { throwIfNoEntry: false }) : undefined;
-    const wait = trouble.before?.(path);
+    const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers.range ?? "");
+    const wait = trouble.before?.(path, Number(range?.[1] ?? 0));
     if (!known?.isFile() || wait === "refuse") return void response.writeHead(404).end();
     await wait;
     const headers: Record<string, string> = {
@@ -47,7 +50,6 @@ export async function serve(folder: string, trouble: Trouble = {}): Promise<Serv
       "cache-control": "no-store",
       "content-type": TYPES[extname(file)] ?? "application/octet-stream",
     };
-    const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers.range ?? "");
     if (!range) {
       response.writeHead(200, { ...headers, "content-length": known.size });
       return void createReadStream(file).pipe(response);
@@ -58,7 +60,8 @@ export async function serve(folder: string, trouble: Trouble = {}): Promise<Serv
     }
     const asked = range[2] ? Number(range[2]) : known.size - 1;
     // As the app does it: never more than 4 MiB at once.
-    const end = Math.min(asked, known.size - 1, start + 4 * 1024 * 1024 - 1);
+    const { most = 4 * 1024 * 1024 } = trouble;
+    const end = Math.min(asked, known.size - 1, start + most - 1);
     response.writeHead(206, {
       ...headers,
       "content-length": end - start + 1,

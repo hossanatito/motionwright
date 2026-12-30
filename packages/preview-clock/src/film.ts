@@ -13,6 +13,8 @@ const [SLOWEST, FASTEST] = [0.0625, 16];
 const NEAR_ENOUGH_SECONDS = 0.1;
 /** A new video that never comes to where the clock is counts as one that keeps stopping. */
 const HIDDEN_LIMIT_MS = 8000;
+/** At most so often is a picture taken of it before it jumps. Without a graphics card one takes 15 ms. */
+const PICTURE_EVERY_MS = 500;
 
 export interface FilmOptions {
   url: string;
@@ -57,6 +59,12 @@ export class Film {
    * file, so nobody sees it until it shows what is due.
    */
   #kept: HTMLCanvasElement | undefined;
+  /**
+   * What was on the screen when the video was last sent to another place. Until it gets there it goes
+   * on showing that, but no longer gives it to anyone.
+   */
+  #left: HTMLCanvasElement | undefined;
+  #leftAt = Number.NEGATIVE_INFINITY;
   #isHidden = true;
   /** Since when it should have been seen, while it plays. */
   #hiddenSince = 0;
@@ -74,7 +82,7 @@ export class Film {
   set fit(fit: Fit) {
     this.#options.fit = fit;
     this.#video.style.objectFit = fit;
-    if (this.#kept) this.#kept.style.objectFit = fit;
+    for (const canvas of [this.#kept, this.#left]) if (canvas) canvas.style.objectFit = fit;
   }
 
   /** The browser cannot read the file, however often it is tried. */
@@ -123,7 +131,7 @@ export class Film {
     if (this.#asked === this.#wanted) return;
     this.#asked = this.#wanted;
     this.#shown = undefined;
-    video.currentTime = this.#secondOf(this.#wanted + 0.5);
+    this.#goTo(this.#secondOf(this.#wanted + 0.5));
   }
 
   /** The place in the file, but never its very end, where nothing is shown. */
@@ -235,9 +243,18 @@ export class Film {
     this.#asked = undefined;
     this.#setRate(1);
     const source = clip.trimStart + ((place - clip.start) * clip.speedPercent) / 100;
-    this.#video.currentTime = this.#secondOf(source);
+    this.#goTo(this.#secondOf(source));
     // One that had reached the end does not go on by itself.
     if (this.#video.paused) this.#video.play().catch(() => {});
+  }
+
+  #goTo(second: number): void {
+    const now = performance.now();
+    if (!this.#isHidden && now - this.#leftAt >= PICTURE_EVERY_MS) {
+      const picture = pictureOf(this.#video, this.#left);
+      if (picture) [this.#left, this.#leftAt] = [picture, now];
+    }
+    this.#video.currentTime = second;
   }
 
   #setRate(rate: number): void {
@@ -356,7 +373,8 @@ export class Film {
       this.#rescue.begin(now);
     }
     if (!this.#isHidden) {
-      this.#kept = pictureOf(old);
+      this.#kept = pictureOf(old) ?? this.#left;
+      [this.#left, this.#leftAt] = [undefined, Number.NEGATIVE_INFINITY];
       this.#isHidden = true;
       this.#hiddenSince = now;
     }
@@ -390,9 +408,12 @@ function empty(video: HTMLVideoElement): void {
   video.load();
 }
 
-function pictureOf(video: HTMLVideoElement): HTMLCanvasElement | undefined {
+function pictureOf(
+  video: HTMLVideoElement,
+  canvas = document.createElement("canvas"),
+): HTMLCanvasElement | undefined {
   if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return undefined;
-  const canvas = document.createElement("canvas");
+  // This also empties it.
   canvas.width = video.videoWidth;
   canvas.height = video.videoHeight;
   canvas.style.cssText = video.style.cssText;

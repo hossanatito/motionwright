@@ -25,7 +25,7 @@ export const isAt = (preview: Api, frame: number, ...names: string[]) => {
 };
 
 /** Where each file or page draws the number of its frame. */
-const ROWS: Record<string, number> = {
+export const ROWS: Record<string, number> = {
   "field.mp4": 0,
   [page]: 1,
   "title.webm": 1,

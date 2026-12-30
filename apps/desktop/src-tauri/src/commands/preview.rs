@@ -784,14 +784,23 @@ mod tests {
     const PATIENCE: Duration = Duration::from_secs(30);
 
     /// Stands in for the helper. `how.json` beside it says what a render does, and may change
-    /// while it runs. One that is cancelled takes `stopMs` to stop. It writes down each request in `asked.jsonl`, and answers one that is
-    /// cancelled once its work has stopped, as the real one does.
+    /// while it runs. One that is cancelled takes `stopMs` to stop. It writes down each request in
+    /// `asked.jsonl`, and answers one that is cancelled once its work has stopped, as the real one does.
     const HELPER: &str = r#"
         import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
         import { join } from "node:path";
         import { createInterface } from "node:readline";
         const beside = (name) => new URL(name, import.meta.url);
-        const how = () => JSON.parse(readFileSync(beside("how.json")));
+        // Windows may refuse to open a file in the very moment that another takes its place.
+        const how = () => {
+          for (const end = Date.now() + 5000; ; ) {
+            try {
+              return JSON.parse(readFileSync(beside("how.json")));
+            } catch (error) {
+              if (Date.now() > end) throw error;
+            }
+          }
+        };
         const note = (text) => appendFileSync(beside("asked.jsonl"), text + "\n");
         const send = (message) =>
           process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
@@ -856,6 +865,17 @@ mod tests {
     enum Told {
         Rendered(GraphicId, String, String),
         Failed(GraphicId, String, String),
+    }
+
+    /// That this is told next. If it is something else, it says what.
+    macro_rules! assert_told {
+        ($test:ident, $what:pat $(if $condition:expr)?) => {
+            let told = $test.told().await;
+            assert!(
+                matches!(&told, $what $(if $condition)?),
+                "it told something else: {told:?}"
+            );
+        };
     }
 
     struct Listener(UnboundedSender<Told>);
@@ -1011,6 +1031,12 @@ mod tests {
             let (current, folder) = (self.current.clone(), self.project.folder().to_owned());
             in_background(move || current.open(&folder)).await.unwrap();
             self.project = self.current.get().unwrap();
+        }
+
+        fn nothing_more_is_told(&mut self) {
+            if let Ok(told) = self.told.try_recv() {
+                panic!("it told something more: {told:?}");
+            }
         }
 
         async fn told(&mut self) -> Told {
@@ -1268,7 +1294,7 @@ mod tests {
             Told::Rendered(id, new.key.clone(), expected)
         );
         test.wait_until(|| test.names_in("cache").len() == 1).await;
-        assert!(test.told.try_recv().is_err());
+        test.nothing_more_is_told();
 
         // What was there before needs no second render, and what was given up does.
         let values = test.asked("engine/render").len();
@@ -1278,7 +1304,7 @@ mod tests {
         assert!(test.prepare(id).await.unwrap().rendered_url.is_some());
         sleep(WAIT * 3).await;
         assert_eq!(test.asked("engine/render").len(), values);
-        assert!(test.told.try_recv().is_err());
+        test.nothing_more_is_told();
     }
 
     #[tokio::test]
@@ -1294,8 +1320,8 @@ mod tests {
         let again = test.prepare(id).await.unwrap();
         assert_eq!(again.key, one.key);
         test.how(json!({}));
-        assert!(matches!(test.told().await, Told::Rendered(_, key, _) if key == one.key));
-        assert!(test.told.try_recv().is_err());
+        assert_told!(test, Told::Rendered(_, key, _) if *key == one.key);
+        test.nothing_more_is_told();
     }
 
     #[tokio::test]
@@ -1308,12 +1334,12 @@ mod tests {
         test.prepare(id).await.unwrap();
         test.wait_until(|| test.renders().len() == 2).await;
         test.how(json!({}));
-        assert!(matches!(test.told().await, Told::Rendered(..)));
+        assert_told!(test, Told::Rendered(..));
         let asked = test.asked("engine/render").into_iter();
         let output = |asked: Value| asked["params"]["request"]["output"].clone();
         let outputs: Vec<_> = asked.map(output).collect();
         assert_ne!(outputs[0], outputs[1]);
-        assert!(test.told.try_recv().is_err());
+        test.nothing_more_is_told();
     }
 
     #[tokio::test]
@@ -1328,12 +1354,12 @@ mod tests {
         );
         test.how(json!({ "render": "empty" }));
         assert_eq!(test.prepare(id).await.unwrap(), preview);
-        assert!(matches!(test.told().await, Told::Failed(_, _, reason) if reason.contains(FAILED)));
+        assert_told!(test, Told::Failed(_, _, reason) if reason.contains(FAILED));
         test.wait_until(|| test.names_in("cache").is_empty()).await;
 
         test.how(json!({}));
         assert_eq!(test.prepare(id).await.unwrap(), preview);
-        assert!(matches!(test.told().await, Told::Rendered(..)));
+        assert_told!(test, Told::Rendered(..));
     }
 
     #[tokio::test]
@@ -1345,7 +1371,7 @@ mod tests {
         let folder = test.project.graphic_folder(id).unwrap();
         fs::write(folder.join("src/index.html"), "Other").unwrap();
         test.how(json!({}));
-        assert!(matches!(test.told().await, Told::Failed(..)));
+        assert_told!(test, Told::Failed(..));
         test.wait_until(|| test.names_in("cache").is_empty()).await;
     }
 
@@ -1360,7 +1386,7 @@ mod tests {
         fs::write(cache.join(format!("{key}.webm")), "").unwrap();
         fs::write(cache.join("other.webm"), "whole").unwrap();
         assert_eq!(test.prepare(id).await.unwrap().rendered_url, None);
-        assert!(matches!(test.told().await, Told::Rendered(..)));
+        assert_told!(test, Told::Rendered(..));
         let mut expected = [format!("{key}.webm"), "other.webm".into()];
         expected.sort();
         assert_eq!(test.names_in("cache"), expected);
@@ -1385,7 +1411,7 @@ mod tests {
         );
         sleep(WAIT * 3).await;
         assert_eq!(test.renders().len(), 1);
-        assert!(test.told.try_recv().is_err());
+        test.nothing_more_is_told();
     }
 
     #[tokio::test]
@@ -1401,9 +1427,9 @@ mod tests {
         let again = test.prepare(id).await.unwrap();
         assert_eq!((&again.key, &again.rendered_url), (&before.key, &None));
         test.how(json!({}));
-        assert!(matches!(test.told().await, Told::Rendered(_, key, _) if key == before.key));
+        assert_told!(test, Told::Rendered(_, key, _) if *key == before.key);
         assert_eq!(test.renders().len(), 2);
-        assert!(test.told.try_recv().is_err());
+        test.nothing_more_is_told();
     }
 
     #[tokio::test]

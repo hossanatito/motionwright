@@ -1,7 +1,7 @@
 // A graphic that plays live: its own page, in a frame that may run scripts and nothing else.
 import { connectPreview } from "@motionwright/engine-api/follow-host";
 import { ownSentence } from "@motionwright/engine-api/problems";
-import type { StoppedPages } from "./pages.ts";
+import type { Hosts, StoppedPages } from "./pages.ts";
 import type { RefreshRate } from "./refresh.ts";
 
 /**
@@ -11,11 +11,14 @@ import type { RefreshRate } from "./refresh.ts";
 const START_LIMIT_MS = 100_000;
 /** Nor one that has not drawn a frame by then. */
 const DRAW_LIMIT_MS = 5000;
+/** So many times longer has one that is only near the playhead. */
+const UNSEEN = 4;
 /** After this long the user is told what the empty place is waiting for. */
 const EMPTY_LIMIT_MS = 2000;
 
 interface Surroundings {
   stopped: StoppedPages;
+  hosts: Hosts;
   refresh: RefreshRate;
   onChange: () => void;
 }
@@ -26,7 +29,7 @@ export class GraphicPage {
   readonly url: string;
   readonly #name: string;
   readonly #around: Surroundings;
-  /** Nothing once it was given up. */
+  /** Nothing before it is loaded, and once it was given up. */
   #loaded: { frame: HTMLIFrameElement; connection: ReturnType<typeof connectPreview> } | undefined;
   #startedAt = performance.now();
   /** How many frames the page has, once it is ready. */
@@ -45,6 +48,10 @@ export class GraphicPage {
   #said: string | undefined;
   /** Why it was given up. */
   #end: string | undefined;
+  /** Another page has its host now. */
+  #isOut = false;
+  /** Until the last page of its host is out of the way. */
+  #wait: ReturnType<typeof setTimeout> | undefined;
 
   constructor(url: string, name: string, around: Surroundings) {
     this.url = url;
@@ -54,7 +61,10 @@ export class GraphicPage {
     // it is shown. So it is never hidden, not even with the layer it is in: nothing shows through.
     this.element.style.cssText = "position:absolute;inset:0;visibility:visible;opacity:0";
     this.#end = around.stopped.reasonOf(url);
-    if (this.#end === undefined) this.#load();
+    if (this.#end !== undefined) return;
+    const wait = around.hosts.take(this, performance.now(), around.refresh.slowness);
+    if (wait === 0) this.#load();
+    else this.#wait = setTimeout(() => this.#load(), wait);
   }
 
   /** `isSeen` says whether the graphic is under the playhead. */
@@ -66,6 +76,7 @@ export class GraphicPage {
   }
 
   #load(): void {
+    this.#startedAt = performance.now();
     const frame = document.createElement("iframe");
     frame.setAttribute("sandbox", "allow-scripts");
     frame.referrerPolicy = "no-referrer";
@@ -105,12 +116,15 @@ export class GraphicPage {
     // Connected first, or its first word could be missed.
     frame.src = this.url;
     this.element.append(frame);
+    if (this.#asked !== undefined) connection.show(this.#asked);
   }
 
-  /** Gives the page up if it owes an answer for too long. Call it only while the window is drawn. */
+  /**
+   * Gives the page up if it owes an answer for too long, also if it is only near the playhead: one that
+   * never ends drawing keeps a part of the processor busy. Call it only while the window is drawn.
+   */
   check(now: number): void {
-    // One that is only near the playhead may well be slow.
-    const reason = this.#isSeen ? this.#lateness(now) : undefined;
+    const reason = this.#lateness(now);
     if (reason === undefined) return;
     this.#unload();
     this.#end = reason;
@@ -118,16 +132,24 @@ export class GraphicPage {
     this.#around.onChange();
   }
 
+  giveWay(): void {
+    this.#unload();
+    this.#isOut = true;
+    this.#around.onChange();
+  }
+
   #unload(): void {
+    clearTimeout(this.#wait);
+    this.#around.hosts.left(this, performance.now());
     this.#loaded?.connection.close();
     this.#loaded?.frame.remove();
     this.#loaded = undefined;
     this.#shown = undefined;
   }
 
-  /** It has not been given up, so it has a process. */
+  /** It has not been given up, so it has a process or will have one. */
   get isRunning(): boolean {
-    return this.#loaded !== undefined;
+    return this.#end === undefined && !this.#isOut;
   }
 
   get problem(): string | undefined {
@@ -162,15 +184,16 @@ export class GraphicPage {
   }
 
   #ask(now: number): void {
-    if (!this.#loaded || this.#wanted === undefined || this.#asked === this.#wanted) return;
+    if (this.#wanted === undefined || this.#asked === this.#wanted) return;
     this.#asked = this.#wanted;
     if (this.#length !== undefined) this.#waitingSince ??= now;
-    this.#loaded.connection.show(this.#asked);
+    this.#loaded?.connection.show(this.#asked);
   }
 
   #lateness(now: number): string | undefined {
     if (!this.#loaded) return undefined;
-    const { slowness } = this.#around.refresh;
+    // Nobody waits for one that is not seen yet. When it is, its time starts anew.
+    const slowness = this.#around.refresh.slowness * (this.#isSeen ? 1 : UNSEEN);
     if (this.#length === undefined) {
       const isLate = !this.#hasSpoken && now - this.#startedAt > START_LIMIT_MS * slowness;
       return isLate ? "This graphic did not start." : undefined;

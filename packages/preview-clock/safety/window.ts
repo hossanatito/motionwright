@@ -93,6 +93,55 @@ function checkSwitches(browser: Browser): void {
   );
 }
 
+/** So many hosts the app has for previews, as `NAMES` in preview_server.rs. */
+const HOSTS = 256;
+
+/**
+ * Stops the test unless the window took its policy whole. It is a long one, and with a part of it the
+ * first previews would be shown and later ones not.
+ */
+async function checkPolicy(page: Page): Promise<void> {
+  const port = readFileSync(join(appData, "preview-port"), "utf8");
+  const policy = (await page.reload())?.headers()["content-security-policy"] ?? "";
+  const [frames = ""] = /frame-src [^;]*/.exec(policy) ?? [];
+  const hosts = [...frames.matchAll(/http:\/\/([^ :]+):(\d+)/g)]
+    .filter(([, , given]) => given === port)
+    .map(([, host = ""]) => host);
+  if (new Set(hosts).size !== HOSTS) {
+    throw new Error(`The window's policy names ${new Set(hosts).size} hosts, not ${HOSTS}.`);
+  }
+  // What counts is what the browser does with it.
+  const unknown = "made-up.localhost";
+  const tried = [hosts[0], hosts.at(-1), unknown].map((host) => `http://${host}:${port}/`);
+  const refused = await page.evaluate(tryFrames, tried);
+  if (refused.join() !== tried.at(-1)) {
+    throw new Error(`The window refused these frames: ${refused.join(", ") || "none"}`);
+  }
+  console.log(`The window took its policy with all ${HOSTS} hosts, ${policy.length} characters.`);
+}
+
+/** Runs in the window. Answers with the addresses that its policy refuses, once each has ended. */
+async function tryFrames(addresses: string[]): Promise<string[]> {
+  const refused: string[] = [];
+  const note = ({ blockedURI }: SecurityPolicyViolationEvent) => {
+    // A browser may leave out the path.
+    const address = addresses.find((one) => one.startsWith(blockedURI));
+    if (address) refused.push(address);
+  };
+  document.addEventListener("securitypolicyviolation", note);
+  for (const address of addresses) {
+    const frame = document.createElement("iframe");
+    frame.sandbox.add("allow-scripts");
+    const ended = new Promise((done) => frame.addEventListener("load", done, { once: true }));
+    frame.src = address;
+    document.body.append(frame);
+    await ended;
+    frame.remove();
+  }
+  document.removeEventListener("securitypolicyviolation", note);
+  return refused;
+}
+
 /** Makes two graphics in a new project, and answers with the addresses of their previews. */
 async function twoPreviews(page: Page) {
   let state = await command<ProjectState>(page, "create_project", {
@@ -176,6 +225,7 @@ async function keyOf(page: Page): Promise<string> {
 
 async function test(page: Page, browser: Browser): Promise<void> {
   checkSwitches(browser);
+  await checkPolicy(page);
   const { addresses, media } = await twoPreviews(page);
   await checkMedia(page, media);
   await turnHostile(addresses);
