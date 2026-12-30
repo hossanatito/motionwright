@@ -863,8 +863,11 @@ async function test() {
     await hand.write(PROJECT);
     await hand.click("button", /^Make project$/);
     await hand.find("button", new RegExp(`^Project ${PROJECT}$`));
-    const [recent] = await command<RecentProject[]>("recent_projects");
-    folder = recent?.folder ?? "";
+    // The app shows the project first, and writes it into its list after that.
+    folder = await hand.until("The project in the list of recent projects", async () => {
+      const recent = await command<RecentProject[]>("recent_projects");
+      return recent.find(({ name }) => name === PROJECT)?.folder;
+    });
     say(`Made the project in ${folder}`);
 
     await importFiles(app, Object.values(files));
