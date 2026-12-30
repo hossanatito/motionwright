@@ -133,7 +133,7 @@ fn a_file_comes_whole_or_in_pieces() {
             "{range}"
         );
     }
-    let address = address_of(place.id, "media/a.png", None);
+    let address = asked(&address_of(place.id, "media/a.png", None));
     let head = Request::head(&address).body(Vec::new()).unwrap();
     let head = place.send(head);
     assert_eq!((head.status(), head.body().len()), (StatusCode::OK, 0));
@@ -191,7 +191,7 @@ fn a_file_of_6_gb_is_read_in_small_pieces() {
     // As a whole it would fill the memory.
     let whole = place.get("media/long.mp4", None);
     assert_eq!(whole.status(), StatusCode::RANGE_NOT_SATISFIABLE);
-    let head = Request::head(address_of(place.id, "media/long.mp4", None));
+    let head = Request::head(asked(&address_of(place.id, "media/long.mp4", None)));
     let head = place.send(head.body(Vec::new()).unwrap());
     assert_eq!(header(&head, CONTENT_LENGTH), size.to_string());
 }
