@@ -5,13 +5,21 @@ const RATE = 48_000;
 /** So many samples are looked at together: a hundredth of a second. */
 const STEP = RATE / 100;
 
-/** The left side of a file's sound: 48,000 samples a second, from -1 to 1. */
-export function readSound(ffmpeg: string, file: string): Float32Array {
+/** One side of a file's sound: 48,000 samples a second, from -1 to 1. */
+export function readSound(ffmpeg: string, file: string, side: "left" | "right"): Float32Array {
   const { stdout, stderr, status } = spawnSync(
     ffmpeg,
     [
       ...["-v", "error", "-nostdin", "-i", file, "-map", "0:a:0"],
-      ...["-af", "pan=mono|c0=c0", "-ar", String(RATE), "-f", "f32le", "pipe:1"],
+      ...[
+        "-af",
+        `pan=mono|c0=c${side === "left" ? 0 : 1}`,
+        "-ar",
+        String(RATE),
+        "-f",
+        "f32le",
+        "pipe:1",
+      ],
     ],
     { maxBuffer: 2 ** 28 },
   );

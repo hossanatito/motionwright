@@ -1,15 +1,17 @@
 // @vitest-environment node
 import { expect, test } from "vitest";
 import { clipName, LENGTH, numberAt, SETTINGS, timecode } from "./film.ts";
-import { BITS, HEIGHT, phoneMoments, STRIPS, WIDTH } from "./material.ts";
+import { BITS, HEIGHT, patchesOf, phoneMoments, STRIPS, WIDTH } from "./material.ts";
 import {
   DIFFERENT_SHARE_ALLOWED,
   differentShare,
+  lightShare,
   type Picture,
   placeInPicture,
   type Rect,
   readNumber,
   shareOf,
+  sharpness,
   shrink,
 } from "./pictures.ts";
 import { beginnings, heightsOf } from "./sounds.ts";
@@ -90,6 +92,40 @@ test("the number in the footage is read, and nothing where there is none", () =>
     expect(readNumber(draw(WIDTH, HEIGHT, ...strip(number)), STRIPS.hdr)).toBe(number);
   }
   expect(readNumber(draw(WIDTH, HEIGHT), STRIPS.hdr)).toBeUndefined();
+});
+
+test("lines of one pixel are sharp, and not those of a picture that was once half as large", () => {
+  const lines = (light: number, dark: number, thick: number) => {
+    const boxes = Array.from({ length: 40 / thick / 2 }, (_, n): [Rect, number[]] => [
+      { x: 2 * n * thick, y: 0, width: thick, height: 20 },
+      [light, light, light],
+    ]);
+    const all: [Rect, number[]] = [{ x: 0, y: 0, width: 40, height: 20 }, [dark, dark, dark]];
+    return draw(40, 20, all, ...boxes);
+  };
+  expect(sharpness(lines(240, 0, 1))).toBeCloseTo(240);
+  // With 1.8 pixels to a line, as in the phone's video, it is still a good part of that.
+  expect(sharpness(lines(240, 0, 2))).toBeCloseTo(120);
+  expect(sharpness(lines(120, 120, 1))).toBe(0);
+  expect(sharpness(lines(125, 115, 1))).toBeCloseTo(10);
+});
+
+test("each patch lies in its own colour, also where the footage is small", () => {
+  for (const strip of Object.values(STRIPS)) {
+    const small = strip.square / 8;
+    const places = Object.values(patchesOf(strip));
+    expect(places).toHaveLength(4);
+    places.forEach(({ x, half }, n) => {
+      expect(x - half).toBeGreaterThan(strip.x + n * 10 * small);
+      expect(x + half).toBeLessThan(strip.x + (n + 1) * 10 * small);
+    });
+  }
+});
+
+test("how much of a picture is not black", () => {
+  const all: Rect = { x: 0, y: 0, width: 100, height: 50 };
+  const third: Rect = { ...all, height: 10 };
+  expect(lightShare(draw(100, 50, [all, [20, 40, 20]], [third, [0, 0, 60]]))).toBe(0.2);
 });
 
 test("each frame of the film has the picture that the edits give it", () => {

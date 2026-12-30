@@ -150,6 +150,37 @@ export function readNumber(picture: Picture, { x, y, square }: Strip): number | 
   return squares.slice(1, -1).reduce((number, light) => number * 2 + Number(isWhite(light)), 0);
 }
 
+/** How much of a picture is not black. */
+export function lightShare({ data }: Picture): number {
+  let count = 0;
+  for (let at = 0; at < data.length; at += 4) {
+    if (Math.max(data[at] ?? 0, data[at + 1] ?? 0, data[at + 2] ?? 0) > LEVELS) count++;
+  }
+  return count / (data.length / 4);
+}
+
+/**
+ * How far each pixel is from the middle of the two beside it, or above and below it, on average.
+ * Only lines of one pixel, or little more, make this large. In a picture that was once smaller
+ * they have run together.
+ */
+export function sharpness({ width, height, data }: Picture): number {
+  const light = (x: number, y: number) => {
+    const at = (y * width + x) * 4;
+    return ((data[at] ?? 0) + (data[at + 1] ?? 0) + (data[at + 2] ?? 0)) / 3;
+  };
+  let [across, down, count] = [0, 0, 0];
+  for (let y = 1; y < height - 1; y++) {
+    for (let x = 1; x < width - 1; x++) {
+      const here = light(x, y);
+      across += Math.abs(here - (light(x - 1, y) + light(x + 1, y)) / 2);
+      down += Math.abs(here - (light(x, y - 1) + light(x, y + 1)) / 2);
+      count++;
+    }
+  }
+  return Math.max(across, down) / count;
+}
+
 /** How much of a part of the video has a colour, within a few levels. */
 export function shareOf(picture: Picture, part: Rect, rgb: number, levels = 12): number {
   const scale = picture.width / WIDTH;
@@ -188,11 +219,14 @@ export function readPng(ffmpeg: string, png: Buffer): Picture {
   return { width, height, data: stdout };
 }
 
-/** Calls `see` with every frame of a video, at a part of its size, one after the other. */
+/**
+ * Calls `see` with every frame of a video, one after the other: with all of it in this size, or
+ * with one part as it is.
+ */
 export async function readFrames(
   ffmpeg: string,
   file: string,
-  size: { width: number; height: number },
+  size: { width: number; height: number } | Rect,
   see: (picture: Picture, frame: number) => void,
 ): Promise<number> {
   const { width, height } = size;
@@ -201,7 +235,8 @@ export async function readFrames(
     [
       ...["-v", "error", "-nostdin", "-i", file, "-map", "0:v:0", "-fps_mode", "passthrough"],
       "-vf",
-      `scale=${width}:${height}:flags=area+accurate_rnd+full_chroma_int` +
+      ("x" in size ? `crop=${width}:${height}:${size.x}:${size.y},` : "") +
+        `scale=${width}:${height}:flags=area+accurate_rnd+full_chroma_int` +
         ":in_color_matrix=bt709:in_range=tv,format=rgba",
       ...["-f", "rawvideo", "pipe:1"],
     ],
