@@ -23,6 +23,8 @@ export interface Opened {
     work: (preview: Api, ...args: Args) => unknown,
     ...args: Args
   ): Promise<void>;
+  /** What the stage shows and what was asked of it, for the message of a test that fails. */
+  state(): Promise<string>;
   /** The frame that a layer's strip shows in a photograph, or nothing if it is not to be read. */
   photograph(...rows: number[]): Promise<(number | undefined)[]>;
   /** Whether what this finds is painted: a photograph is another one without it. */
@@ -85,10 +87,19 @@ export async function openStage(
     pageOf: (name) =>
       `${server.address.replace("127.0.0.1", `${name}.localhost`)}/${name}/index.html`,
     run,
+    async state() {
+      const report = run((preview) => preview.report()).catch((error) => ({
+        error: String(error),
+      }));
+      const late = sleep(10_000, { error: "The page did not answer in 10 s." });
+      return JSON.stringify(await Promise.race([report, late]), null, 1);
+    },
     async until(what, work, ...args) {
       const giveUp = Date.now() + UNTIL_MS;
       while (!(await run(work as never, ...args))) {
-        if (Date.now() > giveUp) throw new Error(`It did not happen in time: ${what}.`);
+        if (Date.now() > giveUp) {
+          throw new Error(`It did not happen in time: ${what}.\n${await opened.state()}`);
+        }
         await new Promise((done) => setTimeout(done, 20));
       }
     },

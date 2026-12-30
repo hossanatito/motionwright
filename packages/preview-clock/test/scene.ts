@@ -148,7 +148,12 @@ export function useScene() {
         await own.until(`frame ${frame} of ${names.join(" and ")}`, isAt, frame, ...names);
         const rows = names.map((name) => ROWS[name] ?? Number.NaN);
         const seen = () => own.photograph(...rows);
-        await expect.poll(seen, { timeout: 30_000 }).toEqual(rows.map(() => frame));
+        try {
+          await expect.poll(seen, { timeout: 30_000 }).toEqual(rows.map(() => frame));
+        } catch (error) {
+          if (error instanceof Error) error.message += `\n${await own.state()}`;
+          throw error;
+        }
       },
       /** Waits until the first piece of the music has been read. Sound that comes later starts later. */
       async untilSoundIsThere() {

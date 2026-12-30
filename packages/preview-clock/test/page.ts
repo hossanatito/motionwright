@@ -9,6 +9,7 @@ import type {
   ProjectState,
   Track,
 } from "../../../apps/desktop/src/real-app.ts";
+import { GraphicPage } from "../src/page.ts";
 import { rampsOf } from "../src/schedule.ts";
 import { ClipSound, SoundFile } from "../src/sound.ts";
 import { makeStage, type PreviewSource, type Stage } from "../src/stage.ts";
@@ -47,21 +48,45 @@ const note = (name: string, frame: number, at: number) => {
   coming.set(name, [...frames.slice(-20), { frame, at }]);
 };
 
+/** What happened last to each video and each graphic's page, for a test that has to say why it failed. */
+const past = new WeakMap<object, { what: string; at: number }[]>();
+const remember = (one: object, what: string) => {
+  past.set(one, [...(past.get(one) ?? []).slice(-11), { what, at: performance.now() }]);
+};
+const pastOf = (one: object, now: number) =>
+  (past.get(one) ?? []).map(({ what, at }) => `${what} ${Math.round(now - at)} ms ago`);
+const pages = new Set<GraphicPage>();
+const { show } = GraphicPage.prototype;
+GraphicPage.prototype.show = function (frame, now) {
+  pages.add(this);
+  const { lastWanted } = this as { lastWanted?: number };
+  if (lastWanted !== frame) remember(this, `wanted ${frame}`);
+  Object.assign(this, { lastWanted: frame });
+  show.call(this, frame, now);
+};
+
 // Every video is watched beside what the stage itself does with it.
 const videos = new Set<HTMLVideoElement>();
 const { createElement } = Document.prototype;
 let framesPerSecond = 30;
+const inFrames = (second: number) => Math.round(second * framesPerSecond * 100) / 100;
 Document.prototype.createElement = function (this: Document, ...args: [string]) {
   const element = createElement.apply(this, args);
   if (element instanceof HTMLVideoElement) {
     videos.add(element);
     // The tests read its pictures, and it is of another site.
     element.crossOrigin = "anonymous";
+    for (const event of ["loadedmetadata", "seeking", "seeked", "play", "pause", "error"]) {
+      element.addEventListener(event, () => {
+        remember(element, `${event} at ${inFrames(element.currentTime)}`);
+      });
+    }
     element.addEventListener("loadstart", () => {
       if (element.src) named.push(nameOfUrl(element.src));
     });
     const onFrame = (_: number, { mediaTime, expectedDisplayTime }: VideoFrameCallbackMetadata) => {
       if (element.src) {
+        remember(element, `told ${inFrames(mediaTime)}`);
         note(nameOfUrl(element.src), Math.round(mediaTime * framesPerSecond), expectedDisplayTime);
       }
       element.requestVideoFrameCallback(onFrame);
@@ -74,7 +99,11 @@ addEventListener("message", ({ source, data }) => {
   const frame = [...document.querySelectorAll("iframe")].find(
     (one) => one.contentWindow === source,
   );
-  if (frame && data?.type === "shown") note(nameOfUrl(frame.src), data.frame, performance.now());
+  if (!frame) return;
+  // Only the tests' own pages say `heard`.
+  const what = data?.heard === undefined ? data?.type : "heard";
+  remember(frame, `${what} ${data?.heard ?? data?.frame ?? ""}`.trim());
+  if (data?.type === "shown") note(nameOfUrl(frame.src), data.frame, performance.now());
 });
 
 // A video whose decoder has starved: it takes every order, and nothing moves.
@@ -279,6 +308,42 @@ export const api = {
       shown[name] = frame ?? -1;
     }
     return shown;
+  },
+  /** All that can be known from outside of why the stage does not show what it should. */
+  async report() {
+    const asked = performance.now();
+    const refresh = new Promise<string>((done) => {
+      requestAnimationFrame(() => done(`after ${Math.round(performance.now() - asked)} ms`));
+      setTimeout(() => done("none in 2 s"), 2000);
+    });
+    const isSeen = (one: Element) =>
+      one.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+    const now = performance.now();
+    const all = <One extends Element>(selector: string) => [
+      ...document.querySelectorAll<One>(`#stage ${selector}`),
+    ];
+    return {
+      ...{ clock: stage?.frame, isPlaying: stage?.playing, shown: api.shown(), words: api.words() },
+      problems: events.filter(({ event }) => event === "problem").map(({ payload }) => payload),
+      window: `${document.visibilityState}, opened ${Math.round(now)} ms ago`,
+      videos: all<HTMLVideoElement>("video[src]").map((video) => ({
+        ...{ name: nameOfUrl(video.src), isSeen: isSeen(video), at: inFrames(video.currentTime) },
+        ...{ seeking: video.seeking, readyState: video.readyState, paused: video.paused },
+        ...{ networkState: video.networkState, error: video.error?.code },
+        past: pastOf(video, now),
+      })),
+      copies: all("canvas").map(isSeen),
+      frames: all<HTMLIFrameElement>("iframe").map((frame) => ({
+        ...{ name: nameOfUrl(frame.src), isSeen: isSeen(frame), past: pastOf(frame, now) },
+      })),
+      pages: [...pages]
+        .filter(({ element }) => element.isConnected)
+        .map((page) => ({
+          ...{ name: nameOfUrl(page.url), isRunning: page.isRunning, isShown: page.isShown },
+          ...{ problem: page.problem, past: pastOf(page, now) },
+        })),
+      nextRefresh: await refresh,
+    };
   },
   /** Looks at the footage on every refresh until something is so, or the project stands still. */
   async lookAt(name: string, strip: Strip, until: (look: Look) => boolean): Promise<Look[]> {
