@@ -11,6 +11,7 @@ import {
   look,
   page,
   song,
+  title,
   told,
   toldTimes,
   useScene,
@@ -87,6 +88,119 @@ describe("while it plays", () => {
       const { "field.mp4": frame = 0 } = preview.shown();
       return frame > 200 && Math.abs(frame - preview.stage.frame) <= 1;
     });
+  });
+});
+
+describe("after a jump to where a graphic is that was not there before", () => {
+  /** The graphic begins at frame 200, so at first it is not even loaded. Its files come late. */
+  async function openLate(rendered: boolean, lateMs: number) {
+    const opened = await open({
+      before: (path) =>
+        path.startsWith("/title") ? new Promise((done) => setTimeout(done, lateMs)) : undefined,
+    });
+    const { address } = opened.server;
+    const state = project(look, {
+      ...{ media: [field], graphics: [title] },
+      tracks: [
+        track("footage", clip(field)),
+        track("graphics", clip(title, { start: 200, length: 100 })),
+      ],
+    });
+    const answer = {
+      key: "first",
+      liveUrl: rendered ? null : opened.pageOf("title"),
+      renderedUrl: rendered ? `${address}/title.webm` : null,
+    };
+    await opened.run(
+      (preview, state, answers) => preview.open(state, answers, { liveGraphics: true }),
+      state,
+      {
+        ...{ views: { field: { videoUrl: `${address}/field.mp4` } }, sounds: {} },
+        graphics: { title: answer },
+      },
+    );
+    await opened.untilSeen(0, "field.mp4");
+    return opened;
+  }
+  /** Without the graphic. */
+  const NONE = -1;
+  type Photograph = number[];
+  const photographOf = async (opened: Awaited<ReturnType<typeof openLate>>): Promise<Photograph> =>
+    (await opened.photograph(0, 1)).map((frame) => frame ?? NONE);
+
+  test.each([
+    ["rendered", true],
+    ["live", false],
+  ])("a %s one and the footage change together", async (_, rendered) => {
+    const opened = await openLate(rendered, 400);
+    const { run } = opened;
+    const goTo = async (frame: number, before: Photograph, after: Photograph) => {
+      await run((preview, frame) => preview.stage.seek(frame), frame);
+      const sought = Date.now();
+      const early: Photograph[] = [];
+      let seen: Photograph = [];
+      while (Date.now() < sought + 30_000 && String(seen) !== String(after)) {
+        seen = await photographOf(opened);
+        // The old picture is held for a second. A slow computer may need more.
+        if (Date.now() < sought + 1000) early.push(seen);
+      }
+      expect(seen).toEqual(after);
+      expect(early.filter((one) => ![before, after].map(String).includes(String(one)))).toEqual([]);
+    };
+    await goTo(270, [0, NONE], [270, 70]);
+    await goTo(20, [270, 70], [20, NONE]);
+    // Now it is loaded already if it is near, and has to go to another frame.
+    await goTo(150, [20, NONE], [150, NONE]);
+    await goTo(260, [150, NONE], [260, 60]);
+  });
+
+  test("they come together while it plays, too", async () => {
+    const opened = await openLate(true, 400);
+    const { run } = opened;
+    await run((preview) => preview.stage.play());
+    await run((preview) => preview.watchFrames("field.mp4", 5));
+    await run((preview) => preview.stage.seek(210));
+    const sought = Date.now();
+    const early: Photograph[] = [];
+    let seen: Photograph = [];
+    while (Date.now() < sought + 30_000 && (seen[1] ?? NONE) === NONE) {
+      seen = await photographOf(opened);
+      if (Date.now() < sought + 1000) early.push(seen);
+    }
+    expect(seen[1]).toBeGreaterThanOrEqual(10);
+    const isAlone = ([footage = NONE, graphic]: Photograph) => footage >= 200 && graphic === NONE;
+    expect(early.filter(isAlone)).toEqual([]);
+  });
+
+  test("the picture follows a playhead that is dragged on, though the graphic never comes", async () => {
+    const opened = await openLate(true, 60_000);
+    const { run } = opened;
+    const drag = run(async (preview) => {
+      const from = performance.now();
+      while (performance.now() < from + 6000) {
+        await new Promise(requestAnimationFrame);
+        // Each step is a jump of more than a second.
+        preview.stage.seek(200 + ((Math.floor((performance.now() - from) / 60) * 37) % 100));
+      }
+      return true;
+    });
+    const seen = new Set<number>();
+    let isOver = false;
+    void drag.then(() => {
+      isOver = true;
+    });
+    while (!isOver) seen.add((await photographOf(opened))[0] ?? NONE);
+    await drag;
+    // To hold each of them for a second would leave six.
+    expect(seen.size).toBeGreaterThan(8);
+  });
+
+  test("the footage does not wait for ever", async () => {
+    const opened = await openLate(true, 60_000);
+    const { run, until } = opened;
+    await run((preview) => preview.stage.seek(270));
+    await until("the footage", (preview) => preview.shown()["field.mp4"] === 270);
+    await expect.poll(() => photographOf(opened), { timeout: 30_000 }).toEqual([270, NONE]);
   });
 });
 

@@ -73,6 +73,16 @@ const SOON_SECONDS = 1;
  * computer stood still. In both cases that time does not count.
  */
 const AWAY_AFTER_MS = 1500;
+/**
+ * After a jump the old picture stays until all of the new one is there, so that no footage is seen
+ * without the graphic over it. But no longer than this: the user has to see that something happened,
+ * and what is missing by then may never come.
+ */
+const HOLD_LIMIT_MS = 1000;
+/** While the user drags the playhead on, what has not come by then is given up for a newer place. */
+const DRAG_LIMIT_MS = 250;
+/** A shorter step is not a jump, if the same clips are seen before and after it. */
+const JUMP_SECONDS = 1;
 /** Words that come back on the stage within this time are no news to a screen reader's user. */
 const NEWS_AFTER_MS = 45_000;
 /** Without a sound output by then, the project plays without sound until there is one. */
@@ -113,6 +123,15 @@ export function makeStage(
   /** Since when nobody can see the stage. */
   let awaySince: number | undefined;
   let hasRoom = true;
+  /** The frame on the stage, or coming there. It is behind `frame` while the old picture is held. */
+  let drawn = 0;
+  /** The playhead has jumped since the last picture. */
+  let hasJumped = false;
+  /** What can be seen now. */
+  let onStage: NearClip[] = [];
+  let held: { clips: NearClip[]; since: number; askedAt: number; isAsked: boolean } | undefined;
+  /** Nobody waits a second time for one that did not come in time, until it has come. */
+  const overdue = new WeakSet<Layer>();
   /** What was last told of clips that have a problem. */
   const messages = new Map<ClipId, string>();
   const listeners = new Map<keyof StageEvents, Set<(payload: never) => void>>();
@@ -214,24 +233,30 @@ export function makeStage(
   const draw = (now: number, position?: number) => {
     if (!state || isClosed) return;
     lastDrawn = now;
-    const near = clipsNear(state.project, frame);
+    const isHidden = isAway(now);
+    mindHold(now, isHidden);
+    const near = clipsNear(state.project, drawn);
     if (near.length > 0) listen();
     sizeUp();
 
-    const seen = near.filter(({ trackIndex }) => isSeen(trackIndex));
+    const heldNames = new Set(held?.clips.map(({ clip }) => nameOf(clip)));
+    const seen = near.filter(
+      ({ clip, trackIndex }) => isSeen(trackIndex) && !heldNames.has(nameOf(clip)),
+    );
+    // Also those that are far away now.
+    if (held) seen.push(...held.clips);
     const names = new Set(seen.map(({ clip }) => nameOf(clip)));
     for (const [name, layer] of layers) {
       if (names.has(name)) continue;
       layer.close();
       layers.delete(name);
     }
-    const isHidden = isAway(now);
     if (isHidden) awaySince ??= lastRefresh;
     else if (awaySince !== undefined) {
       for (const layer of layers.values()) layer.wake(now, now - awaySince);
       awaySince = undefined;
     }
-    const moment: Moment = { now, frame, isAway: isHidden };
+    const moment: Moment = { now, frame: drawn, isAway: isHidden, isHeld: held !== undefined };
     // Until the sound is heard, the first frame stands.
     const early = framesPerSecond / shared.refresh.hz / 2;
     if (run && position !== undefined && position >= run.from - early) moment.position = position;
@@ -243,16 +268,80 @@ export function makeStage(
       const { clip } = one;
       const layer = layers.get(nameOf(clip));
       if (!layer) continue;
-      const isCovered = covers(clip, frame);
+      const isCovered = covers(clip, drawn) && !held;
       const { style } = layer.element;
-      style.zIndex = String(index);
-      style.visibility = isCovered ? "visible" : "hidden";
-      style.opacity = String(isCovered ? levels(clip, frame).opacity : 1);
+      if (!heldNames.has(nameOf(clip))) {
+        style.zIndex = String(index);
+        style.visibility = isCovered ? "visible" : "hidden";
+        style.opacity = String(isCovered ? levels(clip, drawn).opacity : 1);
+      }
       layer.update(clip, moment);
+      if (!layer.isComing) overdue.delete(layer);
     }
+    if (held) held.isAsked = true;
+    else onStage = seen.filter(({ clip }) => covers(clip, drawn) && layers.has(nameOf(clip)));
     files.keepOnly(new Set(seen.flatMap(({ clip }) => mediaIdOf(clip))));
     graphics.keepOnly(new Set(seen.flatMap(({ clip }) => graphicIdOf(clip))));
     writeWords(near, now);
+  };
+
+  /** Holds the old picture after a jump, lets go of it, and says which frame to draw. */
+  const mindHold = (now: number, isHidden: boolean) => {
+    if (held) {
+      if (run && hasJumped) held.isAsked = false;
+      const isNewer = !run && frame !== drawn;
+      const missing = layersAt(drawn).filter((layer) => layer?.isComing !== false);
+      const isWaiting =
+        !held.isAsked || missing.some((layer) => layer === undefined || !overdue.has(layer));
+      const isTooLate = now - held.since > HOLD_LIMIT_MS;
+      if (isTooLate) for (const layer of missing) if (layer) overdue.add(layer);
+      if (isHidden || isTooLate || !isWaiting) {
+        letGo();
+        // All of it is there, so it is seen once, though the user may have dragged on.
+        if (isNewer) {
+          hasJumped = true;
+          redraw();
+          return;
+        }
+      } else if (isNewer && now - held.askedAt < DRAG_LIMIT_MS) return;
+      else if (isNewer) [held.askedAt, held.isAsked] = [now, false];
+    } else if (hasJumped && !isHidden && isAnother()) {
+      const clips = onStage.filter(({ clip }) => layers.has(nameOf(clip)));
+      for (const { clip } of clips) layers.get(nameOf(clip))?.hold();
+      held = { clips, since: now, askedAt: now, isAsked: false };
+    }
+    hasJumped = false;
+    drawn = frame;
+  };
+
+  const letGo = () => {
+    for (const { clip } of held?.clips ?? []) layers.get(nameOf(clip))?.release();
+    held = undefined;
+  };
+
+  /** The clips to be seen at a frame. */
+  const clipsAt = (at: number) =>
+    state
+      ? clipsNear(state.project, at).filter(
+          ({ clip, trackIndex }) => isSeen(trackIndex) && covers(clip, at),
+        )
+      : [];
+  /** Their layers. Clips that cannot have one are not waited for. */
+  const layersAt = (at: number) =>
+    clipsAt(at)
+      .filter(({ clip }) => missing(clip) === undefined && !isSoundOnly(clip))
+      .map(({ clip }) => layers.get(nameOf(clip)));
+
+  /** Whether parts of the picture could be seen to change one after the other. */
+  const isAnother = () => {
+    const names = (clips: NearClip[]) =>
+      clips
+        .map(({ clip }) => nameOf(clip))
+        .sort()
+        .join();
+    const next = clipsAt(frame);
+    if (names(next) !== names(onStage)) return true;
+    return next.length > 1 && Math.abs(frame - drawn) > JUMP_SECONDS * framesPerSecond;
   };
 
   const isSeen = (trackIndex: number) => {
@@ -268,7 +357,7 @@ export function makeStage(
       layer.mayBeLive = true;
       if (!layer.wantsPage) return [];
       const { hasPage } = layer;
-      return [{ layer, hasPage, isCovered: covers(clip, frame), wait: until(clip) }];
+      return [{ layer, hasPage, isCovered: covers(clip, drawn), wait: until(clip) }];
     });
     const live = chooseLive(all);
     for (const one of all) one.layer.mayBeLive = live.has(one);
@@ -276,7 +365,7 @@ export function makeStage(
 
   /** How many frames it is until the playhead gets to a clip. */
   const until = ({ start, length }: Clip) =>
-    start + length <= frame ? Number.POSITIVE_INFINITY : Math.max(0, start - frame);
+    start + length <= drawn ? Number.POSITIVE_INFINITY : Math.max(0, start - drawn);
 
   let lastMade = Number.NEGATIVE_INFINITY;
   /**
@@ -288,7 +377,7 @@ export function makeStage(
     wanted.sort((a, b) => until(a) - until(b));
     let isOneMade = false;
     for (const clip of wanted) {
-      if (run && !covers(clip, frame)) {
+      if (run && !covers(clip, drawn)) {
         const isSoon = until(clip) < SOON_SECONDS * framesPerSecond;
         if (isOneMade || !(isSoon || now - lastMade >= LOAD_EVERY_MS)) return;
       }
@@ -334,8 +423,8 @@ export function makeStage(
         messages.delete(clip.id);
         tell("problem", { clipId: clip.id, message: null });
       }
-      if (!covers(clip, frame)) continue;
-      const isMixing = clip.transitionIn && frame < clip.start + clip.transitionIn.length;
+      if (!covers(clip, drawn)) continue;
+      const isMixing = clip.transitionIn && drawn < clip.start + clip.transitionIn.length;
       const note = layer?.note ?? sounds?.noteOf(clip, now);
       for (const line of [problem, note, layer && isMixing ? NO_TRANSITION : undefined]) {
         if (line !== undefined && !lines.includes(line)) lines.push(line);
@@ -363,13 +452,13 @@ export function makeStage(
     status.replaceChildren(said);
   };
 
+  const isSoundOnly = ({ source }: Clip) =>
+    source.type === "media" &&
+    state?.project.media.some(({ id, kind }) => id === source.mediaId && kind === "audio") === true;
+
   /** Whether all that there is of a clip can be seen and heard. */
   const isRight = (clip: Clip, trackIndex: number) => {
-    const { source } = clip;
-    const isSound =
-      state?.project.tracks[trackIndex]?.kind === "sound" ||
-      (source.type === "media" &&
-        state?.project.media.some(({ id, kind }) => id === source.mediaId && kind === "audio"));
+    const isSound = state?.project.tracks[trackIndex]?.kind === "sound" || isSoundOnly(clip);
     const isSeen = isSound || layers.get(nameOf(clip))?.isShown === true;
     return isSeen && sounds?.isWaiting(clip) !== true;
   };
@@ -469,7 +558,10 @@ export function makeStage(
 
   const play = () => {
     if (run || end === 0 || isClosed) return;
-    if (frame >= end - 1) goTo(0);
+    if (frame >= end - 1) {
+      hasJumped = true;
+      goTo(0);
+    }
     start(frame);
     endPulse ??=
       typeof HTMLCanvasElement.prototype.captureStream === "function"
@@ -504,6 +596,8 @@ export function makeStage(
       if (state?.folder !== next.folder) messages.clear();
       const clips = new Set(next.project.tracks.flatMap(({ clips }) => clips.map(({ id }) => id)));
       const deleted = [...messages.keys()].filter((clipId) => !clips.has(clipId));
+      // What was changed is seen at once.
+      letGo();
       state = next;
       end = endOf(next.project);
       if (framesPerSecond !== num / den) {
@@ -524,6 +618,7 @@ export function makeStage(
     pause,
     seek(to) {
       const next = Math.max(0, Math.floor(to));
+      hasJumped = true;
       goTo(next);
       if (run) start(next);
       redraw();
