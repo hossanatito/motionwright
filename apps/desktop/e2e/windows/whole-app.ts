@@ -1,5 +1,7 @@
 // Makes a whole video in the installed app as a person does, on Windows: from the downloads of the
-// first start to the finished MP4. Then the app dies while somebody is editing, and is opened again.
+// first start to the finished MP4. During the export somebody presses the X of the window, and goes on
+// working. Then the app dies while somebody is editing, and is opened again. At the end the window is
+// closed during another export, and nothing of that may be left.
 //
 //   node apps/desktop/e2e/windows/whole-app.ts <program> --devtools-port <port>
 //                                              [--screenshots <folder>]
@@ -9,9 +11,10 @@
 // project in the user's MotionWright folder. So it belongs on a test computer.
 //
 // It uses the window with clicks and keys. What is no part of the page is done by scripts/windows:
-// maximize.ps1 makes the window larger, and answer-dialog.ps1 types in the dialogs for files. Only
-// to know what to expect, it also reads the project's file, and asks with `prepare_graphic` whether
-// a graphic has been rendered.
+// maximize.ps1 makes the window larger, close-window.ps1 is the X, and answer-dialog.ps1 types in the
+// dialogs for files. Only to know what to expect, it also reads the project's file, asks with
+// `prepare_graphic` whether a graphic has been rendered, and hears when the app says that it stays
+// open.
 //
 // Playing is no part of it, and neither is the sound that is heard then: the stage is looked at
 // while it stands still, and only the video is listened to. What plays when is tested by
@@ -19,7 +22,8 @@
 //
 // On Linux it does the same with the app's real commands and with Chrome for the window, but without
 // the downloads, which are for Windows. See packages/preview-clock/safety/live.ts for how the app is
-// built, and for the three variables that name Chrome, FFmpeg and FFprobe. It needs xdotool and xclip.
+// built, and for the three variables that name Chrome, FFmpeg and FFprobe. It needs xdotool, xclip and
+// Python. The X is that of the app's own window, which stands behind Chrome's there.
 //
 //   xvfb-run -a node apps/desktop/e2e/windows/whole-app.ts target/debug/motionwright-desktop
 import { spawnSync } from "node:child_process";
@@ -27,6 +31,7 @@ import {
   copyFileSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -51,6 +56,16 @@ import type {
   RecentProject,
 } from "../../src/generated/bindings.ts";
 import { checkVideo, Faults } from "./check-video.ts";
+import {
+  answerQuestion,
+  checkQuestion,
+  countRefusals,
+  isRunning,
+  longestLimit,
+  pressTheX,
+  programsOf,
+  shareDone,
+} from "./closing.ts";
 import {
   clipName,
   footageAt,
@@ -99,6 +114,8 @@ const PROJECT = "Zoë at sea";
 const BROWSER_LIMIT_MS = 120_000;
 /** How long the app may go on after an edit before it dies. The plan asks for two seconds. */
 const BEFORE_THE_END_MS = 2000;
+/** How long the app may take to end while it exports. It gives a render 7 seconds to stop. */
+const CLOSE_LIMIT_MS = 15_000;
 const NEW_WORDS = "Forty minutes, and then land";
 /** What the window's log may say: Chrome asks each site for a small picture, and the app has none. */
 const EXPECTED_ERRORS = [/ 404 .*\/favicon\.ico$/];
@@ -124,6 +141,12 @@ interface Opened {
   answer(title: string, file: string): Promise<void>;
   /** Makes the window as large as the screen. */
   enlarge(): Promise<void>;
+  /** Presses the X of the window. */
+  pressTheX(): void;
+  /** Fails if the app has ended. */
+  checkRunning(): void;
+  /** Does what ends the app, and waits until it has ended. */
+  end(how: () => void | Promise<void>, limit?: number): Promise<void>;
   /** Ends only the app itself, as a crash does. */
   kill(): Promise<void>;
 }
@@ -137,20 +160,34 @@ async function withApp(work: (app: Opened) => Promise<void>): Promise<void> {
   >;
   const mistakes: string[] = [];
   /** Without the app, the window gets no answers any more. */
-  let isKilled = false;
+  let isEnding = false;
+  const id = () => onLinux?.id() ?? onWindows?.app.process.pid ?? 0;
+  const checkRunning = () => {
+    onWindows?.app.checkRunning();
+    if (onLinux && !isRunning(id())) throw new Error("The app has ended.");
+  };
+  const end: Opened["end"] = async (how, limit) => {
+    isEnding = true;
+    await how();
+    const hasEnded = () => (onWindows ? onWindows.app.hasEnded() : !isRunning(id()));
+    await until("The end of the app", hasEnded, limit);
+  };
   await withPage(async (page) => {
-    page.on("pageerror", (error) => mistakes.push(String(error)));
+    page.on("pageerror", (error) => {
+      if (!isEnding) mistakes.push(String(error));
+    });
     page.on("console", (message) => {
-      if (message.type() !== "error" || isKilled) return;
+      if (message.type() !== "error" || isEnding) return;
       const words = `${message.text()} ${message.location().url ?? ""}`;
       const isExpected = EXPECTED_ERRORS.some((one) => one.test(words));
       say(`The window's log has an error${isExpected ? ", as expected" : ""}: ${words}`);
       if (!isExpected) mistakes.push(words);
     });
-    const hand = new Hand(page, onWindows?.app.checkRunning);
+    const hand = new Hand(page, checkRunning);
     try {
       await work({
-        ...{ hand, page, appData },
+        ...{ hand, page, appData, checkRunning, end },
+        pressTheX: () => pressTheX(id()),
         command: (name, args) => command(page, name, args),
         answer: (title, file) => answerDialog(hand, title, file, onWindows?.app.process.pid),
         async enlarge() {
@@ -169,12 +206,7 @@ async function withApp(work: (app: Opened) => Promise<void>): Promise<void> {
           );
           say(`Width, height and scaling of the window: ${before}, and now ${await size()}`);
         },
-        async kill() {
-          isKilled = true;
-          if (!onWindows) return onLinux?.kill();
-          onWindows.app.process.kill();
-          await until("The end of the app", () => onWindows.app.hasEnded());
-        },
+        kill: () => end(() => void (onLinux ?? onWindows?.app.process)?.kill()),
       });
     } catch (error) {
       // After a crash that was meant, there is no window to look at.
@@ -704,10 +736,17 @@ const waitForNoLivePage = (hand: Hand) =>
     hand.page.evaluate(() => document.querySelector(".stage-picture iframe") === null),
   );
 
-async function exportVideo({ hand, answer }: Opened, file: string) {
+/** Starts an export, and waits until it is at work. */
+async function beginExport({ hand, answer }: Opened, file: string) {
   await hand.click("button", /^Export$/);
   await hand.click("button", /^Choose where to save$/);
   await answer("Export the video", file);
+  await hand.until("The export at work", async () =>
+    /Drawing the graphics|Putting the video together/.test(await hand.text("dialog")),
+  );
+}
+
+async function endOfExport({ hand }: Opened, file: string) {
   let told = "";
   const end = await hand.until(
     "The end of the export",
@@ -724,6 +763,73 @@ async function exportVideo({ hand, answer }: Opened, file: string) {
   if (!end.isReady) throw new Error(`The export failed. The window says: ${end.text}`);
   if (!end.text.includes(file)) throw new Error(`It was not saved as ${file}, but: ${end.text}`);
   await hand.click("dialog button", /^Close$/);
+}
+
+/**
+ * Presses the X twice while a video is being exported, and goes on working. An app whose window does
+ * not answer ends by itself some time after the second press, so there is a long wait after each.
+ */
+async function pressTheXAndGoOn({ hand, pressTheX, checkRunning }: Opened) {
+  const wait = longestLimit() + 2000;
+  const refusals = await countRefusals(hand);
+  const before = await shareDone(hand);
+  for (const time of [1, 2]) {
+    pressTheX();
+    await hand.until(`The app's answer to the X, time ${time}`, async () => {
+      return (await refusals()) === time;
+    });
+    await hand.until("The question", async () => {
+      await checkQuestion(hand);
+      return true;
+    });
+    say(`Pressed the X, time ${time}: the window asks about the export`);
+    await sleep(wait);
+    checkRunning();
+    await checkQuestion(hand);
+    say(`${wait / 1000} s later the app still runs, with one question`);
+  }
+  const after = await shareDone(hand);
+  faults.check(
+    after > before,
+    `the export went on behind the question, from ${percent(before)} to ${percent(after)}`,
+  );
+  await answerQuestion(hand, /^Go on working$/);
+  await hand.until("The end of the question", async () => {
+    const titles = await hand.names("dialog[open] h2");
+    return titles.join() === "Exporting the video";
+  });
+  say("Went on working");
+}
+
+/** Closes the app during an export all the same. No program and no file of it may be left. */
+async function closeAnyway(app: Opened) {
+  const { hand, appData } = app;
+  const files = () => readdirSync(place).toSorted().join(", ");
+  const programs = () => programsOf({ program, appData, home });
+  const before = files();
+  await beginExport(app, join(place, "Never finished.mp4"));
+  const running = await hand.until("A program of the export", () => {
+    const all = programs();
+    return all.some((one) => /ffmpeg|chrome/i.test(basename(one))) ? all : undefined;
+  });
+  const during = files();
+  say(`During the export these run: ${running.join(", ")}`);
+  faults.check(during !== before, `the unfinished video is in its folder: ${during}`);
+  app.pressTheX();
+  await hand.until("The question", async () => {
+    await checkQuestion(hand);
+    return true;
+  });
+  const clock = Date.now();
+  await app.end(() => answerQuestion(hand, /^Close anyway$/), CLOSE_LIMIT_MS);
+  say(`"Close anyway" ended the app in ${((Date.now() - clock) / 1000).toFixed(1)} s`);
+  let left = running;
+  await until("The end of its programs", () => {
+    left = programs();
+    return left.length === 0;
+  }).catch(() => {});
+  faults.check(left.length === 0, `these programs are left: ${left.join(", ") || "none"}`);
+  faults.check(files() === before, `these files are left: ${files()}`);
 }
 
 // ---- The test ----
@@ -805,7 +911,9 @@ async function test() {
     );
 
     const clock = Date.now();
-    await exportVideo(app, target);
+    await beginExport(app, target);
+    await pressTheXAndGoOn(app);
+    await endOfExport(app, target);
     say(
       `Exported in ${((Date.now() - clock) / 1000).toFixed(0)} s: ${statSync(target).size} bytes`,
     );
@@ -857,6 +965,7 @@ async function test() {
       "after the crash, a graphic over HDR footage",
     );
     compare([again], video);
+    await closeAnyway(app);
   });
 
   if (faults.all.length > 0) throw new Error(`Wrong:\n${faults.all.join("\n")}`);
@@ -888,5 +997,5 @@ try {
   }
 }
 say(
-  `The whole app works${isLinux ? "" : ", from its downloads on"}: to the video, and through a crash.`,
+  `The whole app works${isLinux ? "" : ", from its downloads on"}: to the video, through a crash, and closed during an export.`,
 );
