@@ -148,4 +148,4 @@ The window can call only what steps 3 and 4 name. Tests fail if the places disag
 
 ## Who may call them
 
-Only the app's own window. A graphic's preview runs in a sandboxed frame on an address of its own and must not be able to reach any command, because graphics may be written by an AI tool or come from a stranger. That still has to be [proved in WebView2](../notes/for-phase-1.md), with the [safety test](engine-interface.md#the-sandbox).
+Only the app's own window. A graphic's preview runs in a sandboxed frame on an address of its own and must not be able to reach any command, because graphics may be written by an AI tool or come from a stranger. `packages/preview-clock/safety/window.ts` tries that in the built app on Windows, each time GitHub builds it.

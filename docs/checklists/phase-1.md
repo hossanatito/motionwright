@@ -4,7 +4,7 @@ The first MotionWright that makes a video. You make one from your own footage, t
 
 ## 1. Before you start
 
-- [ ] About 10 minutes of your own footage is on the laptop: a video that your phone recorded itself, as it left the phone, and a second video.
+- [ ] Two or three short videos of your own are on the laptop, three minutes in all at most. At least one is as it left the phone that recorded it.
 - [ ] Beside them lie a song or a recorded voice, and a photo as JPEG or PNG. Photos that end in `.heic`, as many iPhones make them, are refused for now. The app says what to do instead.
 - [ ] The laptop is plugged in and the sound is on.
 
