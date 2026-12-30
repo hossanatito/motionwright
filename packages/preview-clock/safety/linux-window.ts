@@ -106,6 +106,8 @@ async function startApp(program: string, home: string) {
   }
   return {
     stop,
+    /** Ends it at once, as a crash does. */
+    kill: () => process.kill(Number(app), "SIGKILL"),
     words: () => output,
     go: (url: string) => call("POST", `${session}/url`, { url }),
     /** Runs a function in the app's own window. */
@@ -265,9 +267,16 @@ async function answerInside(browser: Browser, app: RealApp, key: string, preview
   await session.send("Fetch.enable", { patterns });
 }
 
-/** The counterpart of `openApp` in real-window.ts. */
-export function openAppOnLinux(program: string, { netLog }: { netLog?: string } = {}) {
-  const home = mkdtempSync(join(tmpdir(), "mw-home-"));
+/**
+ * The counterpart of `openApp` in real-window.ts. `home` is the user's own folder. Without one, it is
+ * a new one that is deleted at the end.
+ */
+export function openAppOnLinux(
+  program: string,
+  { netLog, home: given }: { netLog?: string; home?: string } = {},
+) {
+  const home = given ?? mkdtempSync(join(tmpdir(), "mw-home-"));
+  let kill = () => {};
   const appData = join(home, "data", "org.motionwright.desktop");
   const command = async <T>(page: Page, name: string, args: object = {}): Promise<T> =>
     (await page.evaluate(
@@ -289,6 +298,7 @@ export function openAppOnLinux(program: string, { netLog }: { netLog?: string } 
     try {
       app = await startApp(program, home);
       const real = app;
+      kill = real.kill;
       // Its own screens would open the project too. What stays is a page without any.
       await app.go(`${LINUX_APP}/${firstStyle()}`);
       const previewPort = Number(readFileSync(join(appData, "preview-port"), "utf8"));
@@ -325,11 +335,11 @@ export function openAppOnLinux(program: string, { netLog }: { netLog?: string } 
       await passingOn?.catch(() => {});
       await browser?.close();
       await app?.stop();
-      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      if (!given) rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }
   }
 
-  return { appData, command, withPage };
+  return { appData, command, withPage, kill: () => kill() };
 }
 
 /** A style of the app's screens, by its path. */
