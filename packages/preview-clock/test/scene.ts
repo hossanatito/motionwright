@@ -54,8 +54,8 @@ const SLOW_LIMIT_SECONDS = 4;
 /** On GitHub's Windows and Linux machines what users are promised is always asked for in full. */
 const IS_ALWAYS_STRICT = Boolean(process.env.CI) && process.platform !== "darwin";
 
-/** Whether the computer kept up with the preview while these samples were taken. */
-export function keptUp(samples: readonly { at: number }[]): boolean {
+/** For how much of the time the window was drawn too seldom, from 0 to 1. */
+export function slowShare(samples: readonly { at: number }[]): number {
   const [first, last] = [samples[0], samples.at(-1)];
   if (!first || !last) throw new Error("The stage did not play.");
   let late = 0;
@@ -64,8 +64,16 @@ export function keptUp(samples: readonly { at: number }[]): boolean {
     if (at - before > 1000 / ENOUGH_HZ) late += at - before;
     before = at;
   }
-  const share = late / (last.at - first.at);
-  if (IS_ALWAYS_STRICT || share < SLOW_SHARE) return true;
+  return late / (last.at - first.at);
+}
+
+/**
+ * Whether the computer kept up with the preview while these samples were taken: it may be drawn too
+ * seldom for less than this share of the time.
+ */
+export function keptUp(samples: readonly { at: number }[], most = SLOW_SHARE): boolean {
+  const share = slowShare(samples);
+  if (IS_ALWAYS_STRICT || share < most) return true;
   const percent = Math.round(share * 100);
   console.warn(`This computer drew too slowly ${percent}% of the time, so less is asked of it.`);
   return false;
