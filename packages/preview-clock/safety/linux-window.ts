@@ -95,6 +95,7 @@ async function startApp(program: string, home: string) {
   }
   return {
     stop,
+    id: Number(app),
     /** Ends it at once, as a crash does. */
     kill: () => process.kill(Number(app), "SIGKILL"),
     words: () => output,
@@ -251,6 +252,7 @@ export function openAppOnLinux(
   { netLog, home: given }: { netLog?: string; home?: string } = {},
 ) {
   const home = given ?? mkdtempSync(join(tmpdir(), "mw-home-"));
+  let id = 0;
   let kill = () => {};
   const appData = join(home, "data", "org.motionwright.desktop");
   const command = async <T>(page: Page, name: string, args: object = {}): Promise<T> =>
@@ -273,6 +275,7 @@ export function openAppOnLinux(
     try {
       app = await startApp(program, home);
       const real = app;
+      id = real.id;
       kill = real.kill;
       // Its own screens would open the project too. A style is a page without any, and without a
       // policy, so it may ask the app for its pages.
@@ -320,5 +323,10 @@ export function openAppOnLinux(
     }
   }
 
-  return { appData, command, withPage, kill: () => kill() };
+  return {
+    ...{ appData, command, withPage },
+    /** The number of its process, and 0 before it has started. */
+    id: () => id,
+    kill: () => kill(),
+  };
 }
