@@ -117,10 +117,10 @@ impl PreviewServer {
     /// Nothing else in the window needs a network. The policy that each preview comes with is not
     /// enough: see `docs/agreements/engine-interface.md`.
     pub fn close_off(&self, config: &mut Config, is_dev: bool) {
-        if let (Some(origin), Some(Csp::DirectiveMap(policy))) =
-            (self.origin(), &mut config.app.security.csp)
+        if let (Some(frames), Some(Csp::DirectiveMap(policy))) =
+            (self.frames(), &mut config.app.security.csp)
         {
-            let frames = CspDirectiveSources::Inline(origin);
+            let frames = CspDirectiveSources::Inline(frames);
             policy.insert("frame-src".into(), frames);
         }
         let dev_url = config.build.dev_url.as_ref().filter(|_| is_dev);
@@ -129,6 +129,12 @@ impl PreviewServer {
         for window in &mut config.app.windows {
             window.additional_browser_args = Some(args.clone());
         }
+    }
+
+    /// The previews' addresses, for the window's policy: such as `http://*.localhost:50123`.
+    fn frames(&self) -> Option<String> {
+        let port = self.port.ok()?;
+        Some(format!("http://*.localhost:{port}"))
     }
 
     /// Such as `http://127.0.0.1:50123`. Nothing if there is no server.
@@ -678,8 +684,8 @@ mod tests {
         let mut closed_off = config.clone();
         server.close_off(&mut closed_off, false);
         let security = serde_json::to_value(&closed_off.app.security).unwrap();
-        let origin = format!("http://127.0.0.1:{port}");
-        assert_eq!(security["csp"]["frame-src"], origin.as_str());
+        let frames = format!("http://*.localhost:{port}");
+        assert_eq!(security["csp"]["frame-src"], frames.as_str());
         assert_eq!(security["csp"]["default-src"], "'self'");
 
         let args = closed_off.app.windows[0]
@@ -688,9 +694,12 @@ mod tests {
             .unwrap();
         for arg in [
             "--proxy-server=http://127.0.0.1:9".to_owned(),
-            format!("--proxy-bypass-list=<-loopback>;127.0.0.1:{port}"),
+            format!("--proxy-bypass-list=<-loopback>;*.localhost:{port}"),
             "--webrtc-ip-handling-policy=disable_non_proxied_udp".into(),
-            r#"--host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE 127.0.0.1""#.into(),
+            format!(
+                "--host-resolver-rules=\"MAP *.localhost:{port} 127.0.0.1:{port}, \
+                 MAP * ~NOTFOUND, EXCLUDE 127.0.0.1\""
+            ),
         ] {
             assert!(
                 format!("{args} ").contains(&format!("{arg} ")),
@@ -705,7 +714,7 @@ mod tests {
             .clone()
             .unwrap();
         assert!(
-            args.contains(&format!(";127.0.0.1:{port};localhost:1420 ")),
+            args.contains(&format!(";*.localhost:{port};localhost:1420 ")),
             "{args}"
         );
         assert!(
