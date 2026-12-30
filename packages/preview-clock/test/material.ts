@@ -154,6 +154,10 @@ export async function makePage(
   }
   // For a test that has to say why it failed.
   addEventListener("message", ({ data }) => parent.postMessage({ heard: data?.frame }, "*"));
+  // As if the computer held up its process for so long.
+  addEventListener("message", ({ data }) => {
+    for (const end = performance.now() + (data?.nap ?? 0); performance.now() < end; );
+  });
   followHost({
     length: ${look.seconds * look.framesPerSecond},
     showFrame(frame) {

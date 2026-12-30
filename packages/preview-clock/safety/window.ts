@@ -294,13 +294,20 @@ async function test(page: Page, browser: Browser): Promise<boolean> {
 
 /**
  * Runs in every page before its own scripts. A graphic hangs once it is at rest at its first frame. It
- * owes the stage nothing then, so nobody notices. It tells the window before.
+ * owes the stage nothing then, so nobody notices. It tells the window before. No render can be played, or
+ * it would take the place of a page that has not had its second try yet.
  */
 function hangOnceDrawn() {
   if (window === top) {
     addEventListener("message", ({ data }) => {
       if (data === "hangs") document.documentElement.dataset.hangs = "yes";
     });
+    const video = HTMLMediaElement.prototype;
+    const src = Object.getOwnPropertyDescriptor(video, "src") as PropertyDescriptor;
+    const set = function (this: HTMLMediaElement, url: string) {
+      src.set?.call(this, url.endsWith(".webm") ? "data:," : url);
+    };
+    Object.defineProperty(video, "src", { ...src, set });
     return;
   }
   let rest: ReturnType<typeof setTimeout> | undefined;
@@ -325,8 +332,7 @@ async function checkStage(page: Page, browser: Browser): Promise<void> {
   // The window's own process has work to do, too. No other has done as much by now.
   const [[own = 0] = []] = [...(await renderers(session))].sort(([, a], [, b]) => b - a);
   const known = new Set([own]);
-  const letHang = async () => {
-    await addTitle(app);
+  const seeItHang = async () => {
     await until("A graphic that hangs", () =>
       page.evaluate(() => {
         const { dataset } = document.documentElement;
@@ -341,14 +347,22 @@ async function checkStage(page: Page, browser: Browser): Promise<void> {
     known.add(id);
     return [id, use] as const;
   };
-  const [stopped, itsUse] = await letHang();
+  const letHang = async () => {
+    await addTitle(app);
+    return seeItHang();
+  };
+  const [first, firstUse] = await letHang();
+  // It is late, and loaded once more. The second one draws that frame, and then hangs, too.
+  await page.keyboard.press("ArrowRight");
+  const [second, secondUse] = await seeItHang();
   await page.keyboard.press("ArrowRight");
   await until("The end of a graphic that hangs", () =>
     app.evaluate(
       `document.querySelector(".stage-picture").innerText.includes("This graphic has stopped.")`,
     ),
   );
-  await checkEnded(stopped, itsUse, "The stage gave up a graphic that hung");
+  await checkEnded(first, firstUse, "The stage loaded a graphic that hung once more");
+  await checkEnded(second, secondUse, "The stage gave up a graphic that hung");
   const leave = async () => {
     await click(app, "button", "Project");
     await click(app, "[role=menuitem]", "All projects");

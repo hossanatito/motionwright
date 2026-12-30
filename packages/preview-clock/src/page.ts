@@ -39,6 +39,8 @@ export class GraphicPage {
   /** Nothing before it is loaded, and once it was given up. */
   #loaded: { frame: HTMLIFrameElement; connection: ReturnType<typeof connectPreview> } | undefined;
   isLeaving = false;
+  /** Why it was given up, if it is loaded once more when it is gone. It keeps its place meanwhile. */
+  #firstEnd: string | undefined;
   #startedAt = performance.now();
   /** How many frames the page has, once it is ready. */
   #length: number | undefined;
@@ -115,6 +117,7 @@ export class GraphicPage {
         this.#shown = shown;
         const isLast = shown === this.#clamp(this.#asked);
         this.#waitingSince = isLast ? undefined : performance.now();
+        if (isLast) this.#around.stopped.answered(this.url, performance.now());
         if (isFirst || this.isShown) onChange();
       },
       onProblem: (message) => {
@@ -135,7 +138,8 @@ export class GraphicPage {
 
   /**
    * Gives the page up if it owes an answer for too long, also if it is only near the playhead: one that
-   * never ends drawing keeps a part of the processor busy. Call it only while the window is drawn.
+   * never ends drawing keeps a part of the processor busy. The first time it is loaded once more, in case
+   * the computer held it up. Call it only while the window is drawn.
    */
   check(now: number): void {
     if (this.#isInTheWay(now)) {
@@ -145,8 +149,17 @@ export class GraphicPage {
     }
     const reason = this.#lateness(now);
     if (reason === undefined) return;
-    this.#around.hosts.spoil(this.url, this.url);
+    if (this.#around.stopped.mayTryAgain(this.url, now)) {
+      this.#unload(reason);
+      this.#around.onChange();
+      return;
+    }
     this.#unload();
+    this.#giveUp(reason);
+  }
+
+  #giveUp(reason: string): void {
+    this.#around.hosts.spoil(this.url, this.url);
     this.#end = reason;
     this.#around.stopped.add(this.url, reason);
     this.#around.onChange();
@@ -158,8 +171,9 @@ export class GraphicPage {
     this.#around.onChange();
   }
 
-  #unload(): void {
+  #unload(firstEnd?: string): void {
     clearTimeout(this.#wait);
+    this.#firstEnd = firstEnd;
     this.#shown = undefined;
     if (this.isLeaving) return;
     const { hosts, refresh } = this.#around;
@@ -174,9 +188,22 @@ export class GraphicPage {
     const isWell = this.#length !== undefined && this.#waitingSince === undefined;
     leave(frame, refresh.slowness, (isEmpty) => {
       this.isLeaving = false;
-      if (!isEmpty) hosts.spoil(this.url);
       hosts.left(this, performance.now(), isWell);
+      if (this.#firstEnd !== undefined && isEmpty) this.#tryAgain();
+      // Without an empty page its process may go on, and would get the new page, too.
+      else if (this.#firstEnd !== undefined) this.#giveUp(this.#firstEnd);
+      else if (!isEmpty) hosts.spoil(this.url);
     });
+  }
+
+  #tryAgain(): void {
+    this.#length = undefined;
+    this.#waitingSince = undefined;
+    this.#said = undefined;
+    this.#hasSpoken = false;
+    this.#emptySince = performance.now();
+    this.#around.hosts.take(this);
+    this.#loadInTurn();
   }
 
   /** It has not been given up, so it has a process or will have one. */

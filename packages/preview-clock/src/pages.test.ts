@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from "vitest";
-import { type Candidate, chooseLive, Hosts } from "./pages.ts";
+import { type Candidate, chooseLive, Hosts, StoppedPages } from "./pages.ts";
 
 const one = (name: string, more: Partial<Candidate> = {}) => ({
   ...{ name, isCovered: false, hasPage: false, wait: 0 },
@@ -26,6 +26,28 @@ describe("which graphics are live", () => {
   test("of those that are near, the one that comes first, whether its page is there or not", () => {
     const far = one("far", { hasPage: true, wait: 60 });
     expect(names([far, one("soon", { wait: 5 })], 1)).toEqual(["soon"]);
+  });
+});
+
+describe("a page that was too late", () => {
+  const minute = 60_000;
+
+  test("has one more try, however long that takes", () => {
+    const stopped = new StoppedPages();
+    expect(stopped.mayTryAgain("one", 0)).toBe(true);
+    expect(stopped.mayTryAgain("two", 0)).toBe(true);
+    expect(stopped.mayTryAgain("one", 60 * minute)).toBe(false);
+  });
+
+  test("has another one after it has answered for five minutes", () => {
+    const stopped = new StoppedPages();
+    stopped.answered("one", 0);
+    expect(stopped.mayTryAgain("one", minute)).toBe(true);
+    stopped.answered("one", 2 * minute);
+    stopped.answered("one", 6 * minute);
+    expect(stopped.mayTryAgain("one", 8 * minute)).toBe(true);
+    stopped.answered("one", 9 * minute);
+    expect(stopped.mayTryAgain("one", 13 * minute)).toBe(false);
   });
 });
 
