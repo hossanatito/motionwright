@@ -58,7 +58,10 @@ test("fills the folder with the plugin, the fonts and all their licences", async
   }
 
   const plugin = join(runtime, "node_modules/@motionwright/engine-hyperframes");
-  for (const list of ["licences.json", "font-licences.json"]) {
-    expect(JSON.parse(await readFile(join(plugin, list), "utf8")).length, list).toBeGreaterThan(7);
+  // The first is for the notices alone, and stays out of the installer.
+  const kept = join(root, "apps/desktop/node_modules/.notices/engine-licences.json");
+  for (const list of [kept, join(plugin, "font-licences.json")]) {
+    expect(JSON.parse(await readFile(list, "utf8")).length, list).toBeGreaterThan(7);
   }
+  expect(await readdir(plugin)).not.toContain("licences.json");
 }, 60_000);

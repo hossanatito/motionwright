@@ -40,5 +40,9 @@
   "LicenseRef-NSIS": {
     "note": "The installer's own terms: zlib, bzip2, and for LZMA the Common Public License 1.0 with an exception for installers.",
     "only": ["NSIS"]
+  },
+  "CC0-1.0": {
+    "note": "Given up to the public domain. Its text is all that dunce shows; its other choices are allowed too.",
+    "only": ["dunce"]
   }
 }

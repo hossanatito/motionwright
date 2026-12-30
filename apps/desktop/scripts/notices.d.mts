@@ -52,6 +52,12 @@ export function fontComponents(given: {
   runtimeFonts: string;
   allowed: Licences;
 }): Promise<Found>;
+export function sortCrates(
+  tree: string,
+  packages: { name: string; version: string; source: string | null; manifest_path: string }[],
+  repo: string,
+): { crates: object[]; problems: string[] };
+export function unknownFiles(desktop: string, runtime: string): Promise<string[]>;
 export function writeNotices(
   given: Found & {
     file: string;

@@ -10,7 +10,9 @@ import {
   engineComponents,
   fontComponents,
   isAllowed,
+  sortCrates,
   stdComponents,
+  unknownFiles,
   writeNotices,
 } from "./notices.mjs";
 import { recordBundle } from "./record-bundle.mjs";
@@ -240,4 +242,88 @@ test("a text that the engine's build had to make up does not count as the packag
   const helped = await engineComponents(given);
   expect(helped.problems).toEqual([]);
   expect(helped.components[0]?.texts).toEqual([words("Jo").trim()]);
+});
+
+// ---- What lands in the installer ----
+
+const ENGINE = "src-tauri/resources/runtime/node_modules/@motionwright/engine-hyperframes";
+const tauri = {
+  bundle: {
+    resources: { "resources/runtime/": "runtime/", "../../../LICENSE": "LICENSE.txt" },
+    windows: { nsis: { installMode: "currentUser" } },
+  },
+};
+
+/** What `unknownFiles` says of a desktop folder that holds what the app's does, and `more`. */
+async function installed(more: Record<string, string> = {}) {
+  const files: Record<string, string> = {
+    "src-tauri/tauri.conf.json": JSON.stringify(tauri),
+    "src/fonts.css": 'a { src: url("/fonts/ibm-plex-sans/latin-400.woff2"); }',
+    "public/icons/down.svg": "",
+    "public/fonts/ibm-plex-sans/LICENSE.txt": "",
+    "public/fonts/ibm-plex-sans/latin-400.woff2": "",
+    "src-tauri/resources/runtime/helper.mjs": "",
+    "src-tauri/resources/runtime/node.exe": "",
+    "src-tauri/resources/runtime/node-LICENSE.txt": "",
+    "src-tauri/resources/runtime/fonts/fonts.css":
+      '@font-face { src: url("cairo/arabic.woff2"); } @font-face { src: url("figtree/latin.woff2"); }',
+    "src-tauri/resources/runtime/fonts/cairo/LICENSE.txt": "",
+    "src-tauri/resources/runtime/fonts/cairo/arabic.woff2": "",
+    "src-tauri/resources/runtime/fonts/figtree/LICENSE.txt": "",
+    "src-tauri/resources/runtime/fonts/figtree/latin.woff2": "",
+    [`${ENGINE}/package.json`]: "{}",
+    [`${ENGINE}/font-licences.json`]: "[]",
+    [`${ENGINE}/lib/index.js`]: "",
+    [`${ENGINE}/assets/hyperframes.js`]: "",
+    [`${ENGINE}/templates/end-card/index.html`]: "",
+    ...more,
+  };
+  for (const [file, text] of Object.entries(files)) await put(`desktop/${file}`, text);
+  const desktop = join(root, "desktop");
+  return unknownFiles(desktop, join(desktop, "src-tauri/resources/runtime"));
+}
+
+test("what the app really puts into the installer is known", async () => {
+  expect(await installed()).toEqual([]);
+});
+
+test.each([
+  ["a library in the engine's folder", `${ENGINE}/assets/gsap.min.js`],
+  ["a library in the window's public folder", "public/lib/thing.js"],
+  ["a loose font", "src-tauri/resources/runtime/fonts/loose.woff2"],
+  ["an extra font in a known family", "src-tauri/resources/runtime/fonts/figtree/other.woff2"],
+  ["an extra font of the window", "public/fonts/ibm-plex-sans/other.woff2"],
+  ["a file beside the runtime folder", "src-tauri/resources/thing.dll"],
+  ["the engine's own list of licences", `${ENGINE}/licences.json`],
+  ["settings for Windows alone", "src-tauri/tauri.windows.conf.json"],
+])("%s stops the build", async (_case, file) => {
+  expect(await installed({ [file]: "{}" })).toEqual([
+    expect.stringContaining(file.split("/").at(-1) as string),
+  ]);
+});
+
+test("a Tauri setting that adds to the installer stops the build", async () => {
+  const bundle = { ...tauri.bundle, windows: { webviewInstallMode: { type: "offlineInstaller" } } };
+  const more = { "src-tauri/tauri.conf.json": JSON.stringify({ bundle }) };
+  expect(await installed(more)).toEqual([expect.stringContaining("webviewInstallMode")]);
+});
+
+test("a licence text that is empty is no licence text", async () => {
+  const entry = { name: "hollow", version: "1.0.0", license: "MIT", text: "" };
+  const { problems } = await engineComponents({ ...NONE, list: [entry] });
+  expect(problems).toEqual(["hollow 1.0.0 comes with no licence text"]);
+});
+
+test("a crate copied in by path is not taken for the app's own", () => {
+  const made = (name: string, folder: string) => ({
+    name,
+    version: "1.0.0",
+    source: null,
+    manifest_path: join(root, folder, "Cargo.toml"),
+  });
+  const packages = [made("mw-own", "crates/mw-own"), made("copied", "vendor/copied")];
+  const tree = "mw-own v1.0.0 (/x)|Apache-2.0\ncopied v1.0.0 (/y)|MIT\n";
+  const { crates, problems } = sortCrates(tree, packages, root);
+  expect(crates).toEqual([]);
+  expect(problems).toEqual([expect.stringContaining("copied 1.0.0")]);
 });

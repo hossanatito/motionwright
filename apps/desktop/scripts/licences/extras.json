@@ -12,12 +12,13 @@
   {
     "group": "The installer",
     "name": "NSIS",
-    "version": "3.11",
+    "version": "3.13",
     "license": "LicenseRef-NSIS",
     "with": "@tauri-apps/cli",
     "withVersion": "2.13.1",
     "files": ["nsis.txt"],
-    "source": "https://github.com/kichik/nsis/tree/v311"
+    "source": "https://github.com/kichik/nsis/tree/v313",
+    "note": "The installer is made with it. @tauri-apps/cli 2.13.1 fetches this version, unless an NSIS is already on the PATH of the computer that builds."
   },
   {
     "group": "The installer",

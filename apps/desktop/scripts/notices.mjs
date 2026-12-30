@@ -8,7 +8,8 @@
 // - the Rust standard library: the libraries Rust has for Windows, and Rust's own notices;
 // - the window: the modules that vite put into its bundle (record-bundle.mjs);
 // - the helper: the files that esbuild put into its bundle;
-// - the video engine and its fonts: licences.json and font-licences.json, written when it is built;
+// - the video engine and its fonts: licences.json and font-licences.json, written when it is built
+//   (prepare-runtime keeps the first out of the installer);
 // - the window's font, Node, and what licences/extras.json adds.
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -90,7 +91,9 @@ export function isAllowed(expression, name, allowed) {
 /** What is wrong with a component, as sentences. */
 function judge({ name, version, license, texts }, allowed) {
   const problems = [];
-  if (texts.length === 0) problems.push(`${name} ${version} comes with no licence text`);
+  // A file that only names a licence, or an empty one, is no text.
+  if (!texts.some((text) => text.length > 200))
+    problems.push(`${name} ${version} comes with no licence text`);
   if (!isAllowed(license, name, allowed)) {
     const under = license || "no licence that it names";
     problems.push(
@@ -151,7 +154,7 @@ export async function crateComponents({ crates, allowed, borrowed, texts = LICEN
 }
 
 /**
- * What the video engine's own build listed, in licences.json. Where a package had no licence file,
+ * What the video engine's own build listed, in its licences.json. Where a package had no licence file,
  * that build put a text together and marked it `composed`; such a text does not count here.
  */
 export async function engineComponents({ list, allowed, borrowed, texts = LICENCES }) {
@@ -385,9 +388,10 @@ function render(components) {
       if (!texts.has(text)) texts.set(text, texts.size + 1);
       return texts.get(text);
     });
-    const { name, version, license, source, from } = component;
+    const { name, version, license, source, from, note } = component;
     lines.push(`${name} ${version} | ${license} | text ${numbers.join(", ")}`);
     if (source) lines.push(`  Source: ${source}`);
+    if (note) lines.push(`  ${note}`);
     if (from) lines.push(`  It has no licence file of its own. The text is from ${from}`);
   }
   lines.push("", "PART 2: LICENCE TEXTS");
@@ -410,27 +414,104 @@ export async function writeNotices({ file, components, problems }) {
   await writeFile(file, render(components));
 }
 
-/** What tauri.conf.json and the runtime folder put into the installer. Anything new is unlisted. */
-async function unknownFiles(desktop, runtime) {
+/** What may be in the folder `resources`, all of which is installed, besides the fonts. */
+const RESOURCES = [
+  /^runtime\/(THIRD-PARTY-NOTICES\.txt|helper\.mjs|node|node\.exe|node-LICENSE\.txt)$/,
+  /^runtime\/fonts\/fonts\.css$/,
+  new RegExp(
+    "^runtime/node_modules/@motionwright/engine-hyperframes/" +
+      "(package\\.json|font-licences\\.json|lib/index\\.js|templates/[a-z-]+/index\\.html|" +
+      "assets/(follow-page|hyperframes|preview|start)\\.js)$",
+  ),
+];
+/** What may be in the window's `public` folder, which is copied whole, besides its font. */
+const PUBLIC = [/^icons\/down\.svg$/];
+/** The settings of tauri.conf.json's `bundle` that have been looked at: others can add files. */
+const SETTINGS = {
+  bundle: ["active", "targets", "publisher", "copyright", "icon", "resources", "windows"],
+  "bundle.windows": ["nsis"],
+  "bundle.windows.nsis": ["installMode"],
+};
+
+/** The files that a font list such as fonts.css names, starting from `from`. */
+const namedIn = (css, from = "") =>
+  [...css.matchAll(/url\("([^"]+)"\)/g)].map(([, file]) => file.replace(from, ""));
+
+/** Every file under a folder, as a path from it. */
+async function filesIn(folder) {
+  if (!existsSync(folder)) return [];
+  const found = await readdir(folder, { recursive: true, withFileTypes: true });
+  return found
+    .filter((entry) => !entry.isDirectory())
+    .map((entry) => relative(folder, join(entry.parentPath, entry.name)).replaceAll("\\", "/"))
+    .sort(byName);
+}
+
+/**
+ * Whatever would be installed and is not known, at any depth, and each setting that could add to
+ * the installer. `runtime` is `resources/runtime` of the desktop app.
+ */
+export async function unknownFiles(desktop, runtime) {
   const problems = [];
+  const unknown = (file) =>
+    problems.push(`${file} would be in the installer, and scripts/notices.mjs does not know it`);
+
+  for (const name of [
+    "tauri.windows.conf.json",
+    "tauri.windows.conf.json5",
+    "Tauri.windows.toml",
+  ]) {
+    if (existsSync(join(desktop, "src-tauri", name))) unknown(`What src-tauri/${name} adds`);
+  }
   const { bundle } = await readJson(join(desktop, "src-tauri/tauri.conf.json"));
-  const resources = Object.keys(bundle.resources).join(", ");
-  if (resources !== "resources/runtime/, ../../../LICENSE" || bundle.externalBin) {
-    problems.push(`tauri.conf.json ships something new: add it to scripts/notices.mjs`);
+  const parts = [bundle, bundle.windows, bundle.windows?.nsis];
+  for (const [index, [place, known]] of Object.entries(SETTINGS).entries()) {
+    for (const key of Object.keys(parts[index] ?? {}).filter((key) => !known.includes(key))) {
+      unknown(`What ${place}.${key} in tauri.conf.json adds`);
+    }
   }
-  const known = [
-    ...["THIRD-PARTY-NOTICES.txt", "fonts", "helper.mjs", "node_modules"],
-    ...["node", "node.exe", "node-LICENSE.txt"],
-  ];
-  for (const { name } of await entries(runtime)) {
-    if (!known.includes(name)) problems.push(`runtime/${name} is not in scripts/notices.mjs`);
+  if (Object.keys(bundle.resources).join(", ") !== "resources/runtime/, ../../../LICENSE") {
+    unknown("A new entry of bundle.resources in tauri.conf.json");
   }
-  const scoped = await readdir(join(runtime, "node_modules/@motionwright"));
-  const top = await readdir(join(runtime, "node_modules"));
-  if (top.join() !== "@motionwright" || scoped.join() !== "engine-hyperframes") {
-    problems.push("runtime/node_modules holds a package that scripts/notices.mjs does not know");
+
+  const graphics = join(runtime, "fonts/fonts.css");
+  const families = existsSync(graphics) ? namedIn(await readFile(graphics, "utf8")) : [];
+  const fonts = new Set(families.flatMap((file) => [file, `${file.split("/")[0]}/LICENSE.txt`]));
+  const resources = dirname(runtime);
+  for (const file of await filesIn(resources)) {
+    const isFont = file.startsWith("runtime/fonts/") && fonts.has(file.slice(14));
+    if (!isFont && !RESOURCES.some((known) => known.test(file))) unknown(`resources/${file}`);
+  }
+
+  const css = await readFile(join(desktop, "src/fonts.css"), "utf8");
+  const own = new Set([...namedIn(css, "/"), "fonts/ibm-plex-sans/LICENSE.txt"]);
+  for (const file of await filesIn(join(desktop, "public"))) {
+    if (!own.has(file) && !PUBLIC.some((known) => known.test(file))) unknown(`public/${file}`);
   }
   return problems;
+}
+
+/**
+ * The crates of the lines of `cargo tree` that others made. `packages` are cargo's own account of
+ * them. One that is from no registry is the app's own only if it lies in `crates/` or `apps/`.
+ */
+export function sortCrates(tree, packages, repo) {
+  const known = new Map(packages.map((one) => [`${one.name} v${one.version}`, one]));
+  const crates = new Map();
+  const problems = [];
+  for (const line of tree.split("\n").filter(Boolean)) {
+    const [place, license] = line.replace(" (*)", "").split("|");
+    const id = place.split(" ").slice(0, 2).join(" ");
+    const found = known.get(id);
+    if (!found) throw new Error(`cargo metadata does not know ${id}`);
+    const { name, version, source, manifest_path } = found;
+    const folder = dirname(manifest_path);
+    if (source) crates.set(id, { name, version, license, folder });
+    else if (!/^(crates|apps)\//.test(relative(repo, folder).replaceAll("\\", "/"))) {
+      problems.push(`${name} ${version} is from no registry and is not the app's own: ${folder}`);
+    }
+  }
+  return { crates: [...crates.values()], problems: [...new Set(problems)] };
 }
 
 function rustCrates(repo) {
@@ -448,19 +529,7 @@ function rustCrates(repo) {
   const { packages } = JSON.parse(
     cargo("metadata", "--format-version", "1", "--filter-platform", TARGET),
   );
-  const known = new Map(packages.map((one) => [`${one.name} v${one.version}`, one]));
-  const crates = new Map();
-  for (const line of tree.split("\n").filter(Boolean)) {
-    const [place, license] = line.replace(" (*)", "").split("|");
-    const id = place.split(" ").slice(0, 2).join(" ");
-    const found = known.get(id);
-    if (!found) throw new Error(`cargo metadata does not know ${id}`);
-    // The app's own have no source.
-    if (!found.source) continue;
-    const { name, version, manifest_path } = found;
-    crates.set(id, { name, version, license, folder: dirname(manifest_path) });
-  }
-  return [...crates.values()];
+  return sortCrates(tree, packages, repo);
 }
 
 export async function writeInstallerNotices() {
@@ -491,7 +560,8 @@ export async function writeInstallerNotices() {
     problems.push(...result.problems);
   };
 
-  const crates = rustCrates(repo);
+  const { crates, problems: strangers } = rustCrates(repo);
+  problems.push(...strangers);
   add(await crateComponents({ ...given, crates }));
   const rustc = (...args) => execFileSync("rustc", args, { cwd: repo, encoding: "utf8" }).trim();
   const version = rustc("--version").split(" ")[1];
@@ -523,7 +593,8 @@ export async function writeInstallerNotices() {
   );
 
   const prepare = "pnpm prepare-runtime writes it.";
-  const list = await needed(join(plugin, "licences.json"), prepare);
+  const kept = join(desktop, "node_modules/.notices/engine-licences.json");
+  const list = await needed(kept, prepare);
   add(await engineComponents({ ...given, list }));
   add(
     await fontComponents({
@@ -557,7 +628,7 @@ export async function writeInstallerNotices() {
   };
   for (const { name: crate, version } of crates) tools[crate] = version;
   for (const extra of await readJson(join(LICENCES, "extras.json"))) {
-    const { group, name, version, license, source } = extra;
+    const { group, name, version, license, source, note } = extra;
     if (tools[extra.with] !== extra.withVersion) {
       problems.push(
         `${extra.with} is not version ${extra.withVersion} any more: look again at ${name}`,
@@ -566,7 +637,7 @@ export async function writeInstallerNotices() {
     }
     const texts = [];
     for (const one of extra.files) texts.push(await readText(join(LICENCES, one)));
-    const component = { group, name, version, license, source, texts };
+    const component = { group, name, version, license, source, note, texts };
     components.push(component);
     problems.push(...judge(component, allowed));
   }
