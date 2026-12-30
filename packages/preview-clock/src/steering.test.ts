@@ -491,6 +491,20 @@ describe("the rescue of a video that jumps cannot get going", () => {
     expect(lostUntil).toBeLessThan(31);
   });
 
+  test("does not count the time in which nothing could play, but never waits for the future", () => {
+    const rescue = new Rescue();
+    rescue.begin(0);
+    // From 2 to 32 seconds nobody could see the window.
+    rescue.skip(30_000, 32_000);
+    expect(rescue.mustRenew(34_900)).toBe(false);
+    expect(rescue.mustRenew(35_100)).toBe(true);
+    // From 40 to 70, and at 65 the next clip began.
+    rescue.begin(65_000);
+    rescue.skip(30_000, 70_000);
+    expect(rescue.mustRenew(74_900)).toBe(false);
+    expect(rescue.mustRenew(75_100)).toBe(true);
+  });
+
   test("comes later on a slow computer, where frames only take longer", () => {
     const rescue = new Rescue();
     rescue.begin(0);

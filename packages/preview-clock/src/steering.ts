@@ -326,10 +326,13 @@ export class Rescue {
     this.#inARow = 0;
   }
 
-  /** So much time has passed in which nothing could play. It does not count. */
-  skip(ms: number): void {
-    this.#playedAt += ms;
-    this.#renewedAt += ms;
+  /**
+   * Until now so much time has passed in which nothing could play. It does not count. What began in
+   * that time begins now.
+   */
+  skip(ms: number, now: number): void {
+    this.#playedAt = Math.min(now, this.#playedAt + ms);
+    this.#renewedAt = Math.min(now, this.#renewedAt + ms);
   }
 
   sawFrame(at: number, slowness = 1): void {
