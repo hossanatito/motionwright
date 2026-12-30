@@ -6,18 +6,27 @@ import "../start/start.css";
 import "./setup.css";
 
 // Neither is part of MotionWright's installer, so their licences are told of here, where they are
-// downloaded. The addresses are written out, as the window cannot open a web page.
+// downloaded. The addresses are written out, as the window cannot open a web page. Each sentence or
+// address has a line of its own.
 const PROGRAMS = [
   {
     name: "Chrome",
     why: "draws your titles and other graphics",
-    terms: `Version ${pins.chrome.version}, made by Google from the open source Chromium project (https://www.chromium.org/). It comes under Google’s terms of service (https://www.google.com/chrome/terms/). The licences of what is in it come with the download, in the file LICENSE.headless_shell.`,
+    terms: [
+      `Version ${pins.chrome.version}, made by Google.`,
+      "Google’s terms of service apply:",
+      "https://www.google.com/chrome/terms/",
+    ],
   },
   {
     name: "FFmpeg",
     why: "reads your footage and writes the finished video",
     // The source is the one that the build names in its README.txt. Change it with the version.
-    terms: `Version ${pins.ffmpeg.version}, built by gyan.dev. It is free software under the GNU General Public License, version 3, and a program of its own, apart from MotionWright. The licence comes with the download, in the file LICENSE. Its source code: https://github.com/FFmpeg/FFmpeg/commit/946fcce07b`,
+    terms: [
+      `Version ${pins.ffmpeg.version}, built by gyan.dev.`,
+      "Free software under the GNU General Public License, version 3.",
+      "Source code: https://github.com/FFmpeg/FFmpeg/commit/946fcce07b",
+    ],
   },
 ];
 
@@ -34,7 +43,11 @@ export function SetupScreen({ setup }: { setup: Exclude<SetupState, { state: "re
           {PROGRAMS.map(({ name, why, terms }) => (
             <li key={name}>
               <b>{name}</b> {why}
-              <p className="quiet setup-terms">{terms}</p>
+              <p className="quiet setup-terms">
+                {terms.map((line) => (
+                  <span key={line}>{line}</span>
+                ))}
+              </p>
             </li>
           ))}
         </ul>
