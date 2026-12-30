@@ -1,5 +1,5 @@
 import { createSocket } from "node:dgram";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { type AddressInfo, createServer } from "node:net";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
@@ -8,7 +8,7 @@ import puppeteer, { type Browser, type Page } from "puppeteer-core";
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import { hyperframes } from "../src/index.ts";
 import { ADDRESS } from "../src/problems.ts";
-import { neverCancelled, newProject } from "./tools.ts";
+import { FRAME_RATE, neverCancelled, newProject } from "./tools.ts";
 
 // A graphic can come from someone else, and must not reach the network while it is drawn. Chrome
 // says nothing of a switch that it does not know, and full Chrome and the headless shell that users
@@ -27,6 +27,8 @@ const { plugin } = vi.hoisted(() => ({
     more: [] as string[],
     /** Is given its Chrome before the first picture of the graphic. */
     beforeDrawing: undefined as ((chrome: Browser) => Promise<void>) | undefined,
+    /** Is given its Chrome once the graphic's page has loaded. */
+    afterLoading: undefined as ((chrome: Browser) => Promise<void>) | undefined,
   },
 }));
 
@@ -38,6 +40,12 @@ vi.mock("puppeteer-core", async (original) => {
     const newPage = chrome.newPage.bind(chrome);
     chrome.newPage = async () => {
       const page = await newPage();
+      const goto = page.goto.bind(page);
+      page.goto = async (...given) => {
+        const answer = await goto(...given);
+        await plugin.afterLoading?.(chrome);
+        return answer;
+      };
       const screenshot = page.screenshot.bind(page) as (options: unknown) => Promise<never>;
       page.screenshot = async (options: unknown) => {
         // The first picture is of the empty page.
@@ -131,6 +139,7 @@ afterAll(async () => {
 afterEach(() => {
   plugin.more = [];
   plugin.beforeDrawing = undefined;
+  plugin.afterLoading = undefined;
   project.graphicLogged.length = 0;
   arrived.clear();
 });
@@ -302,9 +311,12 @@ describe("the switches that the plugin gives Chrome", () => {
 });
 
 describe("a graphic that tries every way out", () => {
-  const graphicWith = (name: string, all: Try[]) =>
+  const graphicWith = (name: string, all: Try[], more = "") =>
     project.changedGraphic(name, (source) =>
-      source.replace("<body>", `<body><script>console.warn("It tries")</script>${scriptFor(all)}`),
+      source.replace(
+        "<body>",
+        `<body><script>console.warn("It tries")</script>${scriptFor(all)}${more}`,
+      ),
     );
   const makeStill = (folder: string) => {
     const output = join(project.root, "curious.png");
@@ -338,7 +350,44 @@ describe("a graphic that tries every way out", () => {
     expect(lookups).toBe(0);
   });
 
-  test("reaches nobody by leaving its page, and cannot be drawn then", async () => {
+  test("reaches nobody while it is described", async () => {
+    // Chrome is ended as soon as the graphic has told about itself. So this one goes on loading for
+    // as long as its tries take, one picture after the other. Its clock stands still, its timers not.
+    const busy = `<script>
+      let isOver = false;
+      let count = 0;
+      setTimeout(() => (isOver = true), ${TRYING});
+      const loadNext = () => {
+        if (isOver) return console.warn("It has tried");
+        Object.assign(new Image(), { onload: loadNext, src: "dot.svg?" + ++count });
+      };
+      loadNext();
+    </script>`;
+    const folder = await graphicWith(
+      "described",
+      [...placesFor(stays), ...names(WITH_NAMES)],
+      busy,
+    );
+    const dot = '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>';
+    await writeFile(join(folder, "src", "dot.svg"), dot);
+    let lookups: number | undefined;
+    let said = "";
+    plugin.more = [COUNTS_LOOKUPS];
+    plugin.afterLoading = async (chrome) => {
+      said = project.graphicLogged.join("\n");
+      lookups = await lookupsBy(chrome);
+    };
+    const { length } = await hyperframes.describe(project.ctx, { folder, frameRate: FRAME_RATE });
+    expect(length).toBeGreaterThan(0);
+    // It had all that time.
+    expect(said).toContain("It has tried");
+    expect([...arrived]).toEqual([]);
+    expect(lookups).toBe(0);
+  });
+
+  // This shows that the plugin refuses the request for another page, not that the switches hold it.
+  // The first test of the switches shows that, as nobody refuses requests there.
+  test("is not let go to another page, and cannot be drawn then", async () => {
     const folder = await graphicWith("leaving", placesFor(leaves));
     await expect(makeStill(folder)).rejects.toThrow("The graphic could not be drawn.");
     expect(project.graphicLogged.join("\n")).toContain("It tries");
