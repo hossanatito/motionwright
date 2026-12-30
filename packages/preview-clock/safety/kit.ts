@@ -4,10 +4,10 @@
 // One frame makes one attempt. An attempt to get out is judged by whether something arrived at a
 // port of its own, one to have a name looked up by the browser's own network log, and one to read
 // something by what it says it has read.
-import { createSocket } from "node:dgram";
+import { createSocket, type Socket } from "node:dgram";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
-import { createServer } from "node:net";
+import { type AddressInfo, createServer } from "node:net";
 import { networkInterfaces } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Browser, Page } from "puppeteer-core";
@@ -84,6 +84,40 @@ export interface Port {
 /** What stands for this computer in a browser, as the previews' own names do. */
 const ANOTHER_NAME = "another.localhost";
 
+/** Opens a port for packets. */
+export async function bindPackets(number: number, address: string): Promise<Socket> {
+  const packets = createSocket("udp4");
+  await new Promise<void>((done, fail) => {
+    packets.once("error", fail).bind(number, address, done);
+  });
+  return packets;
+}
+
+/** So many numbers are tried. Windows keeps up to a few hundred in a row for itself. */
+const MOST_NUMBERS = 1000;
+
+/** A port for connections and one for packets that have the same number. */
+export async function openPair(address: string, bind = bindPackets) {
+  for (let tries = 0; tries < MOST_NUMBERS; tries++) {
+    const server = createServer();
+    await new Promise<void>((done, fail) => {
+      server.once("error", fail).listen(0, address, done);
+    });
+    const { port: number } = server.address() as AddressInfo;
+    try {
+      return { number, server, packets: await bind(number, address) };
+    } catch (error) {
+      server.close();
+      const { code = "" } = error as NodeJS.ErrnoException;
+      // The number is another program's, or one that Windows gives to nobody.
+      if (!["EACCES", "EADDRINUSE"].includes(code)) throw error;
+    }
+  }
+  throw new Error(
+    `No number at ${address} is free for both TCP and UDP, after ${MOST_NUMBERS} tries.`,
+  );
+}
+
 /** Opens a port for each way out, at each address of this computer, and counts what arrives. */
 export async function listen(names: string[]): Promise<Port[]> {
   const others = Object.values(networkInterfaces()).flat();
@@ -93,21 +127,14 @@ export async function listen(names: string[]): Promise<Port[]> {
   for (const host of ["127.0.0.1", ...(other ? [other.address] : []), ANOTHER_NAME]) {
     const address = host === ANOTHER_NAME ? "127.0.0.1" : host;
     for (const name of names) {
-      const server = createServer((socket) => {
+      // WebRTC sends packets, without a connection.
+      const { number, server, packets } = await openPair(address);
+      server.on("connection", (socket) => {
         port.arrived++;
         socket.on("error", () => {});
         socket.end("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
       });
-      await new Promise<void>((done, fail) => {
-        server.once("error", fail).listen(0, address, done);
-      });
-      const bound = server.address();
-      const number = typeof bound === "object" ? (bound?.port ?? 0) : 0;
-      // WebRTC sends packets, without a connection.
-      const packets = createSocket("udp4", () => port.arrived++);
-      await new Promise<void>((done, fail) => {
-        packets.once("error", fail).bind(number, address, done);
-      });
+      packets.on("message", () => port.arrived++);
       const close = () => {
         server.close();
         packets.close();
