@@ -987,6 +987,10 @@ export class Editor {
     await this.#orTell(() => this.app.cancelExport());
   }
 
+  async showLicences(): Promise<void> {
+    await this.#orTell(() => this.app.showLicences());
+  }
+
   async showExport(): Promise<void> {
     await this.#orTell(() => this.app.showExport());
   }
