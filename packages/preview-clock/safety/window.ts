@@ -6,7 +6,9 @@
 //
 // The port has to be opened from outside before this runs, as for apps/desktop/scripts/smoke.mjs,
 // which says how. In the same way the browser needs --log-net-log=<file>, with the full path of
-// that file. It holds every name that was looked up. MW_CHROME_PATH has to name a real Chrome,
+// that file, which holds the names that were looked up, and
+// --enable-features=NetworkServiceInProcess2 to count also those that the log leaves out. Without that
+// it says that it did not count. MW_CHROME_PATH has to name a real Chrome,
 // because the app looks at a new graphic with it. It adds a project named "Safety test" to the
 // user's MotionWright folder, so it belongs on a test computer.
 //
@@ -33,14 +35,17 @@ import type {
 } from "../../../apps/desktop/src/generated/bindings.ts";
 import { CASES, checkEnded, findBusy, HUNG_PAGE, renderers, useOf, watchHung } from "./hung.ts";
 import {
+  ASK_NEARBY,
   attempts,
   closeFully,
   HOSTILE_PAGE,
   LAST_WAY_OUT,
   letArrive,
   listen,
+  listenNearby,
   missingSwitches,
   namesLookedUp,
+  networkCounts,
   openFrames,
   PICTURE,
   QUIET,
@@ -226,7 +231,8 @@ async function keyOf(page: Page): Promise<string> {
   return key;
 }
 
-async function test(page: Page, browser: Browser): Promise<void> {
+/** Answers with whether the browser told its count of lookups. */
+async function test(page: Page, browser: Browser): Promise<boolean> {
   checkSwitches(browser);
   await checkPolicy(page);
   // Two are for the hostile page.
@@ -258,6 +264,8 @@ async function test(page: Page, browser: Browser): Promise<void> {
   }
   console.log(`Nothing got through, of ${ports.length + tried.size} attempts and more:`);
   console.log([...tried].join(", "));
+  const isCounted = await checkLookups(browser);
+  await countNearby(page, addresses);
   await checkRefusals(page, addresses[0] ?? "", media);
   // From here on the window's policy counts again.
   await page.setBypassCSP(false);
@@ -266,6 +274,7 @@ async function test(page: Page, browser: Browser): Promise<void> {
   const faults = await watchHung(browser, page, all.slice(2), "the app's window");
   if (faults.length > 0) throw new Error(`A graphic that hangs: ${faults.join(", ")}`);
   await checkStage(page, browser);
+  return isCounted;
 }
 
 /**
@@ -366,8 +375,40 @@ async function checkRefusals(page: Page, preview: string, media: string): Promis
   console.log(`The app itself refused ${refused.length} other names of its own.`);
 }
 
+/**
+ * The window's switches refuse every name, so none can show here that lookups are counted. That is
+ * shown in Chrome, by safety.test.ts. Here the requests show that the counts are to be had.
+ */
+async function checkLookups(browser: Browser): Promise<boolean> {
+  const { requests, lookups } = await networkCounts(browser);
+  if (lookups > 0) throw new Error(`The window's browser looked up ${lookups} names.`);
+  console.log(
+    requests > 0
+      ? `The window's browser counted ${requests} requests, and no lookup of a name.`
+      : "NOT PROVED: the window's browser does not tell its counts. Lookups for WebRTC may be missing.",
+  );
+  return requests > 0;
+}
+
+/** Prints how often the computers nearby are asked for names that end in ".local". */
+async function countNearby(page: Page, addresses: string[]): Promise<void> {
+  let nearby: Awaited<ReturnType<typeof listenNearby>> | undefined;
+  try {
+    nearby = await listenNearby();
+    const limits = { quiet: [], sandbox: "allow-scripts", limitMs: 60_000 };
+    await page.evaluate(openFrames, { addresses, all: ASK_NEARBY, ...limits });
+    // A question is asked again after one second and after three.
+    await sleep(3000);
+    console.log(`Three ".local" names: the computers nearby were asked ${nearby.count()} times.`);
+  } catch (error) {
+    console.log(`NOT COUNTED: what the computers nearby are asked cannot be heard here. ${error}`);
+  } finally {
+    nearby?.close();
+  }
+}
+
 /** Closes the window as a user does, because the browser finishes its log only then. */
-async function checkNames(file: string, browser: Browser): Promise<void> {
+async function checkNames(file: string, browser: Browser, isCounted: boolean): Promise<void> {
   if (onWindows) {
     await browser.disconnect();
     const script = `(Get-Process -Id ${onWindows.app.process.pid}).CloseMainWindow()`;
@@ -383,6 +424,10 @@ async function checkNames(file: string, browser: Browser): Promise<void> {
       log = readFileSync(file, "utf8");
       asked = namesLookedUp(log);
     } catch (error) {
+      if (Date.now() > end && isCounted) {
+        console.log("The browser has not finished its log, so only its count of lookups speaks.");
+        return;
+      }
       if (Date.now() > end) {
         throw new Error(`The browser has not finished its log ${file}`, { cause: error });
       }
@@ -406,6 +451,6 @@ const onWindows = isLinux ? undefined : openApp(program, port ?? "");
 const { command, withPage, appData } =
   onWindows ?? openAppOnLinux(program, { netLog: resolve(netLog) });
 await withPage(async (page, browser) => {
-  await test(page, browser);
-  await checkNames(resolve(netLog), browser);
+  const isCounted = await test(page, browser);
+  await checkNames(resolve(netLog), browser, isCounted);
 });

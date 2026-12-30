@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import puppeteer, { type Browser, type Page, type Protocol } from "puppeteer-core";
-import { APP_ADDRESSES, asTheAppSees, switchesFor } from "./kit.ts";
+import { APP_ADDRESSES, asTheAppSees, COUNTS_NETWORK, switchesFor } from "./kit.ts";
 
 const APP = "http://tauri.localhost";
 /** Where the window sends its orders on Windows. */
@@ -282,7 +282,10 @@ export function openAppOnLinux(
       const previewPort = Number(readFileSync(join(appData, "preview-port"), "utf8"));
       browser = await puppeteer.launch({
         executablePath: process.env.MW_CHROME_PATH,
-        args: [...switchesFor(previewPort), ...(netLog ? [`--log-net-log=${netLog}`] : [])],
+        args: [
+          ...switchesFor(previewPort),
+          ...(netLog ? [`--log-net-log=${netLog}`, `--enable-features=${COUNTS_NETWORK}`] : []),
+        ],
         defaultViewport: { width: 1280, height: 800 },
       });
       const page = await browser.newPage();

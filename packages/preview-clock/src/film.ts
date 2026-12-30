@@ -13,8 +13,8 @@ const [SLOWEST, FASTEST] = [0.0625, 16];
 const NEAR_ENOUGH_SECONDS = 0.1;
 /** A new video that never comes to where the clock is counts as one that keeps stopping. */
 const HIDDEN_LIMIT_MS = 8000;
-/** At most so often is a picture taken of it before it jumps. Without a graphics card one takes 15 ms. */
-const PICTURE_EVERY_MS = 500;
+/** Where nothing of the clip has been seen yet, a picture may be so far from the clock. */
+const NEAREST_SECONDS = 0.25;
 
 export interface FilmOptions {
   url: string;
@@ -29,6 +29,19 @@ export interface FilmOptions {
   onChange(): void;
 }
 
+/**
+ * What is seen while the right picture is not there yet:
+ *
+ * 1. The last picture that was seen stays until a right one takes its place. While the project plays,
+ *    that is one within a frame of the clock. While it stands still, it is one that was asked for,
+ *    though the user may have dragged the playhead on since.
+ * 2. If nothing has been seen, the nearest there is comes at once, up to a quarter of a second off. So
+ *    the place is empty only while there is nothing of the clip.
+ * 3. A picture from before the last one never comes back. So one is taken (`#left`) each time the video
+ *    leaves a frame that was seen. That is a copy. Without a graphics card it takes 15 ms at 1080p.
+ *
+ * A new video starts with the first frame of its file. That is seen only if it is one of these.
+ */
 export class Film {
   readonly element = document.createElement("div");
   readonly #options: FilmOptions;
@@ -60,11 +73,14 @@ export class Film {
    */
   #kept: HTMLCanvasElement | undefined;
   /**
-   * What was on the screen when the video was last sent to another place. Until it gets there it goes
+   * What was on the screen when the video was last sent to another place, or held. Until it gets there it goes
    * on showing that, but no longer gives it to anyone.
    */
   #left: HTMLCanvasElement | undefined;
-  #leftAt = Number.NEGATIVE_INFINITY;
+  /** Another frame than that was on the screen since. */
+  #isLeftOld = true;
+  /** The last two source frames that it was sent to while it stood still. */
+  #asks: number[] = [];
   #isHidden = true;
   /** What was on the screen when `hold` was called stays there, and what comes is not seen. */
   #isHeld = false;
@@ -110,7 +126,7 @@ export class Film {
     if (this.#isHidden) return;
     const picture = pictureOf(this.#video, this.#left) ?? this.#left;
     if (!picture) return;
-    [this.#left, this.#leftAt] = [picture, performance.now()];
+    [this.#left, this.#isLeftOld] = [picture, false];
     this.element.append(picture);
   }
 
@@ -151,6 +167,7 @@ export class Film {
     if (video.readyState < HTMLMediaElement.HAVE_METADATA || video.seeking) return;
     if (this.#asked === this.#wanted) return;
     this.#asked = this.#wanted;
+    this.#asks = [this.#asked, ...this.#asks].slice(0, 2);
     this.#shown = undefined;
     this.#goTo(this.#secondOf(this.#wanted + 0.5));
   }
@@ -226,7 +243,7 @@ export class Film {
    * about the video. The time before it does, or a slow computer would never find out.
    */
   wake(now: number, away: number): void {
-    this.#rescue.skip(away);
+    this.#rescue.skip(away, now);
     this.#steering.begin(now);
     this.#hiddenSince = Math.min(now, this.#hiddenSince + away);
   }
@@ -272,10 +289,9 @@ export class Film {
   }
 
   #goTo(second: number): void {
-    const now = performance.now();
-    if (!this.#isHidden && !this.#isHeld && now - this.#leftAt >= PICTURE_EVERY_MS) {
+    if (!this.#isHidden && !this.#isHeld && this.#isLeftOld) {
       const picture = pictureOf(this.#video, this.#left);
-      if (picture) [this.#left, this.#leftAt] = [picture, now];
+      if (picture) [this.#left, this.#isLeftOld] = [picture, false];
     }
     this.#video.currentTime = second;
   }
@@ -335,6 +351,7 @@ export class Film {
       goOn();
     });
     video.addEventListener("seeked", () => {
+      if (!isOld()) this.#isLeftOld = true;
       // While the user drags the playhead, the frame to show is always a newer one.
       if (!isOld() && !this.#isPlaying) this.#rescue.begin(performance.now());
       goOn();
@@ -355,9 +372,8 @@ export class Film {
       const frame = Math.round(mediaTime * framesPerSecond);
       this.#steering.announce(this.#placeOf(frame), expectedDisplayTime);
       this.#rescue.sawFrame(performance.now(), this.#options.refresh.slowness);
-      if (this.#isHidden && this.#isPlaying && this.#isDue(frame, expectedDisplayTime)) {
-        this.#uncover();
-      }
+      this.#isLeftOld = true;
+      if (this.#isHidden && this.#mayBeSeen(frame, expectedDisplayTime)) this.#uncover();
       video.requestVideoFrameCallback(onFrame);
     };
     // Not every page that tests this has it.
@@ -366,15 +382,17 @@ export class Film {
     return video;
   }
 
-  /** Whether a source frame is the one to see at that time, or the one before or after it. */
-  #isDue(frame: number, at: number): boolean {
+  /** Whether a source frame that comes on the screen at that time may be the first to be seen. */
+  #mayBeSeen(frame: number, at: number): boolean {
+    if (!this.#isPlaying) return this.#asks.some((asked) => Math.abs(frame - asked) <= 1);
     const clip = this.#clip;
     if (!clip) return false;
     const { position, at: then } = this.#clock;
     const due = position + ((at - then) / 1000) * this.#options.framesPerSecond;
     const source = sourceFrame(clip, Math.max(clip.start, Math.floor(due)));
     // A fast clip goes over several of its frames with each one of the timeline.
-    return Math.abs(frame - source) <= Math.max(1, clip.speedPercent / 100);
+    const off = this.#kept ? 1 : NEAREST_SECONDS * this.#options.framesPerSecond;
+    return Math.abs(frame - source) <= Math.max(1, (off * clip.speedPercent) / 100);
   }
 
   #uncover(): void {
@@ -401,12 +419,13 @@ export class Film {
     }
     if (!this.#isHidden) {
       this.#kept = this.#isHeld ? this.#left : (pictureOf(old) ?? this.#left);
-      [this.#left, this.#leftAt] = [undefined, Number.NEGATIVE_INFINITY];
+      [this.#left, this.#isLeftOld] = [undefined, true];
       this.#isHidden = true;
       this.#hiddenSince = now;
     }
     empty(old);
     this.#asked = undefined;
+    this.#asks = [];
     this.#shown = undefined;
     this.#mustJoin = this.#isPlaying;
     this.#video = this.#makeVideo();
