@@ -207,10 +207,12 @@ export class GraphicPage {
     if (this.#waitingSince !== undefined) this.#waitingSince = now;
   }
 
-  /** The window was hidden until now, where a page draws nothing. */
-  wake(now: number): void {
-    this.#emptySince = now;
-    this.#restart(now);
+  /** The window was hidden until now, for so long. There a page draws nothing. */
+  wake(now: number, away: number): void {
+    const later = (since: number) => Math.min(now, since + away);
+    this.#emptySince = later(this.#emptySince);
+    this.#startedAt = later(this.#startedAt);
+    if (this.#waitingSince !== undefined) this.#waitingSince = later(this.#waitingSince);
   }
 
   close(): void {

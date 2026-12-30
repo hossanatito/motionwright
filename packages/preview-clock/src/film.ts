@@ -200,12 +200,14 @@ export class Film {
     else this.#mend(now, false);
   }
 
-  /** The window was hidden until now. That time says nothing about the video. */
-  wake(now: number): void {
-    this.#rescue.begin(now);
+  /**
+   * The window was hidden until now, or the computer stood still, for so long. That time says nothing
+   * about the video. The time before it does, or a slow computer would never find out.
+   */
+  wake(now: number, away: number): void {
+    this.#rescue.skip(away);
     this.#steering.begin(now);
-    this.#hiddenSince = now;
-    this.#setLost(false);
+    this.#hiddenSince = Math.min(now, this.#hiddenSince + away);
   }
 
   /** A new video for one that has starved. One that could not be read has its own time for that. */
