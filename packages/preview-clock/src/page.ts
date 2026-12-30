@@ -11,6 +11,11 @@ import type { RefreshRate } from "./refresh.ts";
 const START_LIMIT_MS = 100_000;
 /** Nor one that has not drawn a frame by then. */
 const DRAW_LIMIT_MS = 5000;
+/**
+ * A page at a host that another had before has to say something by then. If not, it is not to blame: the
+ * other hung without anybody noticing, and its process is still there.
+ */
+const SECOND_HAND_LIMIT_MS = 10_000;
 /** So many times longer has one that is only near the playhead. */
 const UNSEEN = 4;
 /** After this long the user is told what the empty place is waiting for. */
@@ -124,8 +129,14 @@ export class GraphicPage {
    * never ends drawing keeps a part of the processor busy. Call it only while the window is drawn.
    */
   check(now: number): void {
+    if (this.#isInTheWay(now)) {
+      this.#around.hosts.blameFormer(this.url);
+      this.giveWay();
+      return;
+    }
     const reason = this.#lateness(now);
     if (reason === undefined) return;
+    this.#around.hosts.spoil(this.url);
     this.#unload();
     this.#end = reason;
     this.#around.stopped.add(this.url, reason);
@@ -188,6 +199,14 @@ export class GraphicPage {
     this.#asked = this.#wanted;
     if (this.#length !== undefined) this.#waitingSince ??= now;
     this.#loaded?.connection.show(this.#asked);
+  }
+
+  /** Whether what is at its host keeps it from running. */
+  #isInTheWay(now: number): boolean {
+    const { hosts, refresh } = this.#around;
+    if (!this.#loaded || this.#hasSpoken || this.#length !== undefined) return false;
+    const isLate = now - this.#startedAt > SECOND_HAND_LIMIT_MS * refresh.slowness;
+    return isLate && hosts.isSecondHand(this.url);
   }
 
   #lateness(now: number): string | undefined {

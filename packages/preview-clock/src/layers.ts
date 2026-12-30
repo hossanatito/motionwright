@@ -197,7 +197,11 @@ export class GraphicLayer implements Layer {
     isLive: boolean,
   ) {
     this.#graphic = graphic;
-    this.#answer = () => (this.mayBeLive ? answer() : { ...answer(), liveUrl: undefined });
+    this.#answer = () => {
+      const { liveUrl, ...rest } = answer();
+      const isUsable = liveUrl !== undefined && this.mayBeLive && !shared.hosts.isSpoilt(liveUrl);
+      return isUsable ? { ...rest, liveUrl } : rest;
+    };
     this.#shared = shared;
     this.#isLive = isLive;
   }
@@ -265,7 +269,8 @@ export class GraphicLayer implements Layer {
 
   /** Whether it has a page, or has nothing of what it looks like now and would get one if it may. */
   get wantsPage(): boolean {
-    return this.hasPage || !this.#has(this.#answer().key);
+    const { key, liveUrl } = this.#answer();
+    return this.hasPage || (liveUrl !== undefined && !this.#has(key));
   }
 
   #has(look: string | undefined): boolean {
@@ -275,7 +280,9 @@ export class GraphicLayer implements Layer {
   /** Makes what there is to show and is not here yet. */
   #collect(now: number): void {
     const { key, liveUrl, renderedUrl } = this.#answer();
-    if (!this.mayBeLive) for (const one of this.#pictures) if (one.page) this.#drop(one);
+    for (const one of this.#pictures) {
+      if (one.page && (!this.mayBeLive || this.#shared.hosts.isSpoilt(one.url))) this.#drop(one);
+    }
     if (key === undefined) return;
     const has = (url: string) => this.#pictures.some((one) => one.key === key && one.url === url);
     const broken = this.#pictures.find(({ film }) => film?.isBroken);

@@ -60,6 +60,8 @@ interface HostedPage {
 
 interface Host {
   url: string;
+  /** The address before this one. */
+  former?: string;
   pages: Set<HostedPage>;
   /** When the last of them went. */
   goneAt: number;
@@ -74,6 +76,8 @@ interface Host {
  */
 export class Hosts {
   readonly #hosts = new Map<string, Host>();
+  /** Those where a page hung, with its address. */
+  readonly #spoilt = new Map<string, string>();
 
   /**
    * Call it before a page is loaded. Pages at other addresses of its host give way. Answers with how
@@ -89,12 +93,41 @@ export class Hosts {
         other.giveWay();
         this.left(other, now);
       }
-      const goneAt = here?.goneAt ?? Number.NEGATIVE_INFINITY;
-      here = { url: page.url, pages: new Set(), goneAt, freeAt: goneAt + REST_MS * slowness };
+      const { goneAt = Number.NEGATIVE_INFINITY, url: former } = here ?? {};
+      const freeAt = goneAt + REST_MS * slowness;
+      here = { url: page.url, ...(former && { former }), pages: new Set(), goneAt, freeAt };
       this.#hosts.set(host, here);
     }
     here.pages.add(page);
     return Math.max(0, here.freeAt - now);
+  }
+
+  /** Another page was at its host before. */
+  isSecondHand(url: string): boolean {
+    const here = this.#hosts.get(new URL(url).host);
+    return here?.url === url && here.former !== undefined;
+  }
+
+  /**
+   * A page hung there. On Windows and the Mac its process can go on after its frame is gone, and then
+   * no other page of that host would ever run. The app has 256 hosts, so there are enough others, and
+   * a graphic that gets a spoilt one waits for its render.
+   */
+  spoil(url: string): void {
+    const { host } = new URL(url);
+    if (host !== "") this.#spoilt.set(host, url);
+  }
+
+  /** A page never said a word there, and the one before it is to blame. */
+  blameFormer(url: string): void {
+    const { former } = this.#hosts.get(new URL(url).host) ?? {};
+    if (former !== undefined) this.spoil(former);
+  }
+
+  /** Another page hung at the host of this one. */
+  isSpoilt(url: string): boolean {
+    const culprit = this.#spoilt.get(new URL(url).host);
+    return culprit !== undefined && culprit !== url;
   }
 
   /** Call it when the frame of a page is gone. */
@@ -103,3 +136,6 @@ export class Hosts {
     if (here?.pages.delete(page)) here.goneAt = now;
   }
 }
+
+/** Those of the app. A host stays spoilt when the user opens another project, and with it another stage. */
+export const appHosts = new Hosts();

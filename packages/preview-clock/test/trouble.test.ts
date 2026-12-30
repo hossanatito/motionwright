@@ -348,29 +348,86 @@ describe("a graphic that never ends drawing", () => {
     expect(await run((preview) => preview.words())).toEqual([]);
   });
 
-  // The app has only so many hosts, and gives them out again one day.
-  test("does not stop a graphic that gets its host", async () => {
-    const { run, until, untilSeen, pageOf } = await openLive("loops", "title");
+  // The app has only so many hosts, and gives them out again one day. On some systems the process of a
+  // page that hung goes on, and no page of its host would ever run.
+  const getHostOf = (preview: Api, again: { key: string; liveUrl: string }) => {
+    const { title: old, ...others } = preview.answers.graphics;
+    preview.answer({ graphics: { ...others, title: { ...again, renderedUrl: null } } });
+    const state = structuredClone(preview.state);
+    for (const one of state.graphics) if (one.id === "title") one.values = { look: "newer" };
+    preview.set(state);
+  };
+  const isLoaded = (_: Api, url: string) =>
+    [...document.querySelectorAll("iframe")].some(({ src }) => src === url);
+
+  test("leaves its host to nobody", async () => {
+    const { run, until, untilSeen, pageOf, server } = await openLive("loops", "title");
+    await run((preview) => preview.stage.seek(120));
+    await until("the words", hasStopped, STOPPED);
+    const again = { key: "newer", liveUrl: pageOf("title").replace("title.", "loops.") };
+    await run(getHostOf, again);
+    // The old look is still there, and that is said.
+    const note = "Getting this graphic ready.";
+    await until("the note", hasStopped, note);
+    await run((preview) => preview.watchFor(1500));
+    expect(await run(isLoaded, again.liveUrl)).toBe(false);
+    expect((await run((preview) => preview.words())).sort()).toEqual([note, STOPPED].sort());
+    const event = { graphicId: "title", key: "newer", url: `${server.address}/title.webm` };
+    await run((preview, event) => preview.send("rendered", event), event);
+    await untilSeen(120, "title.webm");
+    expect(await run((preview) => preview.words())).toEqual([STOPPED]);
+  });
+
+  test("does not get the next one at its host blamed, though it was never found out", async () => {
+    const { run, until, untilSeen, pageOf, server, clips } = await openLive("loops", "title");
     await untilSeen(0, page, "loops/index.html");
     await run((preview) => preview.stage.seek(120));
     await untilSeen(120, page);
-    // Its frame is still there, and hangs.
+    // Its frame is still there, and hangs. It has to give way to the new page.
     const again = { key: "newer", liveUrl: pageOf("title").replace("title.", "loops.") };
-    await run((preview, again) => {
-      const { title: old, ...others } = preview.answers.graphics;
-      preview.answer({ graphics: { ...others, title: { ...again, renderedUrl: null } } });
-      const state = structuredClone(preview.state);
-      for (const one of state.graphics) if (one.id === "title") one.values = { look: "newer" };
-      preview.set(state);
-    }, again);
-    // Its old page goes when the new one has drawn.
-    const isAlone = (_: Api, url: string) =>
-      [...document.querySelectorAll("iframe")].map(({ src }) => src).join() === url;
-    await until("its new page, and no other", isAlone, again.liveUrl);
-    await run((preview) => preview.stage.seek(130));
-    await untilSeen(130, page);
-    // The other one lost its place, and never had the time to be given up.
+    await run(getHostOf, again);
+    await until("its new page", isLoaded, again.liveUrl);
+    // Where the process has ended the page is seen now, and elsewhere the note.
+    const isEither = (preview: Api, note: string) => {
+      const pages = [...document.querySelectorAll("iframe")];
+      const isNoted =
+        preview.words().includes(note) && pages.every(({ src }) => !src.includes("loops."));
+      return isNoted || (pages.length === 1 && preview.shown()["title/index.html"] === 120);
+    };
+    await until("the new page or the note", isEither, "Getting this graphic ready.");
+    const event = { graphicId: "title", key: "newer", url: `${server.address}/title.webm` };
+    await run((preview, event) => preview.send("rendered", event), event);
+    await untilSeen(120, "title.webm");
+    const isOfTitle = (preview: Api, clipId: string) =>
+      preview.events.filter(
+        ({ event, payload }) =>
+          event === "problem" && (payload as { clipId: string }).clipId === clipId,
+      );
+    expect(await run(isOfTitle, clips[1]?.id ?? "")).toEqual([]);
+  });
+
+  test("is to blame if the next page at its host never says a word", async () => {
+    const { run, until, untilSeen, pageOf, server } = await openLive("loops", "title");
+    await untilSeen(0, page, "loops/index.html");
+    // A picture stands in for a page that cannot run.
+    const liveUrl = pageOf("title")
+      .replace("title.", "loops.")
+      .replace(/title.*/, "photo.svg");
+    await run(getHostOf, { key: "newer", liveUrl });
+    await until("its frame", isLoaded, liveUrl);
+    await until(
+      "the end of its frame",
+      (_, url) => {
+        return ![...document.querySelectorAll("iframe")].some(({ src }) => src === url);
+      },
+      liveUrl,
+    );
+    const note = "Getting this graphic ready.";
+    await until("the note", hasStopped, note);
     expect(await run(told)).toEqual([]);
+    const event = { graphicId: "title", key: "newer", url: `${server.address}/title.webm` };
+    await run((preview, event) => preview.send("rendered", event), event);
+    await untilSeen(0, "title.webm");
   });
 
   test("does not hold up the others while they play", async () => {

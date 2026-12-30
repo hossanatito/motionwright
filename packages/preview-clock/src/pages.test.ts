@@ -82,4 +82,23 @@ describe("a host that is given out again", () => {
     expect(hosts.take(page("data:text/html,two"), 10, 1)).toBe(0);
     expect(first.giveWay).not.toHaveBeenCalled();
   });
+
+  test("is left to nobody once a page has hung there, but the graphic itself keeps its address", () => {
+    const hosts = new Hosts();
+    const hung = page(old);
+    hosts.take(hung, 0, 1);
+    hosts.left(hung, 100);
+    hosts.spoil(old);
+    expect(hosts.isSpoilt(next)).toBe(true);
+    expect(hosts.isSpoilt(old)).toBe(false);
+    expect(hosts.isSpoilt("http://two.localhost:7/a/index.html")).toBe(false);
+  });
+
+  test("is second-hand from its second address on", () => {
+    const hosts = new Hosts();
+    hosts.take(page(old), 0, 1);
+    expect(hosts.isSecondHand(old)).toBe(false);
+    hosts.take(page(next), 0, 1);
+    expect(hosts.isSecondHand(next)).toBe(true);
+  });
 });

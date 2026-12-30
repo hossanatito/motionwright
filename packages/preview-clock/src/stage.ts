@@ -11,7 +11,7 @@ import type {
 import { FileAnswers, GraphicAnswers } from "./answers.ts";
 import { PlayClock } from "./clock.ts";
 import { GraphicLayer, type Layer, MediaLayer, type Moment } from "./layers.ts";
-import { chooseLive, Hosts, StoppedPages } from "./pages.ts";
+import { appHosts, chooseLive, StoppedPages } from "./pages.ts";
 import { LIVE_GRAPHICS } from "./playback.ts";
 import { keepFullRefresh, RefreshRate } from "./refresh.ts";
 import { clipsNear, covers, endOf, levels, type NearClip } from "./schedule.ts";
@@ -166,7 +166,7 @@ export function makeStage(
     refresh: new RefreshRate(),
     group: new Set<Steering>(),
     stopped: new StoppedPages(),
-    hosts: new Hosts(),
+    hosts: appHosts,
     onChange: redraw,
   };
 
