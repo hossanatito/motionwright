@@ -294,6 +294,102 @@ test("closes the app once trying again has worked", async () => {
   await eventually(() => expect(quitWithoutSaving).toHaveBeenCalledOnce());
 });
 
+// ---- Leaving while an export or an import is under way ----
+
+const EXPORTED = { state: "done", file: "C:\\video.mp4" } as const;
+const harbour = { importId: "7", file: "C:\\Videos\\harbour.mp4" };
+const beginExport = () => send("exportChanged", { state: "rendering", share: 0.5 });
+const beginImport = () => send("importChanged", { ...harbour, state: "copying", share: 0.5 });
+const leaveProject = async () => {
+  await click(/^Project /);
+  await userEvent.click(screen.getByRole("menuitem", { name: "All projects" }));
+};
+const closeWindow = async (attempt = 1) => {
+  send("closing", { attempt });
+  await act(async () => {});
+};
+const theQuestion = () => {
+  const question = screen.getByRole("dialog");
+  const [title, ...others] = question.querySelectorAll("h2, p");
+  return { title: title?.textContent, text: others.map(({ textContent }) => textContent) };
+};
+
+test("asks before an export or an import under way is given up, in its own words", async () => {
+  show();
+  await openLaunch();
+  beginExport();
+  await leaveProject();
+  expect(theQuestion()).toEqual({
+    title: "The video is still being exported",
+    text: ["If you close the project now, the export stops, and there will be no video."],
+  });
+  await closeWindow();
+  expect(theQuestion().text).toEqual([
+    "If you close MotionWright now, the export stops, and there will be no video.",
+  ]);
+  beginImport();
+  expect(theQuestion()).toEqual({
+    title: "The video is still being exported, and files are still being added",
+    text: [
+      "If you close MotionWright now, the export stops, and there will be no video. The files that are not ready yet will not be in your project.",
+    ],
+  });
+  send("exportChanged", EXPORTED);
+  expect(theQuestion()).toEqual({
+    title: "Files are still being added",
+    text: [
+      "If you close MotionWright now, the files that are not ready yet will not be in your project.",
+    ],
+  });
+  send("importChanged", { ...harbour, state: "failed", reason: "The disk is full." });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByRole("grid", { name: "Timeline" })).toBeDefined();
+});
+
+test("going on is what the keys choose, and the app hears each time that it is asked", async () => {
+  const quitBlockedShown = vi.fn(async () => {});
+  const quitWithoutSaving = vi.fn(async () => {});
+  show({ quitBlockedShown, quitWithoutSaving });
+  await openLaunch();
+  beginExport();
+  const closeProject = vi.spyOn(app, "closeProject");
+  await closeWindow(1);
+  expect(quitBlockedShown).toHaveBeenCalledTimes(1);
+  expect(choices()).toEqual(["Close anyway", "Go on working"]);
+  // The window's close button once more, while the question is there.
+  await closeWindow(2);
+  expect(quitBlockedShown).toHaveBeenCalledTimes(2);
+  expect(document.activeElement?.textContent).toBe("Go on working");
+  await userEvent.keyboard("{Enter}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  await leaveProject();
+  fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(closeProject).not.toHaveBeenCalled();
+
+  await closeWindow(3);
+  await click("Close anyway");
+  await eventually(() => expect(quitWithoutSaving).toHaveBeenCalledOnce());
+  expect(closeProject).toHaveBeenCalledExactlyOnceWith(false);
+});
+
+test("the focus never stays where the other question had a choice", async () => {
+  show({ readyToClose: async () => {} });
+  await openLaunch();
+  beginExport();
+  const stillSaving = { reason: "The project is still being saved.", stillSaving: true };
+  send("quitBlocked", stillSaving);
+  within(screen.getByRole("dialog")).getByRole("button", { name: "Close without saving" }).focus();
+  // The project could not be saved, so the app stays, and the export goes on.
+  send("quitBlocked", { reason: "The disk is full.", stillSaving: false });
+  expect(document.activeElement?.textContent).toBe("Go on working");
+  screen.getByRole("button", { name: "Close anyway" }).focus();
+  send("quitBlocked", stillSaving);
+  expect(screen.getAllByRole("dialog")).toHaveLength(1);
+  expect(document.activeElement).toBe(screen.getByRole("alert"));
+});
+
 // ---- Files ----
 
 test("shows how each import goes, and why one failed", async () => {

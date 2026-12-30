@@ -59,4 +59,11 @@ test("the window has no fault that axe-core can find", async ({ page, open }) =>
   );
   await expect(page.getByRole("dialog")).toBeVisible();
   await check("the question on leaving");
+  await page.getByRole("button", { name: "Go on working" }).click();
+  await page.evaluate(() => {
+    window.app.send("exportChanged", { state: "rendering", share: 0.5 });
+    window.app.send("closing", { attempt: 1 });
+  });
+  await expect(page.getByRole("button", { name: "Close anyway" })).toBeVisible();
+  await check("the question on work under way");
 });

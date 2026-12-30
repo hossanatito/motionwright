@@ -40,9 +40,9 @@ export const commands = {
 	quitBlockedShown: (options?: InvokeOptions) => __TAURI_INVOKE<null>("quit_blocked_shown", undefined, options),
 	/**
 	 * The window has sent every change that it held back, and the app may save and close. With a
-	 * problem, written for the user, nothing is saved or closed, and `QuitBlocked` comes with it.
-	 * `attempt` is the number in the `Closing` that this answers. It counts once for each, and only
-	 * for 3 seconds: then the app goes on without it.
+	 * problem, written for the user, nothing is saved, closed or cancelled, and `QuitBlocked` comes
+	 * with it. `attempt` is the number in the `Closing` that this answers. It counts once for each,
+	 * and only for 3 seconds: then the app goes on without it.
 	 */
 	readyToClose: (attempt: number, problem: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("ready_to_close", { attempt, problem }, options),
 	/** Makes all the edits in the request, or none of them. They are one undo step. */
@@ -636,8 +636,9 @@ export type Project_Serialize = {
 };
 
 /**
- *  The user wants to close the app, but the project cannot be saved. The window stays. It calls
- *  `quit_blocked_shown` at once, and asks the user what to do.
+ *  The user wants to close the app, but the project cannot be saved, or the window is not ready, for
+ *  example because an export is under way. The window stays. It calls `quit_blocked_shown` at once,
+ *  and asks the user what to do.
  */
 export type QuitBlocked = {
 	/**  Written for the user. */

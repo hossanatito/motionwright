@@ -1408,6 +1408,185 @@ test("trying again to close the app offers to go on only until the project is cl
   expect(quit).toHaveBeenCalledOnce();
 });
 
+// ---- Leaving while an export or an import is under way ----
+
+const WORK = [
+  // Each takes some seconds.
+  { work: "an export", begin: () => void editor.startExport(1) },
+  { work: "an import", begin: () => void editor.importFiles(["C:\\Videos\\harbour.mp4"]) },
+] as const;
+const [LEAVE_PROJECT, CLOSE_APP] = WAYS_OUT;
+const [EXPORT] = WORK;
+const LEAVING = [
+  ...WORK.map((work) => ({ ...LEAVE_PROJECT, ...work, leaving: "project" })),
+  ...WORK.map((work) => ({ ...CLOSE_APP, ...work, leaving: "app" })),
+];
+/** The work that is still under way, by what the window knows of it. */
+const isAtWork = () =>
+  editor.state.export?.state === "rendering" ||
+  editor.state.export?.state === "combining" ||
+  editor.state.imports.some(({ state }) => state === "copying" || state === "preparing");
+
+/** Begins the work and then leaves, so that the question is there. */
+async function leaveAtWork({ begin: work, go }: { begin: () => void; go: () => void }) {
+  await begin({ pace: 1000 });
+  await editor.openProject(LAUNCH);
+  const calls = {
+    close: vi.spyOn(app, "closeProject"),
+    quit: vi.spyOn(app, "quitWithoutSaving"),
+    ready: vi.spyOn(app, "readyToClose"),
+    cancel: vi.spyOn(app, "cancelExport"),
+  };
+  work();
+  await wait(100);
+  expect(isAtWork()).toBe(true);
+  go();
+  await wait(0);
+  return calls;
+}
+
+test.each(LEAVING)("$way asks first while $work is under way", async (one) => {
+  const { close, quit, ready, cancel } = await leaveAtWork(one);
+  expect(editor.state.question).toMatchObject({
+    ...{ about: "work", leaving: one.leaving, canGoOn: true },
+  });
+  // The user can take their time. Nothing ends meanwhile.
+  await wait(500);
+  expect(isAtWork()).toBe(true);
+  expect(editor.state).toMatchObject({ isClosing: false, open: {} });
+  for (const call of [close, quit, cancel]) expect(call).not.toHaveBeenCalled();
+  // The app has heard at once that it may not close.
+  if (one.leaving === "app") {
+    expect(ready).toHaveBeenCalledExactlyOnceWith(1, expect.stringContaining("not finished"));
+  }
+});
+
+test.each(LEAVING)("$way can be given up for $work, which then goes on", async (one) => {
+  const { close, quit, cancel } = await leaveAtWork(one);
+  editor.goOnWorking();
+  expect(editor.state.question).toBeUndefined();
+  await wait(20_000);
+  if (one.work === "an export") expect(editor.state.export?.state).toBe("done");
+  else expect(project().media).toHaveLength(4);
+  for (const call of [close, quit, cancel]) expect(call).not.toHaveBeenCalled();
+  expect(await rename("New")).toBe(true);
+});
+
+test.each(LEAVING)("$way in spite of $work saves what was typed last", async (one) => {
+  const { close, quit } = await leaveAtWork(one);
+  editor.setValue(clips(1)[0]?.id ?? "", "headline", "Hey");
+  await editor.closeAnyway();
+  expect(close).toHaveBeenCalledExactlyOnceWith(false);
+  expect(quit).toHaveBeenCalledTimes(one.leaving === "app" ? 1 : 0);
+  expect(editor.state.question).toBeUndefined();
+  const again = await app.openProject(LAUNCH);
+  expect(again.graphics[0]?.values.headline).toBe("Hey");
+});
+
+test.each(LEAVING)("$way in spite of $work asks once more if it cannot be saved", async (one) => {
+  const { quit } = await leaveAtWork(one);
+  app.send("saveChanged", { state: "failed", reason: "The disk is full." });
+  await editor.closeAnyway();
+  expect(editor.state.question).toMatchObject({
+    ...{ about: "saving", leaving: one.leaving, reason: "The disk is full.", canGoOn: true },
+  });
+  // The user has said already that the work may end.
+  app.send("closing", { attempt: 2 });
+  await wait(0);
+  expect(editor.state.question).toMatchObject({ about: "saving", leaving: "app" });
+  // Who goes on after all is asked again the next time.
+  editor.goOnWorking();
+  one.go();
+  await wait(0);
+  expect(editor.state.question?.about).toBe("work");
+  expect(quit).not.toHaveBeenCalled();
+});
+
+test.each(LEAVING)("$way is not asked about any more once $work has ended", async (one) => {
+  const { close, quit } = await leaveAtWork(one);
+  await wait(20_000);
+  expect(isAtWork()).toBe(false);
+  expect(editor.state).toMatchObject({ question: undefined, isClosing: false, open: {} });
+  for (const call of [close, quit]) expect(call).not.toHaveBeenCalled();
+});
+
+test("closing the app a second time asks again, and the app hears that it is shown", async () => {
+  const { ready, quit } = await leaveAtWork({ ...EXPORT, ...CLOSE_APP });
+  expect(editor.state.question?.times).toBe(1);
+  app.send("closing", { attempt: 2 });
+  await wait(0);
+  expect(ready).toHaveBeenLastCalledWith(2, expect.stringContaining("not finished"));
+  expect(editor.state.question).toMatchObject({ about: "work", leaving: "app", times: 2 });
+  expect(quit).not.toHaveBeenCalled();
+});
+
+test("closing the app while the question about the project is there asks about the app", async () => {
+  const { quit } = await leaveAtWork({ ...EXPORT, ...LEAVE_PROJECT });
+  app.send("closing", { attempt: 1 });
+  await wait(0);
+  expect(editor.state.question).toMatchObject({ about: "work", leaving: "app" });
+  await editor.closeAnyway();
+  expect(quit).toHaveBeenCalledOnce();
+});
+
+test("an app that closes all the same does not offer to go on working", async () => {
+  await leaveAtWork({ ...EXPORT, ...CLOSE_APP });
+  // As when the window was too slow to answer.
+  quitBlocked("The project is still being saved.", true);
+  expect(editor.state.question).toMatchObject({ about: "saving", canGoOn: false });
+  // It cannot be saved, so the app stays after all, and the export with it.
+  quitBlocked("The disk is full.", false);
+  expect(editor.state.question).toMatchObject({ about: "work", canGoOn: true });
+});
+
+test("work that ends before the app has answered leaves no question behind", async () => {
+  await begin({ pace: 1000 });
+  await editor.openProject(LAUNCH);
+  const shown = vi.spyOn(app, "quitBlockedShown");
+  const ready = vi.spyOn(app, "readyToClose").mockResolvedValue(null as never);
+  void editor.startExport(1);
+  await wait(100);
+  app.send("closing", { attempt: 1 });
+  await wait(0);
+  const reason = ready.mock.calls[0]?.[1] ?? "";
+  app.send("exportChanged", { state: "done", file: "C:\\video.mp4" });
+  quitBlocked(reason, false);
+  expect(editor.state).toMatchObject({ question: undefined, isClosing: false, open: {} });
+  // Without that, the app would take the window for broken.
+  expect(shown).toHaveBeenCalledOnce();
+});
+
+test("work that begins while the project is about to be closed is asked about too", async () => {
+  await begin({ pace: 1000 });
+  await editor.openProject(LAUNCH);
+  const { next } = holdBack("applyEdit");
+  const close = vi.spyOn(app, "closeProject");
+  void rename("New");
+  void editor.leave();
+  await wait(100);
+  app.send("filesDropped", ["C:\\Videos\\harbour.mp4"]);
+  await wait(100);
+  await next();
+  expect(close).not.toHaveBeenCalled();
+  expect(editor.state.question).toMatchObject({ about: "work", leaving: "project" });
+});
+
+test("an export that still waits for a change begins no more once the user has left", async () => {
+  await editor.openProject(LAUNCH);
+  const { next } = holdBack("applyEdit");
+  const start = vi.spyOn(app, "startExport");
+  void rename("New");
+  void editor.startExport(1);
+  void editor.leave();
+  await wait(0);
+  expect(editor.state.question?.about).toBe("work");
+  void editor.closeAnyway();
+  await next();
+  await wait(100);
+  expect(editor.state.open).toBeUndefined();
+  expect(start).not.toHaveBeenCalled();
+});
+
 // ---- Exporting, while something waits ----
 
 test("an export waits for the changes before it, and says so after 3 seconds", async () => {

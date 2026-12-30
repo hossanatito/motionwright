@@ -234,6 +234,56 @@ test("a project that is being closed takes nothing more, unless that is refused"
   await expect(clip(page, /^Kept/)).toBeVisible();
 });
 
+test("leaving during an export asks first, and the export can go on", async ({ page, open }) => {
+  // Each step of the export takes this long, so it is still going on when the user leaves.
+  await open("sample=ferry&pace=1000");
+  await openFirst(page);
+  await page.getByRole("button", { name: "Export", exact: true }).click();
+  await page.getByRole("button", { name: "Choose where to save" }).click();
+  const exporting = page.getByRole("dialog", { name: "Exporting the video" });
+  await exporting.getByRole("button", { name: "Go on working" }).click();
+  const leave = async () => {
+    await page.getByRole("button", { name: /^Project / }).click();
+    await page.getByRole("menuitem", { name: "All projects" }).click();
+  };
+  await leave();
+  const question = page.getByRole("dialog", { name: "The video is still being exported" });
+  await expect(question).toContainText(
+    "If you close the project now, the export stops, and there will be no video.",
+  );
+  await expect(question.getByRole("button", { name: "Go on working" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(question).toHaveCount(0);
+  expect(await callsOf(page, "closeProject")).toEqual([]);
+  // The question goes by itself once the video is there, and the project stays.
+  await leave();
+  await expect(question).toBeVisible();
+  await expect(question).toHaveCount(0, { timeout: 20_000 });
+  await expect(page.getByRole("button", { name: "Export finished" })).toBeVisible();
+  expect(await callsOf(page, "closeProject")).toEqual([]);
+  await leave();
+  await expect(page.getByRole("button", { name: "Make project" })).toBeVisible();
+});
+
+test("closing the app during an import asks first, each time", async ({ page, open }) => {
+  await open("sample=ferry&pace=2000");
+  await openFirst(page);
+  await page.evaluate(() => window.app.send("filesDropped", ["C:\\Videos\\harbour.mp4"]));
+  await expect(page.getByRole("progressbar", { name: "Import of harbour.mp4" })).toBeVisible();
+  await page.evaluate(() => window.app.send("closing", { attempt: 1 }));
+  const question = page.getByRole("dialog", { name: "Files are still being added" });
+  await expect(question).toContainText(
+    "If you close MotionWright now, the files that are not ready yet will not be in your project.",
+  );
+  await expect.poll(() => callsOf(page, "quitBlockedShown")).toHaveLength(1);
+  await page.evaluate(() => window.app.send("closing", { attempt: 2 }));
+  await expect.poll(() => callsOf(page, "quitBlockedShown")).toHaveLength(2);
+  expect(await callsOf(page, "closeProject", "quitWithoutSaving")).toEqual([]);
+  await question.getByRole("button", { name: "Close anyway" }).click();
+  await expect.poll(() => callsOf(page, "quitWithoutSaving")).toHaveLength(1);
+  expect(await callsOf(page, "closeProject")).toEqual([[false]]);
+});
+
 for (const share of [0.6, 0.95]) {
   test(`a slow pinch at ${share} of the opening view keeps its place`, async ({ page, open }) => {
     await open();
