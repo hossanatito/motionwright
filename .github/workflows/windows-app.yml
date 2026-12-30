@@ -116,7 +116,9 @@ jobs:
         continue-on-error: true
         timeout-minutes: 2
         run: |
-          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          # It writes two bytes for each letter, which makes a log that cannot be searched.
+          $said = (Set-DisplayResolution -Width 1920 -Height 1080 -Force *>&1 | Out-String) -replace "`0"
+          $said -split '\r?\n' | Where-Object { $_.Trim() }
           Add-Type -AssemblyName System.Windows.Forms
           "The screen: $([System.Windows.Forms.Screen]::PrimaryScreen.Bounds)"
 
