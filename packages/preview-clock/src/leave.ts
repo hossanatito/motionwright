@@ -11,6 +11,15 @@
 const LIMIT_MS = 10_000;
 
 /**
+ * Whether the browser can move a frame without loading its page again, as `leave` has to. Edge and WebView2
+ * can since version 133, of February 2025. In an older one a page that hangs could go on, and stop the same
+ * graphic when it comes back. So no graphic has a page there, and each waits for its render.
+ */
+export function canLeave(): boolean {
+  return typeof Element.prototype.moveBefore === "function";
+}
+
+/**
  * Takes a frame off the stage and its page out of the frame, whatever the page is doing, and says when
  * it is gone. An empty page comes in its place first. If only the frame is taken away, WebView2 lets a
  * page that hangs go on for 5 to 15 seconds, and if another page of its host comes meanwhile, for good,
@@ -23,14 +32,6 @@ export function leave(
   /** `isEmpty` is false if the empty page did not come in time, so a page that hangs may go on. */
   onGone: (isEmpty: boolean) => void,
 ): void {
-  // An older browser cannot move a frame without loading its page again. So no empty page comes, and
-  // nobody knows whether the page hangs and goes on. Its host is still used again: each graphic would
-  // use one up otherwise.
-  if (typeof frame.moveBefore !== "function") {
-    frame.remove();
-    onGone(true);
-    return;
-  }
   // With its page the frame would end, too, if the stage were taken away now. So it goes elsewhere.
   const place = document.createElement("div");
   place.hidden = true;

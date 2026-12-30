@@ -3,6 +3,7 @@
 import type { Clip, Graphic, MediaItem } from "../../../apps/desktop/src/real-app.ts";
 import type { FileAnswer, GraphicAnswer } from "./answers.ts";
 import { Film, type FilmOptions } from "./film.ts";
+import { canLeave } from "./leave.ts";
 import { GraphicPage } from "./page.ts";
 import type { Hosts, StoppedPages } from "./pages.ts";
 import { covers, shownFrame } from "./schedule.ts";
@@ -228,7 +229,8 @@ export class GraphicLayer implements Layer {
     this.#graphic = graphic;
     this.#answer = () => {
       const { liveUrl, ...rest } = answer();
-      const isUsable = liveUrl !== undefined && this.mayBeLive && !shared.hosts.isSpoilt(liveUrl);
+      const mayBeLive = this.mayBeLive && canLeave();
+      const isUsable = liveUrl !== undefined && mayBeLive && !shared.hosts.isSpoilt(liveUrl);
       return isUsable ? { ...rest, liveUrl } : rest;
     };
     this.#shared = shared;

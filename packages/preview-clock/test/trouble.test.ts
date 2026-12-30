@@ -653,42 +653,21 @@ describe("a graphic that never ends drawing", () => {
     expect(rewriting).toHaveLength(MOST_PAGES / 2);
   });
 
-  test("goes in a browser that cannot move a frame, too, and its host is used again", async () => {
-    const { run, until, pageOf } = await open();
-    await run(() => {
-      Object.assign(Element.prototype, { moveBefore: undefined });
+  test("comes back if it hung without anybody noticing", async () => {
+    // The app gives the same address again as long as the graphic looks the same.
+    const { run, until } = await openLiveIn([], "?hangs", "title");
+    await until("its picture", isAt, 0, page);
+    await run((preview) => preview.watchFor(2000));
+    await run(async (preview) => {
+      preview.stage.seek(1000);
+      while (document.querySelector("#stage iframe")) await preview.watchFor(1);
+      preview.stage.seek(0);
     });
-    const [first, second] = [graphic("title", 300), graphic("other", 300)];
-    const liveUrl = pageOf("title");
-    const stateOf = (one: typeof first) =>
-      project(look, {
-        ...{ media: [], graphics: [first, second] },
-        tracks: [track("graphics", clip(one))],
-      });
-    const answerOf = (key: string, liveUrl: string) => ({ key, liveUrl, renderedUrl: null });
-    await run(
-      (preview, state, answers) => preview.open(state, answers, { liveGraphics: true }),
-      ...([
-        stateOf(first),
-        {
-          ...{ views: {}, sounds: {} },
-          graphics: { title: answerOf("a", liveUrl), other: answerOf("b", `${liveUrl}?again`) },
-        },
-      ] as const),
-    );
-    await until("the first", isAt, 0, page);
-    await run((preview, state) => preview.set(state), stateOf(second));
-    const isOnlySecond = (preview: Api, page: string) => {
-      const frames = [...document.querySelectorAll("iframe")];
-      return (
-        frames.length === 1 && frames[0]?.src.endsWith("?again") && preview.shown()[page] === 0
-      );
-    };
-    await until("the second", isOnlySecond, page);
+    await until("its picture again", isAt, 0, page);
   });
 
-  test("comes back in such a browser, too, if it hung without anybody noticing", async () => {
-    const { run, until, pageOf } = await open();
+  test("is not loaded in a browser that could not take it away, and its render is shown", async () => {
+    const { run, until, pageOf, server } = await open();
     await run(() => {
       Object.assign(Element.prototype, { moveBefore: undefined });
     });
@@ -701,12 +680,13 @@ describe("a graphic that never ends drawing", () => {
       (preview, state, answers) => preview.open(state, answers, { liveGraphics: true }),
       ...([state, { views: {}, sounds: {}, graphics: { title: answer } }] as const),
     );
-    await until("its picture", isAt, 0, page);
-    await run((preview) => preview.watchFor(2000));
-    await run((preview) => preview.stage.seek(1000));
-    await until("its end", () => document.querySelector("iframe") === null);
-    await run((preview) => preview.stage.seek(0));
-    await until("its picture again", isAt, 0, page);
+    await until("the note", hasStopped, "Getting this graphic ready.");
+    expect(await run(() => document.querySelectorAll("iframe").length)).toBe(0);
+    await run((preview, url) => {
+      preview.send("rendered", { graphicId: "title", key: "a", url });
+    }, `${server.address}/title.webm`);
+    await until("its render", isAt, 0, "title.webm");
+    expect(await run((preview) => preview.words())).toEqual([]);
   });
 
   test("is to blame if the next page at its host never says a word", async () => {
