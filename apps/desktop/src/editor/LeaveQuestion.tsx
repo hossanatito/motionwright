@@ -2,6 +2,9 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 import { isExporting, isImporting, type Question, useEditor, useEditorState } from "../state.ts";
 import { Dialog } from "../ui/dialog.tsx";
 
+/** For how long a click or a key can be meant for what was on the screen before, in milliseconds. */
+const TOO_SOON = 500;
+
 /** Something is in the way when the user wants to leave the project or to close the app. */
 export function LeaveQuestion() {
   const question = useEditorState(({ question }) => question);
@@ -77,6 +80,16 @@ function AboutSaving(question: Question) {
     const isOnChoice = document.activeElement?.closest("dialog") !== null;
     if (!canGoOn || !isOnChoice) said.current?.focus();
   }, [canGoOn, isTrying]);
+  // The question can come under the pointer in the middle of a double click, and with other choices
+  // the buttons move. What cannot be taken back has to wait until the user can have seen it.
+  const since = useRef(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: with it, the choices change
+  useLayoutEffect(() => {
+    since.current = performance.now();
+  }, [canGoOn]);
+  const closeWithoutSaving = () => {
+    if (performance.now() - since.current >= TOO_SOON) void editor.leaveWithoutSaving();
+  };
   return (
     <Dialog
       title={
@@ -100,12 +113,7 @@ function AboutSaving(question: Question) {
             Go on working
           </button>
         )}
-        <button
-          type="button"
-          className="button"
-          disabled={isTrying}
-          onClick={() => void editor.leaveWithoutSaving()}
-        >
+        <button type="button" className="button" disabled={isTrying} onClick={closeWithoutSaving}>
           Close without saving
         </button>
         {(canGoOn || isTrying) && (
