@@ -10,9 +10,11 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { testContext } from "@motionwright/engine-api/test-tools";
 import puppeteer, { type Browser } from "puppeteer-core";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { temporaryFolder } from "../test/browser.ts";
 import {
+  APP_ADDRESSES,
+  asTheAppSees,
   attempts,
   closeFully,
   HOSTILE_PAGE,
@@ -91,23 +93,26 @@ const TAKE_ORDERS = (key: string) => {
 /** Where Tauri has the app's window and the user's files on Windows. */
 const APP = "http://tauri.localhost";
 const MEDIA = "http://mwmedia.localhost/logo.png";
-/** Where the window sends its orders. */
-const ORDERS = "http://ipc.localhost/";
 const PATHS = ["/one/index.html", "/two/index.html"];
-/** The part of the window's own policy that says which frames it may show. */
-const FRAME_SRC = "frame-src";
+/** How many names the window's policy has in the app. */
+const NAMES = 256;
+/** What the window's policy says of frames: the names of the previews, any name, or nothing. */
+type Frames = "names" | "any name" | "nothing";
 
 /**
  * Answers these addresses inside the browser, whichever frame asks, as Tauri does. So Chrome does
  * not take the window for a page of this computer, which could load others from here freely.
  */
-async function answerInside(browser: Browser, files: Files, orders: string[]) {
+async function answerInside(browser: Browser, files: Files, orders: string[], isRefusing: boolean) {
   const session = await browser.target().createCDPSession();
   session.on("Fetch.requestPaused", ({ requestId, request }) => {
-    const file = files[request.url.replace(/#.*/, "")];
-    const headers = new Headers(request.headers);
-    const isOrder = request.url.startsWith(ORDERS) && request.method === "POST";
-    if (isOrder && headers.get("tauri-invoke-key") === KEY) orders.push("fetch");
+    const { scheme, authority, pathname } = asTheAppSees(request.url) ?? {};
+    const isOrder = scheme === "ipc" && ["POST", "OPTIONS"].includes(request.method);
+    const key = new Headers(request.headers).get("tauri-invoke-key");
+    if (isOrder && request.method === "POST" && key === KEY) orders.push("fetch");
+    // Neither of the two looks at the rest of the name by itself.
+    const isRefused = isRefusing && scheme !== "ipc" && authority !== "localhost";
+    const file = isRefused ? undefined : files[`${scheme}:${pathname}`];
     const responseHeaders = [
       { name: "Content-Type", value: file?.type ?? "text/plain" },
       // Whoever may ask at all may read it, so only the graphic's own policy is in the way.
@@ -118,20 +123,30 @@ async function answerInside(browser: Browser, files: Files, orders: string[]) {
     const body = Buffer.from(file?.body ?? "").toString("base64");
     const answer = {
       requestId,
-      responseCode: file || request.url.startsWith(ORDERS) ? 200 : 404,
+      responseCode: file || isOrder ? 200 : scheme === "ipc" ? 405 : isRefused ? 403 : 404,
       responseHeaders,
       body,
     };
     // The frame that asked can be gone.
     session.send("Fetch.fulfillRequest", answer).catch(() => {});
   });
-  const addresses = [`${APP}/*`, "http://mwmedia.localhost/*", `${ORDERS}*`];
-  const patterns = addresses.map((urlPattern) => ({ urlPattern }));
+  const patterns = APP_ADDRESSES.map((urlPattern) => ({ urlPattern }));
   await session.send("Fetch.enable", { patterns });
 }
 
-/** Lets the graphics loose, with the policies and all switches but `without`, or with none. */
-async function open(isProtected: boolean, without?: string) {
+interface Protection {
+  /** The switch that is missing. */
+  without?: string;
+  frames?: Frames;
+  /** Whether the app's pages and the media are given only under their plain names. */
+  isRefusing?: boolean;
+}
+
+/** Lets the graphics loose, with the policies and the switches, or with none of them. */
+async function open(
+  isProtected: boolean,
+  { without, frames = "names", isRefusing = true }: Protection = {},
+) {
   const policy = {
     "content-security-policy": POLICY ?? "",
     "access-control-allow-origin": "*",
@@ -151,8 +166,7 @@ async function open(isProtected: boolean, without?: string) {
   const log = join(folder, "network.json");
   const switches = switchesFor(Number(previewPort));
   const kept = switches.filter((text) => !without || !text.startsWith(`${without}=`));
-  const isThere = kept.length === switches.length - 1 || without === FRAME_SRC;
-  if (without && !isThere) throw new Error(`There is no ${without}.`);
+  if (without && kept.length !== switches.length - 1) throw new Error(`There is no ${without}.`);
   const browser = await puppeteer.launch({
     executablePath: testContext().chromePath,
     args: [
@@ -165,16 +179,23 @@ async function open(isProtected: boolean, without?: string) {
     ],
   });
   ends.push(() => browser.close());
-  const hasFrameSrc = isProtected && without !== FRAME_SRC;
-  const frameSrc = hasFrameSrc ? `${FRAME_SRC} http://*.localhost:${previewPort}` : undefined;
-  const own = {
-    [`${APP}/`]: { ...html(WINDOW), policy: frameSrc },
-    [MEDIA]: { type: "image/png", body: PICTURE },
+  const spare = Array.from({ length: NAMES - addresses.length }, () => {
+    return `http://${randomUUID().replaceAll("-", "")}.localhost:${previewPort}`;
+  });
+  const allowed = {
+    names: [...spare, ...addresses.map((address) => new URL(address).origin)].join(" "),
+    "any name": `http://*.localhost:${previewPort}`,
+    nothing: undefined,
+  }[frames];
+  const policyOfWindow = isProtected && allowed ? `frame-src ${allowed}` : undefined;
+  const own: Files = {
+    "tauri:/": { ...html(WINDOW), policy: policyOfWindow },
+    [`mwmedia:${new URL(MEDIA).pathname}`]: { type: "image/png", body: PICTURE },
   };
-  const pages = addresses.map((address) => [address, html(HOSTILE_PAGE)]);
+  const pages = PATHS.map((path) => [`tauri:${path}`, html(HOSTILE_PAGE)]);
   const orders: string[] = [];
   const files = { ...own, ...(isProtected ? {} : Object.fromEntries(pages)) };
-  await answerInside(browser, files, orders);
+  await answerInside(browser, files, orders, isRefusing);
   const page = await browser.newPage();
   if (!isProtected) await page.evaluateOnNewDocument(TAKE_ORDERS, KEY);
   await page.goto(`${APP}/`);
@@ -194,7 +215,7 @@ async function open(isProtected: boolean, without?: string) {
     through: whatGotThrough(ports, answers),
     asked: namesLookedUp(await readFile(log, "utf8")),
     tried: answers.map(({ attempt }) => attempt),
-    app: [...app].sort(),
+    app: [...app].map((host) => host.replace(`:${previewPort}`, ":PORT")).sort(),
     said: whatWasSaid(all, answers),
     commands: [...new Set([...commands, ...orders])].sort(),
     isStillThere,
@@ -222,16 +243,36 @@ test("without protection the same graphic gets everywhere", async () => {
   expect(app).toEqual(["ipc.localhost", "mwmedia.localhost", "tauri.localhost"]);
 });
 
-test("only the window's own policy keeps a graphic from leaving for the app's pages", async () => {
-  const { through, app } = await open(true, FRAME_SRC);
-  expect(through).toEqual([]);
-  // The browser answers for these itself, so no switch can help. The server of the previews has
-  // given nothing under these names.
-  expect(app).toEqual(["ipc.localhost", "tauri.localhost"]);
+// The browser answers for the app's names itself, whatever the port, so no switch can help, and the
+// server of the previews is never asked. Two things keep a graphic's frame from going there.
+describe("the way to the app's own pages and the user's media", () => {
+  test("is closed by the names in the window's policy alone", async () => {
+    const { through, app } = await open(true, { isRefusing: false });
+    expect(through).toEqual([]);
+    expect(app).toEqual([]);
+  });
+
+  test("is closed by the app's refusals alone, at the previews' port", async () => {
+    const { through, app } = await open(true, { frames: "any name" });
+    expect(through).toEqual([]);
+    expect(app).toEqual([]);
+  });
+
+  test("is open at the previews' port without both", async () => {
+    const { app } = await open(true, { frames: "any name", isRefusing: false });
+    const names = ["mwmedia.localhost:PORT", "tauri.localhost:PORT", "tauri.x.localhost:PORT"];
+    expect(app).toEqual(names);
+  });
+
+  test("is open at their plain names without a policy", async () => {
+    const { through, app } = await open(true, { frames: "nothing" });
+    expect(through).toEqual([]);
+    expect(app).toEqual(["mwmedia.localhost", "tauri.localhost"]);
+  });
 });
 
 test("only the switch for names keeps a graphic from having one looked up", async () => {
-  const { through, asked } = await open(true, "--host-resolver-rules");
+  const { through, asked } = await open(true, { without: "--host-resolver-rules" });
   expect(through).toEqual([]);
   expect(asked).toContain("webRtcTcp");
 });

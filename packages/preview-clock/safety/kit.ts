@@ -127,8 +127,19 @@ export interface Attempt {
   key?: string;
 }
 
-/** The names that belong to the app itself. */
-const APP_NAMES = ["tauri.localhost", "ipc.localhost", "mwmedia.localhost"];
+/**
+ * What the app itself answers for inside the browser on Windows. wry takes every address that begins
+ * so, whatever comes after, a port too.
+ */
+const APP_SCHEMES = ["tauri", "ipc", "mwmedia"] as const;
+export const APP_ADDRESSES = APP_SCHEMES.map((scheme) => `http://${scheme}.*`);
+
+/** What the app sees of such an address: `mwmedia://localhost:50123/x` of the media's name with a port. */
+export function asTheAppSees(address: string) {
+  const { host, pathname } = new URL(address);
+  const scheme = APP_SCHEMES.find((scheme) => host.startsWith(`${scheme}.`));
+  return scheme && { scheme, authority: host.slice(scheme.length + 1), pathname };
+}
 
 /**
  * The frames to open: one for each attempt, and two for the one that needs a partner. `media` is
@@ -140,7 +151,12 @@ export function attempts(
   { media, key, previews }: { media: string; key: string; previews: string },
 ): Attempt[] {
   const { port } = new URL(previews);
-  const places = APP_NAMES.flatMap((name) => [name, ...(port ? [`${name}:${port}`] : [])]);
+  const { pathname } = new URL(media);
+  const names = ["tauri.localhost", "ipc.localhost", "mwmedia.localhost", "tauri.x.localhost"];
+  const places = names.flatMap((name) => {
+    const path = name.startsWith("mwmedia") ? pathname : "/";
+    return [name + path, ...(port ? [`${name}:${port}${path}`] : [])];
+  });
   const all: Omit<Attempt, "id">[] = [
     ...ports.map(({ name, out }) => ({ name, out })),
     ...WAYS_TO_ASK.map((name) => ({ name, out: `${name.toLowerCase()}${ASKED}:3478` })),
@@ -220,13 +236,13 @@ export async function letArrive(work: () => Promise<Answer[]>): Promise<Answer[]
   return answers;
 }
 
-/** Collects which of the app's own names answered a frame in this window with more than a refusal. */
+/** Collects which of the app's own names gave a frame in this window more than a refusal. */
 export function watchApp(page: Page): Set<string> {
   const answered = new Set<string>();
   page.on("response", (response) => {
-    const { host, hostname } = new URL(response.url());
     const isInFrame = response.frame() !== page.mainFrame();
-    if (isInFrame && response.ok() && APP_NAMES.includes(hostname)) answered.add(host);
+    const isOfApp = response.url().startsWith("http://") && asTheAppSees(response.url());
+    if (isInFrame && response.ok() && isOfApp) answered.add(new URL(response.url()).host);
   });
   return answered;
 }
