@@ -97,4 +97,5 @@ Nothing here loses work in normal use.
 - The limit of six live graphics counts graphics, not pages. While all change there may be twelve for a moment.
 - A jump of the computer's clock on Windows can give a stuck graphic a second more. A sound that never answers is silent for two seconds, and a stop of more than five seconds counts as sleep. At ten times the speed the picture is 1.6 frames behind.
 - The notices need one more entry before the app loads a part of itself later on, and four rare ways of adding a file are not noticed.
+- On GitHub's Windows a paused picture at frame 0 did not come within a minute, once. The likely cause was found and mended: a live graphic that was held up for five seconds was given up for good. That it was the cause is not proved. About 88,000 more steps, half of them on a busy machine, showed none.
 - Seen once, cause unknown: one of 144 photographs with layers ten frames apart; "only the last of many quick steps counts" red once in about 1,400 tries; sound 65 thousandths of a second late on a very slow computer.
