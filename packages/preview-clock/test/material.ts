@@ -137,6 +137,11 @@ export async function makePage(
   // systems it does so without it. A page of the same site that comes then is stopped, too.
   if (${loopsFrom !== Infinity}) addEventListener("pagehide", () => {});
   if (location.search === "?stays") addEventListener("beforeunload", () => {});
+  // It hangs once it has drawn, so that nobody waits for it, and its process stays for a while.
+  if (location.search === "?hangs") {
+    addEventListener("pagehide", () => {});
+    setTimeout(() => { for (;;); }, 1000);
+  }
   // It keeps sending itself to a new address.
   if (location.search.startsWith("?wanders")) location.search = "?wanders" + Math.random();
   // It keeps writing itself anew where it is, and each time the browser says that it has loaded.

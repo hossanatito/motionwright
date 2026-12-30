@@ -13,6 +13,15 @@ const [SLOWEST, FASTEST] = [0.0625, 16];
 const NEAR_ENOUGH_SECONDS = 0.1;
 /** A new video that never comes to where the clock is counts as one that keeps stopping. */
 const HIDDEN_LIMIT_MS = 8000;
+/** By then the browser has told which frame came after a seek, times how slow the computer is. */
+const TOLD_MS = 100;
+/**
+ * Where in a frame the video is sent, first and when a later one came. A seek to where it already claims
+ * to be does not help.
+ */
+const PLACES = [0.5, 0.6, 0.7, 0.8] as const;
+/** Some files store their times rounded to a millisecond. */
+const ROUNDING_SECONDS = 0.001;
 /** Where nothing of the clip has been seen yet, a picture may be so far from the clock. */
 const NEAREST_SECONDS = 0.25;
 
@@ -57,6 +66,12 @@ export class Film {
   #wanted = 0;
   #asked: number | undefined;
   #shown: number | undefined;
+  /** How often it was sent to that one, to which second of the file, and when it got there. */
+  #sent = 0;
+  #sentTo = 0;
+  #sentAt = 0;
+  /** When in the file the picture begins that the browser told of last. That one is on the screen. */
+  #told: number | undefined;
   /** It stands still, and the frame to show has yet to come. */
   #isWaiting = false;
   /** It follows the clock. */
@@ -169,7 +184,28 @@ export class Film {
     this.#asked = this.#wanted;
     this.#asks = [this.#asked, ...this.#asks].slice(0, 2);
     this.#shown = undefined;
-    this.#goTo(this.#secondOf(this.#wanted + 0.5));
+    this.#sent = 0;
+    this.#sentTo = this.#secondOf(this.#wanted + PLACES[0]);
+    this.#goTo(this.#sentTo);
+  }
+
+  /**
+   * When the project is paused while the next frame is on its way, Chrome can leave that one on the screen,
+   * though the video says that it has gone back. Nothing else would put it right. Only a later picture is
+   * surely a wrong one: in a file with fewer frames than the project, the right one can be from long before.
+   */
+  #makeSure(now: number): void {
+    const { slowness } = this.#options.refresh;
+    if (this.#told === undefined || this.#video.seeking) return;
+    if (this.#told <= this.#sentTo + ROUNDING_SECONDS) return;
+    if (now - this.#sentAt < TOLD_MS * slowness) return;
+    // It does not try for ever.
+    const place = PLACES[this.#sent + 1];
+    if (place === undefined) return;
+    this.#sent++;
+    // What is on the screen stays until the right one comes, and is not worth a copy.
+    this.#sentTo = this.#secondOf(this.#wanted + place);
+    this.#video.currentTime = this.#sentTo;
   }
 
   /** The place in the file, but never its very end, where nothing is shown. */
@@ -234,8 +270,10 @@ export class Film {
   check(now: number): void {
     if (this.#isPlaying) return;
     if (this.#tries.mustTry(now)) this.#renew();
-    if (this.isShown) this.#setLost(false);
-    else this.#mend(now, false);
+    if (this.isShown) {
+      this.#setLost(false);
+      this.#makeSure(now);
+    } else this.#mend(now, false);
   }
 
   /**
@@ -360,6 +398,7 @@ export class Film {
         requestAnimationFrame(() => {
           if (isOld() || this.#isPlaying || this.#hasFailed || video.seeking) return;
           this.#shown = this.#asked;
+          this.#sentAt = performance.now();
           this.#isWaiting = false;
           this.#uncover();
           onChange();
@@ -370,6 +409,7 @@ export class Film {
     const onFrame = (_: number, { mediaTime, expectedDisplayTime }: VideoFrameCallbackMetadata) => {
       if (isOld()) return;
       const frame = Math.round(mediaTime * framesPerSecond);
+      this.#told = mediaTime;
       this.#steering.announce(this.#placeOf(frame), expectedDisplayTime);
       this.#rescue.sawFrame(performance.now(), this.#options.refresh.slowness);
       this.#isLeftOld = true;
@@ -427,6 +467,7 @@ export class Film {
     this.#asked = undefined;
     this.#asks = [];
     this.#shown = undefined;
+    this.#told = undefined;
     this.#mustJoin = this.#isPlaying;
     this.#video = this.#makeVideo();
     this.element.replaceChildren(this.#video, ...(this.#kept ? [this.#kept] : []));

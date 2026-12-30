@@ -687,6 +687,28 @@ describe("a graphic that never ends drawing", () => {
     await until("the second", isOnlySecond, page);
   });
 
+  test("comes back in such a browser, too, if it hung without anybody noticing", async () => {
+    const { run, until, pageOf } = await open();
+    await run(() => {
+      Object.assign(Element.prototype, { moveBefore: undefined });
+    });
+    const state = project(look, {
+      ...{ media: [], graphics: [title] },
+      tracks: [track("graphics", clip(title))],
+    });
+    const answer = { key: "a", liveUrl: `${pageOf("title")}?hangs`, renderedUrl: null };
+    await run(
+      (preview, state, answers) => preview.open(state, answers, { liveGraphics: true }),
+      ...([state, { views: {}, sounds: {}, graphics: { title: answer } }] as const),
+    );
+    await until("its picture", isAt, 0, page);
+    await run((preview) => preview.watchFor(2000));
+    await run((preview) => preview.stage.seek(1000));
+    await until("its end", () => document.querySelector("iframe") === null);
+    await run((preview) => preview.stage.seek(0));
+    await until("its picture again", isAt, 0, page);
+  });
+
   test("is to blame if the next page at its host never says a word", async () => {
     const { run, until, untilSeen, pageOf, server } = await openLive("loops", "title");
     await untilSeen(0, page, "loops/index.html");

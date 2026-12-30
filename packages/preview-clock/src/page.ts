@@ -171,7 +171,9 @@ export class GraphicPage {
     this.#loaded = undefined;
     this.isLeaving = true;
     connection.close();
-    const isWell = this.#length !== undefined && this.#waitingSince === undefined;
+    // Without an empty page nobody knows, so the next one gives the process time to end.
+    const isKnown = typeof frame.moveBefore === "function";
+    const isWell = isKnown && this.#length !== undefined && this.#waitingSince === undefined;
     leave(frame, refresh.slowness, (isEmpty) => {
       this.isLeaving = false;
       if (!isEmpty) hosts.spoil(this.url);

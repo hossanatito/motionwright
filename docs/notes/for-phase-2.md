@@ -38,6 +38,7 @@ Things decided, learned or put off while building the editor. The Phase 2 plan m
 - Any new way out of a graphic's page belongs in `packages/preview-clock/safety/hostile.html`. `safety/window.ts` tries them all in the built app on Windows, as WebView2 changes on its own.
 - **Browsers say nothing of a switch they don't know,** and full Chrome and the headless shell know different ones. Only the last `--disable-features` counts. A switch that protects needs a test that sees it work.
 - A graphic can still send packets to the preview server's own port on this computer. The server does not listen for them, though another program could be on that number.
+- **Cheaper copies of the last picture.** `new VideoFrame(video)` took 0.0 ms, and the copy that is drawn now (`packages/preview-clock/src/film.ts`) 15 to 18 ms, at 1080p without a graphics card. It needs `crossOrigin` on the videos, and only one such frame may be kept at a time. Not tried with hardware decoding.
 - The preview misses scripts that are written into the page late, and errors in a frame inside the graphic. The export finds them.
 - A sound file that does not answer is silent for some seconds before it is asked for again. If the window is held up for over 5 seconds without sound, playing stops.
 

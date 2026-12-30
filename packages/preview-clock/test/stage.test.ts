@@ -9,7 +9,9 @@ import {
   frames,
   keptUp,
   look,
+  off,
   page,
+  slowShare,
   song,
   title,
   told,
@@ -31,6 +33,51 @@ describe("while it stands still", () => {
       expect(await photograph(0, 1)).toEqual([frame, frame]);
     }
   });
+
+  test.each([
+    ["once", 1],
+    ["twice", 2],
+  ])("the right frame comes, though the browser leaves another %s", async (_, times) => {
+    const { run, untilSeen, photograph } = await openAll({ rendered: true });
+    await untilSeen(0, "field.mp4", "title.webm");
+    await run((preview, times) => {
+      for (const name of ["field.mp4", "title.webm"]) preview.missFrames(name, times);
+      preview.stage.seek(120);
+    }, times);
+    await untilSeen(120, "field.mp4", "title.webm");
+    // And it stays.
+    await run((preview) => preview.watchFor(1000));
+    expect(await photograph(0, 1)).toEqual([120, 120]);
+  });
+
+  test.each([24, 60])(
+    "a file of %d frames a second is sent to each frame only once",
+    async (fps) => {
+      const { run, until, server } = await openAll({ hasMusic: false });
+      const name = `at-${fps}.mp4`;
+      await run((preview, videoUrl) => {
+        preview.answer({ views: { field: { videoUrl } } });
+        preview.send("viewChanged", { mediaId: "field" });
+      }, `${server.address}/${name}`);
+      await until("the file", (preview, name) => preview.shown()[name] !== undefined, name);
+      const seeks = await run(async (preview, name) => {
+        const videos = [...document.querySelectorAll<HTMLVideoElement>("#stage video[src]")];
+        const video = videos.find(({ src }) => src.endsWith(name));
+        if (!video) throw new Error("There is no such video.");
+        let count = 0;
+        video.addEventListener("seeking", () => count++);
+        const seeks: number[] = [];
+        for (const frame of [31, 32, 33, 34, 35]) {
+          count = 0;
+          preview.stage.seek(frame);
+          await preview.watchFor(1000);
+          seeks.push(count);
+        }
+        return seeks;
+      }, name);
+      expect(seeks).toEqual([1, 1, 1, 1, 1]);
+    },
+  );
 
   test("only the last of many quick steps counts", async () => {
     const { run, untilSeen, photograph } = await openAll();
@@ -172,14 +219,21 @@ describe("after a jump to where a graphic is that was not there before", () => {
     await goTo(opened, 270, [0, NONE], [270, 70]);
   });
 
-  test("footage and a graphic that are both new there come together", async () => {
+  test.each([
+    ["the graphic", { view: 100, graphic: 200 }],
+    ["the footage", { view: 300, graphic: 0 }],
+  ])("both are new there and come together if %s is told last", async (_, lateMs) => {
     const opened = await openLate(false, 300);
     const { run, untilSeen } = opened;
     const other = footage("other", frames);
-    await run((preview, videoUrl) => {
-      Object.assign(preview.answers.views, { other: { videoUrl } });
-      preview.lateMs = { view: 100, graphic: 200 };
-    }, `${opened.server.address}/field.mp4`);
+    await run(
+      (preview, videoUrl, lateMs) => {
+        Object.assign(preview.answers.views, { other: { videoUrl } });
+        preview.lateMs = lateMs;
+      },
+      `${opened.server.address}/field.mp4`,
+      lateMs,
+    );
     const state = project(look, {
       ...{ media: [field, other], graphics: [title] },
       tracks: [
@@ -232,6 +286,57 @@ describe("after a jump to where a graphic is that was not there before", () => {
       return waits.sort((a, b) => a - b);
     });
     expect(waits[6]).toBeLessThan(5);
+  });
+
+  test("the old picture stays if footage that is there gets a new address in that moment", async () => {
+    const opened = await open();
+    const { run } = opened;
+    const other = footage("other", frames);
+    const state = project(look, {
+      media: [field, other],
+      tracks: [track("footage", clip(field), clip(other, { start: 300 }))],
+    });
+    const videoUrl = `${opened.server.address}/field.mp4`;
+    await run(
+      (preview, state, videoUrl) => {
+        const views = { field: { videoUrl }, other: { videoUrl } };
+        preview.open(state, { views, sounds: {}, graphics: {} }, { liveGraphics: true });
+        preview.stage.seek(299);
+      },
+      state,
+      videoUrl,
+    );
+    await expect.poll(() => photographOf(opened), { timeout: 30_000 }).toEqual([299, NONE]);
+    const blank = await run(async (preview, videoUrl) => {
+      const videos = () => [...document.querySelectorAll<HTMLVideoElement>("#stage video[src]")];
+      const areReady = () =>
+        videos().length === 2 && videos().every(({ readyState }) => readyState >= 2);
+      const refresh = () => new Promise(requestAnimationFrame);
+      const isSeen = (one: Element) => one.checkVisibility({ visibilityProperty: true });
+      const blank: number[] = [];
+      for (let time = 0; time < 5; time++) {
+        while (!areReady()) await refresh();
+        await preview.watchFor(400);
+        preview.stage.seek(300);
+        // The stage has asked for the new picture by then, and has yet to look whether it is there.
+        await refresh();
+        preview.answer({
+          views: { field: { videoUrl }, other: { videoUrl: `${videoUrl}?again=${time}` } },
+        });
+        preview.send("viewChanged", { mediaId: "other" });
+        let count = 0;
+        const until = performance.now() + 250;
+        while (performance.now() < until) {
+          await refresh();
+          if (!videos().some((video) => isSeen(video) && video.readyState >= 2)) count++;
+        }
+        blank.push(count);
+        while (!areReady()) await refresh();
+        preview.stage.seek(299);
+      }
+      return blank;
+    }, videoUrl);
+    expect(blank).toEqual([0, 0, 0, 0, 0]);
   });
 
   test("they come together while it plays, too", async () => {
@@ -649,18 +754,38 @@ describe("footage that stands still while it should play", () => {
     const samples = await run((preview) => preview.watch(6500));
     return { samples, seconds: await heardFrom(0) };
   }
+  /** At a quarter of a core 3 to 9% are lost, and it is late now and then. A computer that keeps up loses none. */
+  const SLOW_SHARE_AFTER_A_STOP = 0.02;
+  /** How far the video is from the clock at each look. */
+  const offs = (samples: Sample[]) =>
+    samples.map(({ clock, shown }) => Math.abs((shown["field.mp4"] ?? clock) - clock));
 
   test.each([120, 700, 1500, 3000])(
     "for %d ms is back on time, and the sound never stops",
     async (ms) => {
-      const { samples, seconds } = await stop(ms);
-      expectOnTime(samples.slice(-40), 10);
+      // That the rule brings it back is proved on a clock of its own in `steering.test.ts`. Here the
+      // computer has to keep up all along: one that is starved on the way takes longer.
+      let { samples, seconds } = await stop(ms);
+      // This goes by what was measured on every computer. What is asked for in the end is up to `keptUp`.
+      for (let again = 0; again < 2 && slowShare(samples) >= SLOW_SHARE_AFTER_A_STOP; again++) {
+        ({ samples, seconds } = await stop(ms));
+      }
+      const last = samples.slice(-40);
       const [first, final] = [samples[0], samples.at(-1)] as [Sample, Sample];
       // From the first sample to the pause, and the pause came after the last look.
       expect(seconds).toBeGreaterThan(final.clock / 30);
-      const played = ((final.clock - first.clock) / 30) * 1000;
-      // On a computer that is too slow, the sound output itself falls behind.
-      if (keptUp(samples)) expect(Math.abs(played - (final.at - first.at))).toBeLessThan(150);
+      if (keptUp(samples, SLOW_SHARE_AFTER_A_STOP)) {
+        expect(off(last)).toBeLessThan(10);
+        const played = ((final.clock - first.clock) / 30) * 1000;
+        expect(Math.abs(played - (final.at - first.at))).toBeLessThan(150);
+        return;
+      }
+      console.warn(
+        `After ${ms} ms this computer was too slow, three times, to ask for more than this:`,
+      );
+      console.warn("the video moves and comes nearer to the clock, and the sound goes on.");
+      expect(new Set(last.map(({ shown }) => shown["field.mp4"])).size).toBeGreaterThan(1);
+      expect(Math.min(...offs(last))).toBeLessThan(Math.max(...offs(samples)));
     },
   );
 

@@ -86,6 +86,21 @@ HTMLMediaElement.prototype.play = function (this: HTMLVideoElement) {
   const isHeld = this.src !== "" && (areAllHeld || held.has(this));
   return isHeld ? Promise.resolve() : play.call(this);
 };
+/**
+ * Chrome does this now and then when a video is paused, and sent to a place, while its next frame is on its
+ * way: that one stays on the screen, though the video says that it has gone where it was sent.
+ */
+const missing = new Map<HTMLVideoElement, number>();
+const time = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "currentTime");
+if (!time) throw new Error("A video has no time.");
+Object.defineProperty(HTMLMediaElement.prototype, "currentTime", {
+  ...time,
+  set(this: HTMLVideoElement, second: number) {
+    const count = missing.get(this) ?? 0;
+    missing.set(this, count - 1);
+    time.set?.call(this, count > 0 ? second + 1 / framesPerSecond : second);
+  },
+});
 /** The names of all files that a video was made for. */
 const named: string[] = [];
 
@@ -321,6 +336,11 @@ export const api = {
         if (stage.playing) void play.call(video);
       }, ms);
     }
+  },
+  /** The next so many times that this video is sent to a frame, the one after that comes. */
+  missFrames(name: string, count: number) {
+    for (const video of videos)
+      if (video.src && nameOfUrl(video.src) === name) missing.set(video, count);
   },
   holdAll() {
     areAllHeld = true;
