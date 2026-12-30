@@ -63,6 +63,16 @@ impl Colour {
         matches!(self.transfer.as_str(), "arib-std-b67" | "smpte2084")
     }
 
+    /// More colours than BT.709 has. P3 is what iPhones film in without HDR.
+    fn is_wide(&self) -> bool {
+        self.primaries.starts_with("bt2020") || self.primaries == "smpte432"
+    }
+
+    /// Whether `to_bt709` works with floats, for which FFmpeg needs far more memory and time.
+    pub fn takes_floats(&self) -> bool {
+        self.is_hdr() || self.is_wide()
+    }
+
     /// The FFmpeg filters, joined with commas, that bring a picture to 8-bit 4:2:0 BT.709 and
     /// mark it so. The export has to use the same ones, or it does not match the preview. They are
     /// slow for HDR, so scale the picture down before them.
@@ -71,10 +81,8 @@ impl Colour {
         // file says of itself does.
         let known =
             |field: &str, names: &[&'static str]| names.iter().copied().find(|name| *name == field);
-        // P3 is what iPhones film in without HDR.
-        let is_wide = self.primaries.starts_with("bt2020") || self.primaries == "smpte432";
         let mut filters = Vec::new();
-        if self.is_hdr() || is_wide {
+        if self.takes_floats() {
             let transfer = known(
                 &self.transfer,
                 &[

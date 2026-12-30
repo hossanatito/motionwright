@@ -4,9 +4,10 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use common::{ffmpeg, ffmpeg_with, in_time, tools};
-use mw_media::{MediaError, PictureFormat, Probe, Sound, probe};
+use common::{Film, ffmpeg, ffmpeg_with, in_time, tools};
+use mw_media::{Library as _, MediaError, PictureFormat, Probe, Sound, probe, probe_of};
 use mw_project::MediaKind;
+use mw_runtime::Tools;
 use tempfile::TempDir;
 
 const TEST_PICTURE: &str = "-f lavfi -i testsrc2=s=320x180:r=30:d=2";
@@ -257,4 +258,36 @@ async fn names_mean_nothing_but_the_file() {
             assert_eq!(found.kind == MediaKind::Video, ending == "mp4");
         }
     }
+}
+
+/// Some kinds of files have to be read from start to end, which takes long for a long recording.
+#[tokio::test]
+async fn an_item_is_looked_into_once_for_each_content() {
+    let (_folder, film) = Film::new();
+    let (_other, file) = place("a.mkv");
+    ffmpeg(&format!("{TEST_PICTURE} {H264}"), &file);
+    let item = film.import(&file).await.unwrap();
+    let nothing = Tools {
+        ffprobe: "no such program".into(),
+        ..tools()
+    };
+    let project = film.folder().to_owned();
+    let ask = async |tools: &Tools| {
+        let cancel = Default::default();
+        in_time(probe_of(tools, &project, &item, &cancel)).await
+    };
+    let known = ask(&nothing).await.unwrap();
+    assert_eq!(known, look(&file).await.unwrap());
+    assert_eq!(known.frames(30.0), Some(60));
+
+    // The cache may be deleted at any time.
+    std::fs::remove_file(film.cached("probe2.json")).unwrap();
+    assert!(ask(&nothing).await.is_err());
+    assert_eq!(ask(&tools()).await.unwrap(), known);
+    assert_eq!(ask(&nothing).await.unwrap(), known);
+
+    // Another file in its place is looked into anew.
+    let source = "-f lavfi -i testsrc2=s=320x180:r=30:d=1";
+    ffmpeg(&format!("{source} {H264}"), &project.join(&item.file));
+    assert_eq!(ask(&tools()).await.unwrap().frames(30.0), Some(30));
 }

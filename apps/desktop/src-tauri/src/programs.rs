@@ -534,6 +534,32 @@ mod tests {
                     "no {name}: {encoders}"
                 );
             }
+            // What `mw-export` uses.
+            let filters = output_of(&tools.ffmpeg, &["-hide_banner", "-filters"]).await;
+            let names = "alphaextract alphamerge blend bwdif color crop extractplanes format fps \
+                         lut lutyuv overlay premultiply scale sendcmd setparams setpts setsar \
+                         metadata settb split tpad trim unpremultiply";
+            for name in names.split_whitespace() {
+                assert!(
+                    filters.contains(&format!(" {name} ")),
+                    "no {name}: {filters}"
+                );
+            }
+            // Its filters are in a file, because Windows limits how long a command can be.
+            let graph = folder.path().join("it's a graph.txt");
+            std::fs::write(&graph, "color=s=16x16,trim=end_frame=1[out]").unwrap();
+            let graph = format!("file:{}", graph.display());
+            let drawn = [
+                "-/filter_complex",
+                &graph,
+                "-map",
+                "[out]",
+                "-f",
+                "framemd5",
+                "-",
+            ];
+            let drawn = output_of(&tools.ffmpeg, &drawn).await;
+            assert!(drawn.contains("0,          0,          0,"), "{drawn}");
             // What `mw-media` uses. A list of names can stand for one entry, as in `mov,mp4`.
             for (kind, names) in [
                 (

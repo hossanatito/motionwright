@@ -34,7 +34,7 @@ pub use serve::{SCHEME, address_of, answer};
 pub use sound::sound_at_speed;
 #[doc(hidden)]
 pub use view::cache_folder;
-pub use view::{Strip, View, Views};
+pub use view::{Strip, View, Views, probe_of};
 
 /// Deletes what a crash has left half written in a project's cache. The project has to be open in
 /// this app, so that no other one writes there.
