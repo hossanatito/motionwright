@@ -5,10 +5,13 @@ import { isExporting, type State, useEditor, useEditorState } from "../state.ts"
 import { Dialog } from "../ui/dialog.tsx";
 import "./export.css";
 
-/** How much of the whole export is done. Drawing and putting together count as one half each. */
-export function shareOf(state: State["export"]): number {
+/**
+ * How much of the whole export is done. Drawing and putting together count as one half each, unless
+ * there was nothing to draw.
+ */
+function shareOf({ export: state, hasDrawn }: State): number {
   if (state?.state === "rendering") return state.share / 2;
-  if (state?.state === "combining") return 0.5 + state.share / 2;
+  if (state?.state === "combining") return hasDrawn ? 0.5 + state.share / 2 : state.share;
   return state?.state === "done" ? 1 : 0;
 }
 
@@ -18,6 +21,7 @@ const percent = (share: number) => `${Math.floor(share * 100)}%`;
 export function ExportButton() {
   const editor = useEditor();
   const state = useEditorState((state) => state.export);
+  const share = useEditorState(shareOf);
   const [isOpen, setIsOpen] = useState(false);
   /** The export has ended while nobody was looking. */
   const [isNews, setIsNews] = useState(false);
@@ -28,7 +32,7 @@ export function ExportButton() {
     if (!isOpen && (kind === "done" || kind === "failed")) setIsNews(true);
   }, [kind, editor]);
   let label = "Export";
-  if (isExporting(state)) label = `Exporting ${percent(shareOf(state))}`;
+  if (isExporting(state)) label = `Exporting ${percent(share)}`;
   else if (isNews && kind === "done") label = "Export finished";
   else if (isNews && kind === "failed") label = "Export failed";
   return (
@@ -164,7 +168,7 @@ function UnderWay({
   const [isStopping, setIsStopping] = useState(false);
   const isChoosing = state.state === "choosing";
   const isBefore = isChoosing || state.state === "settling";
-  const share = shareOf(state);
+  const share = useEditorState(shareOf);
   let doing = isStopping ? "Stopping" : DOING[state.state];
   if (state.state === "settling" && state.waitingFor) doing = state.waitingFor;
   return (

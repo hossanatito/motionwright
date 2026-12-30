@@ -35,7 +35,8 @@ pub struct ExportRequest {
     rename_all_fields = "camelCase"
 )]
 pub enum ExportState {
-    /// The graphics are being rendered. `share` goes from 0 to 1.
+    /// The graphics are being rendered. `share` goes from 0 to 1, or stays at 0 if all of them
+    /// were rendered before.
     Rendering {
         #[specta(type = i32)]
         share: f64,

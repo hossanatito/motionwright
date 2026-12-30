@@ -283,7 +283,10 @@ export type ExportRequest = {
 
 /**  How the export is going. */
 export type ExportState = 
-/**  The graphics are being rendered. `share` goes from 0 to 1. */
+/**
+ *  The graphics are being rendered. `share` goes from 0 to 1, or stays at 0 if all of them
+ *  were rendered before.
+ */
 { state: "rendering"; share: number } | 
 /**  Everything is being put together in the MP4. `share` starts from 0 again. */
 { state: "combining"; share: number } | 

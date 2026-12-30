@@ -123,6 +123,8 @@ export interface State extends Seen {
     | { state: "settling"; waitingFor: string | undefined }
     | { state: "choosing" }
     | undefined;
+  /** The export under way had a graphic to draw. Those from an earlier export are used again. */
+  hasDrawn: boolean;
   question: Question | undefined;
   notices: readonly Notice[];
   /** How many commands have not answered in time. */
@@ -134,7 +136,7 @@ export interface State extends Seen {
 /** What belongs to one project. What is open, and what waits, is in `Changes`. */
 const NOTHING_OPEN = {
   ...{ selection: [], imports: [], added: [] },
-  ...{ views: {}, failures: {}, clipProblems: {}, export: undefined },
+  ...{ views: {}, failures: {}, clipProblems: {}, export: undefined, hasDrawn: false },
   question: undefined,
   save: { state: "saved" },
 } satisfies Partial<State>;
@@ -261,7 +263,12 @@ export class Editor {
       app.onExportChanged(
         hear((state) => {
           this.#eventCount.export += 1;
-          this.#set({ export: state });
+          // While nothing is drawn, its share stays at 0.
+          const hasDrawn =
+            state.state === "rendering"
+              ? state.share > 0
+              : state.state === "combining" && this.state.hasDrawn;
+          this.#set({ export: state, hasDrawn });
         }),
       ),
       app.onProjectChanged(

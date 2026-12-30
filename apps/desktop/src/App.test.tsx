@@ -294,6 +294,36 @@ test("closes the app once trying again has worked", async () => {
   await eventually(() => expect(quitWithoutSaving).toHaveBeenCalledOnce());
 });
 
+// ---- How far an export is ----
+
+test("drawing gets its half of the export's bar only if something is drawn", async () => {
+  show();
+  await openLaunch();
+  const labels = (state: "rendering" | "combining", ...shares: number[]) =>
+    shares.map((share) => {
+      send("exportChanged", { state, share });
+      return screen.getByRole("button", { name: /^Exporting/ }).textContent;
+    });
+  // Every export begins with a look at what has to be drawn.
+  expect(labels("rendering", 0)).toEqual(["Exporting 0%"]);
+  expect(labels("combining", 0, 0.04, 0.5)).toEqual([
+    "Exporting 0%",
+    "Exporting 4%",
+    "Exporting 50%",
+  ]);
+  send("exportChanged", EXPORTED);
+  expect(labels("rendering", 0, 0.5, 1)).toEqual([
+    "Exporting 0%",
+    "Exporting 25%",
+    "Exporting 50%",
+  ]);
+  expect(labels("combining", 0, 0.5)).toEqual(["Exporting 50%", "Exporting 75%"]);
+  // What was drawn for the last export says nothing about the next one.
+  send("exportChanged", { state: "cancelled" });
+  expect(labels("rendering", 0)).toEqual(["Exporting 0%"]);
+  expect(labels("combining", 0.1)).toEqual(["Exporting 10%"]);
+});
+
 // ---- Leaving while an export or an import is under way ----
 
 const EXPORTED = { state: "done", file: "C:\\video.mp4" } as const;
