@@ -397,7 +397,7 @@ describe("speed and fades", () => {
     // What the user takes away is not cut off by the next clip.
     const shorter = after(slow, trimEnd(slow, id(1), 80));
     const near = after(shorter, moveClips(shorter, [id(2)], -20));
-    expect(place(near, 2)[0]).toBe(80);
+    expect(find(near, 2)?.start).toBe(80);
     expect(isCutOffAt(near, id(1), end)).toBe(false);
   });
 
