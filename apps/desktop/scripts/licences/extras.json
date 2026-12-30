@@ -1,0 +1,32 @@
+[
+  {
+    "group": "The program (Rust)",
+    "name": "Microsoft Edge WebView2 Loader",
+    "version": "1.0.3800.47",
+    "license": "BSD-3-Clause",
+    "with": "webview2-com-sys",
+    "withVersion": "0.39.1",
+    "files": ["webview2-loader.txt"],
+    "source": "https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3800.47"
+  },
+  {
+    "group": "The installer",
+    "name": "NSIS",
+    "version": "3.11",
+    "license": "LicenseRef-NSIS",
+    "with": "@tauri-apps/cli",
+    "withVersion": "2.13.1",
+    "files": ["nsis.txt"],
+    "source": "https://github.com/kichik/nsis/tree/v311"
+  },
+  {
+    "group": "The installer",
+    "name": "nsis-tauri-utils",
+    "version": "0.6.1",
+    "license": "MIT OR Apache-2.0",
+    "with": "@tauri-apps/cli",
+    "withVersion": "2.13.1",
+    "files": ["nsis-tauri-utils-mit.txt", "nsis-tauri-utils-apache.txt"],
+    "source": "https://github.com/tauri-apps/nsis-tauri-utils/tree/nsis_tauri_utils-v0.6.1"
+  }
+]

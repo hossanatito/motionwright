@@ -1,0 +1,44 @@
+{
+  "MIT": {
+    "note": "Permissive. Keep the copyright line and the text."
+  },
+  "Apache-2.0": {
+    "note": "Permissive, with a patent grant. Keep the text and any NOTICE file."
+  },
+  "Apache-2.0 WITH LLVM-exception": {
+    "note": "Apache 2.0 that asks less of compiled programs. In Rust's own library."
+  },
+  "BSD-2-Clause": {
+    "note": "Permissive. Keep the copyright line and the text."
+  },
+  "BSD-3-Clause": {
+    "note": "Permissive. Keep the text. No advertising with the authors' names."
+  },
+  "ISC": {
+    "note": "Permissive, much like MIT."
+  },
+  "0BSD": {
+    "note": "Permissive, asks for nothing."
+  },
+  "Zlib": {
+    "note": "Permissive. Changed copies must say so."
+  },
+  "Unicode-3.0": {
+    "note": "Permissive, for Unicode's data tables. Keep the text."
+  },
+  "OFL-1.1": {
+    "note": "For fonts. They may be shipped with a program, not sold on their own."
+  },
+  "MPL-2.0": {
+    "note": "Weak copyleft, file by file: a change to one of these files must be published. We change none, and the list gives where the source is. Looked at for this crate only.",
+    "only": ["option-ext"]
+  },
+  "LicenseRef-Node": {
+    "note": "Node's own LICENSE file: MIT, and the licences of what is inside Node.",
+    "only": ["Node.js"]
+  },
+  "LicenseRef-NSIS": {
+    "note": "The installer's own terms: zlib, bzip2, and for LZMA the Common Public License 1.0 with an exception for installers.",
+    "only": ["NSIS"]
+  }
+}
