@@ -72,7 +72,9 @@ test("a package without a licence text is a problem", async () => {
   await npm("bare");
   await put("node_modules/bare/index.js", "");
   const { problems } = await bundle("node_modules/bare/index.js");
-  expect(problems).toEqual(["bare 1.2.3 comes with no licence text"]);
+  expect(problems).toEqual([
+    "bare 1.2.3 comes with no licence text. See scripts/licences/borrowed.json.",
+  ]);
 });
 
 test("a licence that nobody has looked at is a problem", async () => {
@@ -120,7 +122,9 @@ test("a crate is listed with every licence file in it", async () => {
 test("a crate without a licence text is a problem, a NOTICE alone is none", async () => {
   const none = await crate("none", { NOTICE: words("Ed") });
   const { problems } = await crateComponents({ ...NONE, crates: [none] });
-  expect(problems).toEqual(["none 0.1.0 comes with no licence text"]);
+  expect(problems).toEqual([
+    "none 0.1.0 comes with no licence text. See scripts/licences/borrowed.json.",
+  ]);
 });
 
 test("a text fetched from the project counts for that version only", async () => {
@@ -133,7 +137,9 @@ test("a text fetched from the project counts for that version only", async () =>
   expect(found.components[0]).toMatchObject({ from: entry.from, texts: [words("Fay").trim()] });
 
   const newer = await crateComponents({ ...given, crates: [{ ...bare, version: "0.2.0" }] });
-  expect(newer.problems).toEqual(["bare 0.2.0 comes with no licence text"]);
+  expect(newer.problems).toEqual([
+    "bare 0.2.0 comes with no licence text. See scripts/licences/borrowed.json.",
+  ]);
 });
 
 test("every family of the app's own font folder needs a licence", async () => {
@@ -207,21 +213,25 @@ test("GSAP and Remotion are never to be shipped", async () => {
   }
 });
 
-test("a style sheet that takes from a package is noticed", async () => {
-  const run = async (css: string) => {
-    await put("apps/desktop/src/a.css", css);
-    await put("apps/desktop/src/fonts/own.woff2", "");
-    const plugin = recordBundle() as unknown as {
-      configResolved(config: object): void;
-      generateBundle: (this: object, options: object, bundle: object) => Promise<void>;
-    };
-    plugin.configResolved({ root: join(root, "apps/desktop") });
-    const error = (message: string) => {
-      throw new Error(message);
-    };
-    const modules = { [join(root, "apps/desktop/src/a.css")]: {} };
-    await plugin.generateBundle.call({ error }, {}, { a: { modules } });
+/** Runs the plugin's look at a bundle, in an app with this style sheet as `src/a.css`. */
+async function recorded(css: string, more: Record<string, object> = {}, outDir = "dist") {
+  await put("apps/desktop/src/a.css", css);
+  const plugin = recordBundle() as unknown as {
+    configResolved(config: object): void;
+    generateBundle: (this: object, options: object, bundle: object) => Promise<void>;
   };
+  plugin.configResolved({ root: join(root, "apps/desktop"), build: { outDir } });
+  const error = (message: string) => {
+    throw new Error(message);
+  };
+  const modules = { [join(root, "apps/desktop/src/a.css")]: {} };
+  await plugin.generateBundle.call({ error }, {}, { a: { type: "chunk", modules }, ...more });
+}
+
+test("a style sheet that takes from a package is noticed", async () => {
+  await put("apps/desktop/src/b.css", "");
+  await put("apps/desktop/src/fonts/own.woff2", "");
+  const run = recorded;
   await run('@import "./b.css"; a { src: url("fonts/own.woff2"), url(data:x); }');
   await expect(run('@import "some-package/x.css";')).rejects.toThrow(/some-package/);
   await expect(run('a { src: url("../../node_modules/f/a.woff2") }')).rejects.toThrow(/a\.woff2/);
@@ -234,7 +244,9 @@ test("a text that the engine's build had to make up does not count as the packag
 
   const list = [{ ...entry, composed: true }];
   const found = await engineComponents({ ...NONE, list });
-  expect(found.problems).toEqual(["made 1.0.0 comes with no licence text"]);
+  expect(found.problems).toEqual([
+    "made 1.0.0 comes with no licence text. See scripts/licences/borrowed.json.",
+  ]);
 
   await put("texts/made.txt", words("Jo"));
   const borrowed = [{ for: "made", version: "1.0.0", file: "made.txt", from: "https://x.invalid" }];
@@ -311,7 +323,9 @@ test("a Tauri setting that adds to the installer stops the build", async () => {
 test("a licence text that is empty is no licence text", async () => {
   const entry = { name: "hollow", version: "1.0.0", license: "MIT", text: "" };
   const { problems } = await engineComponents({ ...NONE, list: [entry] });
-  expect(problems).toEqual(["hollow 1.0.0 comes with no licence text"]);
+  expect(problems).toEqual([
+    "hollow 1.0.0 comes with no licence text. See scripts/licences/borrowed.json.",
+  ]);
 });
 
 test("a crate copied in by path is not taken for the app's own", () => {
@@ -326,4 +340,42 @@ test("a crate copied in by path is not taken for the app's own", () => {
   const { crates, problems } = sortCrates(tree, packages, root);
   expect(crates).toEqual([]);
   expect(problems).toEqual([expect.stringContaining("copied 1.0.0")]);
+});
+
+const asset = (fileName: string) => ({ [fileName]: { type: "asset", fileName } });
+
+test.each([
+  ["a web worker, which is bundled apart", "assets/w-1a2b.js"],
+  ["a file taken in by its address", "assets/x-1a2b.wasm"],
+])("%s stops the build", async (_case, file) => {
+  await expect(recorded("", asset(file))).rejects.toThrow(file);
+});
+
+test("the page and its style sheet are the files the app's bundle may have", async () => {
+  await recorded("", { ...asset("index.html"), ...asset("assets/index-1a2b.css") });
+  // The browser tests' own build has pictures and films, and is not shipped.
+  await recorded("", asset("assets/clip-1a2b.mp4"), "node_modules/.e2e");
+});
+
+test("a worker put inside the script stops the build", async () => {
+  const modules = { [`${join(root, "apps/desktop/src/w.ts")}?worker&inline`]: {} };
+  await expect(recorded("", { b: { type: "chunk", modules } })).rejects.toThrow(/worker/);
+});
+
+test("a style sheet that the app's own style sheet takes in is read too", async () => {
+  await put("apps/desktop/src/deeper/c.css", '@import "evilpkg/x.css";');
+  await put("apps/desktop/src/b.css", '@import url("./deeper/c.css");');
+  await expect(recorded('@import "./b.css";')).rejects.toThrow(/c\.css takes evilpkg/);
+});
+
+test.each([
+  ["features", { features: ["extra"] }],
+  ["beforeBundleCommand", { beforeBundleCommand: "add-things" }],
+])("build.%s in tauri.conf.json stops the build", async (key, build) => {
+  const more = { "src-tauri/tauri.conf.json": JSON.stringify({ ...tauri, build }) };
+  expect(await installed(more)).toEqual([expect.stringContaining(`build.${key}`)]);
+});
+
+test("a starter graphic may have a digit in its name", async () => {
+  expect(await installed({ [`${ENGINE}/templates/title-2/index.html`]: "" })).toEqual([]);
 });

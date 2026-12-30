@@ -93,7 +93,9 @@ function judge({ name, version, license, texts }, allowed) {
   const problems = [];
   // A file that only names a licence, or an empty one, is no text.
   if (!texts.some((text) => text.length > 200))
-    problems.push(`${name} ${version} comes with no licence text`);
+    problems.push(
+      `${name} ${version} comes with no licence text. See scripts/licences/borrowed.json.`,
+    );
   if (!isAllowed(license, name, allowed)) {
     const under = license || "no licence that it names";
     problems.push(
@@ -420,7 +422,7 @@ const RESOURCES = [
   /^runtime\/fonts\/fonts\.css$/,
   new RegExp(
     "^runtime/node_modules/@motionwright/engine-hyperframes/" +
-      "(package\\.json|font-licences\\.json|lib/index\\.js|templates/[a-z-]+/index\\.html|" +
+      "(package\\.json|font-licences\\.json|lib/index\\.js|templates/[a-z0-9-]+/index\\.html|" +
       "assets/(follow-page|hyperframes|preview|start)\\.js)$",
   ),
 ];
@@ -431,6 +433,8 @@ const SETTINGS = {
   bundle: ["active", "targets", "publisher", "copyright", "icon", "resources", "windows"],
   "bundle.windows": ["nsis"],
   "bundle.windows.nsis": ["installMode"],
+  // `features` can link more crates, and a command before bundling can add files.
+  build: ["beforeDevCommand", "devUrl", "beforeBuildCommand", "frontendDist"],
 };
 
 /** The files that a font list such as fonts.css names, starting from `from`. */
@@ -454,7 +458,10 @@ async function filesIn(folder) {
 export async function unknownFiles(desktop, runtime) {
   const problems = [];
   const unknown = (file) =>
-    problems.push(`${file} would be in the installer, and scripts/notices.mjs does not know it`);
+    problems.push(
+      `${file} would be in the installer, and scripts/notices.mjs does not know it. ` +
+        "Add it to the lists there once its licence is known.",
+    );
 
   for (const name of [
     "tauri.windows.conf.json",
@@ -463,8 +470,8 @@ export async function unknownFiles(desktop, runtime) {
   ]) {
     if (existsSync(join(desktop, "src-tauri", name))) unknown(`What src-tauri/${name} adds`);
   }
-  const { bundle } = await readJson(join(desktop, "src-tauri/tauri.conf.json"));
-  const parts = [bundle, bundle.windows, bundle.windows?.nsis];
+  const { bundle, build } = await readJson(join(desktop, "src-tauri/tauri.conf.json"));
+  const parts = [bundle, bundle.windows, bundle.windows?.nsis, build];
   for (const [index, [place, known]] of Object.entries(SETTINGS).entries()) {
     for (const key of Object.keys(parts[index] ?? {}).filter((key) => !known.includes(key))) {
       unknown(`What ${place}.${key} in tauri.conf.json adds`);
@@ -631,7 +638,8 @@ export async function writeInstallerNotices() {
     const { group, name, version, license, source, note } = extra;
     if (tools[extra.with] !== extra.withVersion) {
       problems.push(
-        `${extra.with} is not version ${extra.withVersion} any more: look again at ${name}`,
+        `${extra.with} is not version ${extra.withVersion} any more: look again at ${name} ` +
+          "in scripts/licences/extras.json.",
       );
       continue;
     }
