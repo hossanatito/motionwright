@@ -234,9 +234,11 @@ function checkColours(frames: Seen[], faults: Faults) {
 }
 
 /**
- * The footage has lines of one pixel. They would be lost in a video that was made from the small
- * copies which the window plays, or that was once smaller itself. All else is seen at a quarter of
- * the size, where that makes no difference.
+ * The footage has lines of one pixel. They would be lost in a video that was once smaller itself.
+ * All else is seen at a quarter of the size, where that makes no difference. This does not tell
+ * whether the video was made from the copies that the window plays, as those can be just as large:
+ * `the_originals_are_exported_and_not_the_copies_of_the_preview` in crates/mw-export/tests/whole.rs
+ * does.
  */
 async function checkSharpness(ffmpeg: string, file: string, faults: Faults) {
   for (const { what, start, length, fit, fadeIn } of FOOTAGE) {
