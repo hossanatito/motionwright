@@ -322,6 +322,21 @@ test("a graphic that cannot be made says why, and leaves no empty track", async 
   expect(editor.state.making).toEqual([]);
 });
 
+test("a file that is added does not take the place of a clip that was chosen meanwhile", async () => {
+  await editor.openProject(LAUNCH);
+  const film = project().media.find(({ kind }) => kind === "video");
+  const [other] = [0, 1, 2, 3].flatMap(clips);
+  if (!film || !other) throw new Error("The example has no video or no clips.");
+  const adding = editor.addMedia(film);
+  editor.select([other.id]);
+  await wait(0);
+  await adding;
+  expect(editor.state.selection).toEqual([other.id]);
+  // Nobody chose another one here, so the new clip is the chosen one.
+  await editor.addMedia(film);
+  expect(editor.state.selection).not.toEqual([other.id]);
+});
+
 test("puts a file at the playhead if there is room, and after the last clip if not", async () => {
   await editor.createProject("Spring", "wide");
   await app.importMedia(["film.mp4", "song.mp3", "photo.png"]);
