@@ -5,11 +5,12 @@
 // port of its own, one to have a name looked up by the browser's own network log, and one to read
 // something by what it says it has read.
 import { createSocket } from "node:dgram";
+import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { networkInterfaces } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { Page } from "puppeteer-core";
+import type { Browser, Page } from "puppeteer-core";
 
 const textOf = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 
@@ -228,6 +229,17 @@ export function watchApp(page: Page): Set<string> {
     if (isInFrame && response.ok() && APP_NAMES.includes(hostname)) answered.add(host);
   });
   return answered;
+}
+
+/** Ends a browser that this program started, and lets it finish its log. Puppeteer kills it after 5 s. */
+export async function closeFully(browser: Browser): Promise<void> {
+  const own = browser.process();
+  if (!own) throw new Error("This program did not start the browser.");
+  const ended = once(own, "exit");
+  const session = await browser.target().createCDPSession();
+  // The answer can be lost with the browser.
+  session.send("Browser.close").catch(() => {});
+  await ended;
 }
 
 /** What got through, for people to read. Nothing should have. */

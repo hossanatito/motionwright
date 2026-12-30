@@ -32,6 +32,7 @@ import type {
 } from "../../../apps/desktop/src/generated/bindings.ts";
 import {
   attempts,
+  closeFully,
   HOSTILE_PAGE,
   LAST_WAY_OUT,
   letArrive,
@@ -211,7 +212,7 @@ async function checkNames(file: string, browser: Browser): Promise<void> {
     const script = `(Get-Process -Id ${onWindows.app.process.pid}).CloseMainWindow()`;
     spawnSync("powershell", ["-NoProfile", "-Command", script], { stdio: "ignore" });
   } else {
-    await browser.close();
+    await closeFully(browser);
   }
   const end = Date.now() + LIMIT_MS;
   let asked: string[] | undefined;

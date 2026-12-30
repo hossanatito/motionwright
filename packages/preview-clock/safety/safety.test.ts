@@ -14,6 +14,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { temporaryFolder } from "../test/browser.ts";
 import {
   attempts,
+  closeFully,
   HOSTILE_PAGE,
   LAST_WAY_OUT,
   letArrive,
@@ -187,7 +188,7 @@ async function open(isProtected: boolean, without?: string) {
   );
   const commands = (await page.evaluate("window.commands")) as string[];
   const isStillThere = page.url() === `${APP}/`;
-  await browser.close();
+  await closeFully(browser);
   return {
     all: [...ports.map(({ name, host }) => `${name} to ${host}`), ...THINGS_TO_READ],
     through: whatGotThrough(ports, answers),
