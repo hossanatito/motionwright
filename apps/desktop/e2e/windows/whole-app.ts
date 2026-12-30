@@ -680,12 +680,12 @@ async function lookLive(app: Opened, ffmpeg: string, graphicId: string): Promise
   ] as const) {
     const photo = await look(app.hand, ffmpeg, frame, about);
     if (await isRendered(app, graphicId)) {
-      say(`The title is rendered already, so this and what follows is not known to be live`);
+      say("The title is rendered already, so this look is not known to be one at a live graphic");
       break;
     }
     photos.push(photo);
   }
-  say(`The title was not rendered yet at ${photos.length} of 3 looks, so there it was live`);
+  say(`The title was live at ${photos.length} of 3 looks: it was not rendered yet`);
   return photos;
 }
 
@@ -774,8 +774,10 @@ async function test() {
       photos.push(...(await lookLive(app, ffmpeg, ids.get(title.start) ?? "")));
       if (photos.length > 0) break;
     }
-    if (photos.length === 0)
-      throw new Error("Each time the render was there before the first look.");
+    if (photos.length === 0) {
+      const why = "The live title never came to be seen before its render was there.";
+      throw new Error(`${why} It is wrong, or the render is very quick.`);
+    }
 
     await waitForRenders(app, ids.values());
     await goTo(hand, 220);
