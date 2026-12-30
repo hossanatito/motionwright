@@ -114,10 +114,11 @@
   };
 
   // Nothing may listen for `beforeunload`. A browser asks a page that does before it lets another
-  // into its frame, and one that hangs does not answer. The browser then waits: for a moment, or for
-  // ever, as the case may be. HyperFrames listens for it to tidy up, which nobody needs of a page that
-  // goes. A graphic that means harm can still get around this, with `<body onbeforeunload>` for one:
-  // then the stage takes its frame away after ten seconds, and does not use its host again.
+  // into its frame, and one that hangs does not answer. The browser then waits: for a second or two,
+  // or for much longer while DevTools look into it. HyperFrames listens for it to tidy up, which
+  // nobody needs of a page that goes. A graphic that means harm can still get around this, with
+  // `<body onbeforeunload>` for one. If the empty page has not come after ten seconds, the stage takes
+  // the frame away, and does not use its host again.
   const { addEventListener: listen } = window;
   window.addEventListener = function (type, ...given) {
     if (type !== "beforeunload") listen.call(this ?? window, type, ...given);

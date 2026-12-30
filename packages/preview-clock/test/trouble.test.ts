@@ -605,16 +605,17 @@ describe("a graphic that never ends drawing", () => {
     expect(await run(isLoaded, again.liveUrl)).toBe(false);
   });
 
-  test("is gone when its frame goes, also if it keeps sending itself to a new address", async () => {
-    const { run, until, pageOf } = await open();
+  test("cannot pass off a page of its own as the empty one", async () => {
+    const { run, until, pageOf, gone } = await open();
     const all = Array.from({ length: MOST_PAGES }, (_, index) => graphic(`one${index}`, 300));
     const state = project(look, {
       ...{ media: [], graphics: all },
       tracks: all.map((one) => track("graphics", clip(one))),
     });
     const graphics = Object.fromEntries(
-      all.map(({ id }) => {
-        const liveUrl = `${pageOf("title").replace("title.", `${id}.`)}?wanders`;
+      all.map(({ id }, index) => {
+        const how = index % 2 === 0 ? "?rewrites" : "?wanders";
+        const liveUrl = pageOf("title").replace("title.", `${id}.`) + how;
         return [id, { key: id, liveUrl, renderedUrl: null }];
       }),
     );
@@ -622,47 +623,34 @@ describe("a graphic that never ends drawing", () => {
       (preview, state, answers) => preview.open(state, answers, { liveGraphics: true }),
       ...([state, { views: {}, sounds: {}, graphics }] as const),
     );
-    const areThere = (_: Api, count: number) =>
-      document.querySelectorAll("#stage iframe").length === count;
-    await until("their frames", areThere, MOST_PAGES);
-    // What happens to each frame, in order.
+    // Those that wander go before they have loaded. The others load again and again.
     await run(() => {
-      const steps = [...document.querySelectorAll("iframe")].map((frame) => {
-        const own: string[] = [];
-        const { contentWindow } = frame;
-        addEventListener("message", ({ source, data }) => {
-          if (source === contentWindow && data === "arrived") own.push("a page of the graphic");
-        });
-        frame.addEventListener("load", () => {
-          own.push(contentWindow?.length ? "a page of the graphic" : "the empty page");
-        });
-        new MutationObserver(() => {
-          if (frame.isConnected || own.at(-1)?.startsWith("gone")) return;
-          const { leftAt = 0 } = window as unknown as { leftAt?: number };
-          own.push(performance.now() - leftAt < 9000 ? "gone" : "gone after its ten seconds");
-        }).observe(document, { childList: true, subtree: true });
-        return own;
-      });
-      Object.assign(window, { steps });
+      const counts = new Map<EventTarget, number>();
+      Object.assign(window, { counts });
+      const count = ({ target }: Event) => {
+        if (target instanceof HTMLIFrameElement) counts.set(target, (counts.get(target) ?? 0) + 1);
+      };
+      document.addEventListener("load", count, true);
     });
-    const WAIT = { timeout: 30_000 };
-    const ends = async () => {
-      const steps = await run(() => (window as unknown as { steps: string[][] }).steps);
-      return steps.map((own) => own.slice(-2));
+    const areBusy = (_: Api, most: number) => {
+      const { counts } = window as unknown as { counts: Map<EventTarget, number> };
+      return [...counts.values()].filter((count) => count > 3).length === most;
     };
-    const areWandering = async () => (await ends()).every(({ length }) => length === 2);
-    await expect.poll(areWandering, WAIT).toBe(true);
+    await until("their loading again and again", areBusy, MOST_PAGES / 2);
+    const left = Date.now();
     await run((preview) => {
       const state = structuredClone(preview.state);
       state.project.tracks = [];
-      Object.assign(window, { leftAt: performance.now() });
       preview.set(state);
     });
-    const areGone = async () => (await ends()).every(([, last]) => last?.startsWith("gone"));
-    await expect.poll(areGone, WAIT).toBe(true);
-    // One that is fast enough can keep the empty page out for good. Then its host is not used again.
-    const early = (await ends()).filter(([, last]) => last === "gone");
-    expect(early).toEqual(early.map(() => ["the empty page", "gone"]));
+    await expect.poll(() => gone.length, { timeout: 60_000 }).toBe(MOST_PAGES);
+    // One that wanders fast enough can keep the empty page out for ten seconds. Then its host is not
+    // used again.
+    const early = gone.filter(({ at }) => at - left < 9500);
+    expect(early.filter(({ isEmpty }) => !isEmpty)).toEqual([]);
+    // The others have no way to do that.
+    const rewriting = early.filter(({ url }) => url.endsWith("?rewrites"));
+    expect(rewriting).toHaveLength(MOST_PAGES / 2);
   });
 
   test("goes in a browser that cannot move a frame, too, and its host is used again", async () => {

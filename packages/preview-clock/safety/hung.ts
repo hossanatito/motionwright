@@ -5,11 +5,12 @@
 // frame first (`leave.ts`), and that has to end it.
 //
 // A browser first asks a page that listens for `beforeunload`, and one that hangs does not answer. While
-// a test like this one looks into the browser, it can wait for ever: Chrome 159 if the page has had a
-// click or a key, and the Chrome of GitHub's machines and WebView2 probably always. By itself Chrome 159
-// waited for half a second. `watchAlone` finds out what the app's window does when nobody looks. To be
-// safe, an engine lets nothing in a preview listen for it. What becomes of a graphic that gets around
-// that is only printed: after ten seconds the stage takes its frame away as it is.
+// a test like this one looks into the browser, it waits for longer than ten seconds: Chrome 159 if the
+// page has had a click or a key, and WebView2 always, though it ended the page within 15 seconds. When
+// nobody looks, as `watchAlone` sees to, Chrome 159 waited for half a second, and in WebView2 the page
+// had ended within 2.5 seconds. To be safe, an engine lets nothing in a preview listen for it. What
+// becomes of a graphic that gets around that is only printed: after ten seconds the stage takes its
+// frame away as it is.
 import { execFile } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -161,10 +162,11 @@ async function takeAway(url: string, isEmptied: boolean, limitMs: number): Promi
   const start = performance.now();
   const took = await new Promise<number | null>((done) => {
     if (!isEmptied) return done(null);
-    const onLoad = () => done(Math.round(performance.now() - start));
-    frame.addEventListener("load", onLoad, { once: true });
+    frame.addEventListener("load", () => {
+      if (frame.contentDocument) done(Math.round(performance.now() - start));
+    });
     setTimeout(() => done(null), limitMs);
-    frame.setAttribute("sandbox", "");
+    frame.setAttribute("sandbox", "allow-same-origin");
     frame.src = "about:blank";
   });
   frame.remove();
@@ -334,9 +336,11 @@ function leaveLater(urls: string[], afterMs: number, limitMs: number): void {
     for (const frame of document.querySelectorAll("iframe")) {
       if (!urls.includes(frame.name)) continue;
       const remove = () => frame.remove();
-      frame.addEventListener("load", remove, { once: true });
+      frame.addEventListener("load", () => {
+        if (frame.contentDocument) remove();
+      });
       setTimeout(remove, limitMs);
-      frame.setAttribute("sandbox", "");
+      frame.setAttribute("sandbox", "allow-same-origin");
       frame.src = "about:blank";
     }
   }, afterMs);

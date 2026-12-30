@@ -37,9 +37,7 @@ export class GraphicPage {
   readonly #name: string;
   readonly #around: Surroundings;
   /** Nothing before it is loaded, and once it was given up. */
-  #loaded:
-    | { frame: HTMLIFrameElement; connection: ReturnType<typeof connectPreview>; isThere: boolean }
-    | undefined;
+  #loaded: { frame: HTMLIFrameElement; connection: ReturnType<typeof connectPreview> } | undefined;
   isLeaving = false;
   #startedAt = performance.now();
   /** How many frames the page has, once it is ready. */
@@ -128,11 +126,7 @@ export class GraphicPage {
         onChange();
       },
     });
-    const loaded = { frame, connection, isThere: false };
-    this.#loaded = loaded;
-    frame.addEventListener("load", () => {
-      loaded.isThere = true;
-    });
+    this.#loaded = { frame, connection };
     // Connected first, or its first word could be missed.
     frame.src = this.url;
     this.element.append(frame);
@@ -173,12 +167,12 @@ export class GraphicPage {
       hosts.left(this, performance.now(), true);
       return;
     }
-    const { frame, connection, isThere } = this.#loaded;
+    const { frame, connection } = this.#loaded;
     this.#loaded = undefined;
     this.isLeaving = true;
     connection.close();
     const isWell = this.#length !== undefined && this.#waitingSince === undefined;
-    leave(frame, isThere, refresh.slowness, (isEmpty) => {
+    leave(frame, refresh.slowness, (isEmpty) => {
       this.isLeaving = false;
       if (!isEmpty) hosts.spoil(this.url);
       hosts.left(this, performance.now(), isWell);
