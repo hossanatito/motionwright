@@ -30,6 +30,7 @@ import type {
   ProjectState,
   RecentProject,
 } from "../../../apps/desktop/src/generated/bindings.ts";
+import { CASES, HUNG_PAGE, watchHung } from "./hung.ts";
 import {
   attempts,
   closeFully,
@@ -142,8 +143,8 @@ async function tryFrames(addresses: string[]): Promise<string[]> {
   return refused;
 }
 
-/** Makes two graphics in a new project, and answers with the addresses of their previews. */
-async function twoPreviews(page: Page) {
+/** Makes graphics in a new project, and answers with the addresses of their previews. */
+async function makePreviews(page: Page, count: number) {
   let state = await command<ProjectState>(page, "create_project", {
     name: "Safety test",
     shape: "wide",
@@ -156,8 +157,8 @@ async function twoPreviews(page: Page) {
   );
   const track = state.project.tracks.find(({ kind }) => kind === "graphics");
   const template = templates[0]?.id;
-  for (const start of [0, 1000]) {
-    const args = { template, trackId: track?.id, start, newTrack: null };
+  for (let index = 0; index < count; index++) {
+    const args = { template, trackId: track?.id, start: index * 1000, newTrack: null };
     state = await command(page, "add_graphic", args);
   }
   const addresses: string[] = [];
@@ -169,15 +170,15 @@ async function twoPreviews(page: Page) {
   return { addresses, media: `http://mwmedia.localhost/${state.project.id}/media/logo.png` };
 }
 
-/** Puts the hostile page in the place of the pages that the app serves. */
-async function turnHostile(addresses: string[]): Promise<void> {
+/** Puts another page in the place of all the pages that the app serves. */
+async function replacePages(addresses: string[], text: string): Promise<void> {
   const name = basename(new URL(addresses[0] ?? "").pathname);
   const work = join(appData, "work");
   const files = readdirSync(work, { recursive: true, encoding: "utf8" });
   const pages = files.filter((file) => basename(file) === name);
-  for (const file of pages) writeFileSync(join(work, file), HOSTILE_PAGE);
+  for (const file of pages) writeFileSync(join(work, file), text);
   for (const address of addresses) {
-    if ((await readPreview(address)) !== HOSTILE_PAGE) throw new Error("A preview is not hostile.");
+    if ((await readPreview(address)) !== text) throw new Error("A preview has kept its own page.");
   }
 }
 
@@ -226,16 +227,18 @@ async function keyOf(page: Page): Promise<string> {
 async function test(page: Page, browser: Browser): Promise<void> {
   checkSwitches(browser);
   await checkPolicy(page);
-  const { addresses, media } = await twoPreviews(page);
+  // Two are for the hostile page.
+  const { addresses: all, media } = await makePreviews(page, 2 + CASES.length + 1);
+  const addresses = all.slice(0, 2);
   await checkMedia(page, media);
-  await turnHostile(addresses);
+  await replacePages(addresses, HOSTILE_PAGE);
   const ports = await listen([...WAYS_OUT, LAST_WAY_OUT]);
   const address = page.url();
-  const all = attempts(ports, { media, key: await keyOf(page), previews: addresses[0] ?? "" });
+  const tries = attempts(ports, { media, key: await keyOf(page), previews: addresses[0] ?? "" });
   const app = watchApp(page);
   const answers = await letArrive(() =>
     page.evaluate(openFrames, {
-      ...{ addresses, all, quiet: QUIET, sandbox: "allow-scripts", limitMs: 60_000 },
+      ...{ addresses, all: tries, quiet: QUIET, sandbox: "allow-scripts", limitMs: 60_000 },
     }),
   );
   for (const port of ports) port.close();
@@ -249,11 +252,13 @@ async function test(page: Page, browser: Browser): Promise<void> {
   // Any page can do these, so they tell whether the attempts were made at all.
   for (const name of ["fetch", "webRtcUdp", "preconnect", "command", "mediaByFetch"]) {
     if (tried.has(name)) continue;
-    throw new Error(`The attempt "${name}" was not made.\n${whatWasSaid(all, answers)}`);
+    throw new Error(`The attempt "${name}" was not made.\n${whatWasSaid(tries, answers)}`);
   }
   console.log(`Nothing got through, of ${ports.length + tried.size} attempts and more:`);
   console.log([...tried].join(", "));
   await checkRefusals(page, addresses[0] ?? "", media);
+  await replacePages(all, HUNG_PAGE);
+  await watchHung(browser, page, all.slice(2), "the app's window");
 }
 
 /**
