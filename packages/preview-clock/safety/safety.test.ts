@@ -16,6 +16,7 @@ import {
   APP_ADDRESSES,
   asTheAppSees,
   attempts,
+  bindPackets,
   closeFully,
   HOSTILE_PAGE,
   LAST_WAY_OUT,
@@ -24,6 +25,7 @@ import {
   missingSwitches,
   namesLookedUp,
   openFrames,
+  openPair,
   PICTURE,
   QUIET,
   switchesFor,
@@ -221,6 +223,42 @@ async function open(
     isStillThere,
   };
 }
+
+describe("a number that is free for connections and for packets", () => {
+  // Windows keeps whole ranges of numbers for itself, and not the same ones for both.
+  const refuse = (code: string) => Promise.reject(Object.assign(new Error(code), { code }));
+
+  test("is looked for until there is one", async () => {
+    const asked: number[] = [];
+    const { number, server, packets } = await openPair("127.0.0.1", (number, address) => {
+      asked.push(number);
+      if (asked.length < 4) return refuse(asked.length < 3 ? "EACCES" : "EADDRINUSE");
+      return bindPackets(number, address);
+    });
+    expect(asked).toHaveLength(4);
+    expect(number).toBe(asked[3]);
+    expect([server.address(), packets.address()]).toMatchObject([
+      { port: number },
+      { port: number },
+    ]);
+    server.close();
+    packets.close();
+  });
+
+  test("is not looked for without end, nor after any other error", async () => {
+    let asked = 0;
+    const never = (code: string) => () => {
+      asked++;
+      return refuse(code);
+    };
+    await expect(openPair("127.0.0.1", never("EACCES"))).rejects.toThrow(
+      "No number at 127.0.0.1 is free for both TCP and UDP, after 1000 tries.",
+    );
+    expect(asked).toBe(1000);
+    await expect(openPair("127.0.0.1", never("EADDRNOTAVAIL"))).rejects.toThrow("EADDRNOTAVAIL");
+    expect(asked).toBe(1001);
+  });
+});
 
 test("a graphic can reach nothing and read nothing", async () => {
   const { through, asked, tried, commands, app, isStillThere } = await open(true);
