@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import pins from "../src-tauri/tools.json" with { type: "json" };
 import { App } from "./App.tsx";
 import { createFakeApp, type FakeApp } from "./fake-app.ts";
 import type { HelperStatus } from "./real-app.ts";
@@ -154,6 +155,21 @@ test("says what is downloaded and why, and lets projects be opened after that", 
   expect(startSetup).toHaveBeenCalledTimes(2);
   send("setupChanged", { state: "ready" });
   expect(screen.getByRole("button", { name: "Make project" })).toBeDefined();
+});
+
+test("says where the two programs are from and under which licences", async () => {
+  show({}, { firstLaunch: true });
+  await screen.findByText(/draws your titles/);
+  const [chrome, ffmpeg] = screen.getAllByRole("listitem").map((item) => item.textContent);
+  expect(chrome).toContain(`Version ${pins.chrome.version}`);
+  expect(chrome).toContain("Google’s terms of service");
+  expect(chrome).toContain("LICENSE.headless_shell");
+  expect(chrome).toContain("https://www.chromium.org/");
+  expect(ffmpeg).toContain(`Version ${pins.ffmpeg.version}`);
+  expect(ffmpeg).toContain("GNU General Public License, version 3");
+  // The address the build itself names in its README.txt. It changes with the version.
+  expect(pins.ffmpeg.version).toBe("9.0.2");
+  expect(ffmpeg).toContain("https://github.com/FFmpeg/FFmpeg/commit/946fcce07b");
 });
 
 // ---- Projects ----

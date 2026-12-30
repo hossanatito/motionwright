@@ -11,6 +11,10 @@
 .setup li {
   padding: 5px 0;
 }
+.setup-terms {
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
 .setup-problem > p:first-child {
   color: var(--problem);
   font-weight: 600;
