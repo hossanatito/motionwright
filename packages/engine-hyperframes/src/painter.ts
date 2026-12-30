@@ -9,7 +9,12 @@ const LAST_ANSWER = 1500;
 const SETTLING = 5000;
 const BETWEEN = 100;
 
-/** What each such program has used of the processor, in seconds, by its id. */
+/**
+ * What each such program has used of the processor, in seconds, by its id. That is for the log alone.
+ * Less than before does not mean another program with the same id: Chrome on Windows begins to
+ * measure in another way as soon as it can, which can take any number of looks, and says 0 where it
+ * cannot measure at all. And that a program gets the id of the one before it is rare.
+ */
 type Seen = Map<number, number>;
 
 export class PainterStopped extends PlainError {
@@ -76,11 +81,9 @@ export class Painter {
     const left = ids.filter((id) => now.has(id) && !this.#gone.has(id));
     const isNew = [...now.keys()].some((id) => this.#isNew(id));
     for (const id of ids) if (!now.has(id)) this.#gone.add(id);
-    // Less than before means another program that was given the same id.
-    const isAnother = left.some((id) => (now.get(id) ?? 0) < (this.#last.get(id) ?? 0));
     // If there were two at first, one may go. But if a new one comes too, it was the one that draws.
     // And one that was not there at first may not be the first one either.
-    if (isAnother || (left.length === 0 && now.size + first.size > 0)) this.#after = now;
+    if (left.length === 0 && now.size + first.size > 0) this.#after = now;
     else if (left.length < ids.length && isNew) this.#after = now;
     else this.#last = now;
     return this.#after !== undefined;

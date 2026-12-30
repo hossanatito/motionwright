@@ -1,12 +1,13 @@
 {
   "wry": [
-    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,LocalNetworkAccessChecks",
+    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,LocalNetworkAccessChecks,WebRtcHideLocalIpsWithMdns",
     "--autoplay-policy=no-user-gesture-required"
   ],
   "network": [
     "--proxy-server=http://127.0.0.1:9",
     "--proxy-bypass-list=<-loopback>;*.localhost:{previewPort}",
     "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
     "--host-resolver-rules=MAP *.localhost:{previewPort} 127.0.0.1:{previewPort}, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"
   ],
   "softwareDecoding": ["--disable-accelerated-video-decode"]

@@ -8,19 +8,18 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
-// Node for Windows, and the licence text that has to come with it.
-const WINDOWS_DOWNLOADS = [
-  {
-    name: "node.exe",
-    url: "https://nodejs.org/dist/v22.24.0/win-x64/node.exe",
-    sha256: "f691be7921d1e32d13307f3ed4ef16958d2ea36b69586c5a51043cbd220ca825",
-  },
-  {
-    name: "node-LICENSE.txt",
-    url: "https://raw.githubusercontent.com/nodejs/node/v22.24.0/LICENSE",
-    sha256: "c738ae413cf561f174e34f6961f8ca458aae2369a73640dda6234c629b98bcc4",
-  },
-];
+// Node for Windows.
+const WINDOWS_NODE = {
+  name: "node.exe",
+  url: "https://nodejs.org/dist/v22.24.0/win-x64/node.exe",
+  sha256: "f691be7921d1e32d13307f3ed4ef16958d2ea36b69586c5a51043cbd220ca825",
+};
+// The licence that has to come with it. The app's notices contain it too, on every system.
+const NODE_LICENCE = {
+  name: "node-LICENSE.txt",
+  url: "https://raw.githubusercontent.com/nodejs/node/v22.24.0/LICENSE",
+  sha256: "c738ae413cf561f174e34f6961f8ca458aae2369a73640dda6234c629b98bcc4",
+};
 
 const path = (relative) => fileURLToPath(new URL(relative, import.meta.url));
 const runtime = path("../src-tauri/resources/runtime/");
@@ -60,8 +59,10 @@ await rename(`${hyperframes}/licences.json`, `${notices}engine-licences.json`);
 // Emptied first, so that a font that is no longer shipped does not stay.
 await rm(`${runtime}fonts`, { recursive: true, force: true });
 await cp(fonts, `${runtime}fonts`, { recursive: true });
-if (forWindows) await Promise.all(WINDOWS_DOWNLOADS.map(download));
-else await copyRunningNode(`${runtime}node`);
+await Promise.all([
+  download(NODE_LICENCE),
+  forWindows ? download(WINDOWS_NODE) : copyRunningNode(`${runtime}node`),
+]);
 
 async function download({ name, url, sha256: expected }) {
   const destination = `${runtime}${name}`;

@@ -40,7 +40,15 @@ test.each<[string, Looks, boolean[]]>([
   ["one that works on", [[[7, 1]], [[7, 1]], [[7, 3]]], [false, false]],
   ["another one", [[[7, 1]], [[8, 0]], [[8, 1]]], [true, true]],
   ["none any more", [[[7, 1]], []], [true]],
-  ["another one with the same id", [[[7, 1]], [[7, 2]], [[7, 1.5]]], [false, true]],
+  // Chrome on Windows measures in another way as soon as it can, and these are what it said then.
+  ["one that seems to have used less", [[[6964, 0.125]], [[6964, 0.08592]]], [false]],
+  [
+    "one that seems to have used less, later on",
+    [[[9968, 0.09375]], [[9968, 0.109375]], [[9968, 0.088715]], [[9968, 0.3]]],
+    [false, false, false],
+  ],
+  // This is what it says where it cannot measure at all.
+  ["one that seems to have used nothing", [[[7, 1]], [[7, 0]], [[7, 1]]], [false, false]],
   ["one that was not there at first", [[], [], [[7, 0]]], [false, true]],
   // Chrome on Windows starts a second one for a moment, to learn about the graphics card.
   [
