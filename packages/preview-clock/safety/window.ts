@@ -265,7 +265,7 @@ async function test(page: Page, browser: Browser): Promise<boolean> {
   console.log(`Nothing got through, of ${ports.length + tried.size} attempts and more:`);
   console.log([...tried].join(", "));
   const isCounted = await checkLookups(browser);
-  await countNearby(page, addresses);
+  await checkNearby(page, addresses);
   await checkRefusals(page, addresses[0] ?? "", media);
   // From here on the window's policy counts again.
   await page.setBypassCSP(false);
@@ -390,21 +390,26 @@ async function checkLookups(browser: Browser): Promise<boolean> {
   return requests > 0;
 }
 
-/** Prints how often the computers nearby are asked for names that end in ".local". */
-async function countNearby(page: Page, addresses: string[]): Promise<void> {
-  let nearby: Awaited<ReturnType<typeof listenNearby>> | undefined;
+/**
+ * Fails if the computers nearby are asked for a name that ends in ".local". The switches turn that off.
+ * Where the system lets nobody listen, it says that this is not proved.
+ */
+async function checkNearby(page: Page, addresses: string[]): Promise<void> {
+  const nearby = await listenNearby().catch((error) => {
+    console.log(`NOT PROVED: what the computers nearby are asked cannot be heard here. ${error}`);
+  });
+  if (!nearby) return;
   try {
-    nearby = await listenNearby();
     const limits = { quiet: [], sandbox: "allow-scripts", limitMs: 60_000 };
     await page.evaluate(openFrames, { addresses, all: ASK_NEARBY, ...limits });
     // A question is asked again after one second and after three.
     await sleep(3000);
-    console.log(`Three ".local" names: the computers nearby were asked ${nearby.count()} times.`);
-  } catch (error) {
-    console.log(`NOT COUNTED: what the computers nearby are asked cannot be heard here. ${error}`);
   } finally {
-    nearby?.close();
+    nearby.close();
   }
+  const count = nearby.count();
+  if (count > 0) throw new Error(`The computers nearby were asked ${count} times for a name.`);
+  console.log('The computers nearby were not asked for any of three ".local" names.');
 }
 
 /** Closes the window as a user does, because the browser finishes its log only then. */

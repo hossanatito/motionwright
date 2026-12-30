@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import type { GraphicTarget } from "@motionwright/engine-api";
 import { launchChrome, openPreview } from "@motionwright/engine-api/conformance";
 import { PAGE_PROBLEMS } from "@motionwright/engine-api/problems";
-import type { Browser } from "puppeteer-core";
+import type { Browser, CDPSession } from "puppeteer-core";
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { hyperframes } from "../src/index.ts";
 import { FAILING_SCRIPTS, pageWith, SCRIPT_FILE, WAYS } from "./failing-scripts.ts";
@@ -318,4 +318,34 @@ test("a style sheet that cannot be loaded is reported, and the graphic is descri
     ]),
   );
   expect(described.problems).toHaveLength(2);
+});
+
+test("nothing in a preview listens for `beforeunload`, so that a page that hangs can be ended", async () => {
+  // A browser asks such a page before it lets another into its frame, and one that hangs never
+  // answers. HyperFrames itself listens for it, too.
+  const body = `<script>
+    addEventListener("beforeunload", (event) => event.preventDefault());
+    window.addEventListener("beforeunload", { handleEvent() {} }, true);
+    window.onbeforeunload = () => "Stay";
+    addEventListener("pagehide", () => {});
+  </script>`;
+  const target = await newGraphic("stays", { body });
+  const prepared = await hyperframes.preparePreview(project.ctx, target);
+  const preview = await openPreview(browser, prepared, SIZE);
+  try {
+    await preview.waitForReady();
+    const frame = await (await preview.page.$("iframe"))?.contentFrame();
+    const page = await frame?.evaluateHandle("window");
+    const { client } = frame as unknown as { client: CDPSession };
+    const { listeners } = await client.send("DOMDebugger.getEventListeners", {
+      objectId: page?.remoteObject().objectId ?? "",
+    });
+    const types = listeners.map(({ type }) => type);
+    expect(types).not.toContain("beforeunload");
+    // The others are there.
+    expect(types).toContain("pagehide");
+    expect(types).toContain("message");
+  } finally {
+    await preview.close();
+  }
 });

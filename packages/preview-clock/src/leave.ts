@@ -2,8 +2,8 @@
 
 /**
  * So long the empty page may take, times how slow the computer is. It takes a few hundredths of a
- * second, unless a page hangs that listens for `beforeunload` and has had a click or a key: a browser
- * waits for its answer for ever. No graphic on the stage gets either.
+ * second, unless a page hangs that listens for `beforeunload`: a browser can wait for its answer for
+ * ever. Engines keep their pages from that. One that gets around it goes without the empty page.
  */
 const LIMIT_MS = 10_000;
 /** The page before the empty one can still have said that it is loaded. The empty one is there by now. */
