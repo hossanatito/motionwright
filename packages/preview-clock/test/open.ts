@@ -8,6 +8,8 @@ import type { Answers, Api } from "./page.ts";
 
 export interface Opened {
   server: Server;
+  /** Where a graphic's page is. Each has a host of its own, as the app gives it one. */
+  pageOf(name: string): string;
   /** Runs in the page, with what `page.ts` holds there. */
   run<Args extends unknown[], Answer>(
     work: (preview: Api, ...args: Args) => Answer,
@@ -44,14 +46,15 @@ export async function openStage(
 <script type="module" src="page.js"></script>`,
   );
   const server = await serve(folder, trouble);
-  const names = "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost";
+  const names =
+    "--host-resolver-rules=MAP *.localhost 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost";
   const browser = await openChrome([names, ...args]);
   const page = await browser.newPage();
   const mistakes: string[] = [];
   page.on("pageerror", (error) => mistakes.push(String(error)));
   await page.setViewport(size);
-  // The media and the graphics are of another site than the stage, as in the app. The graphics then
-  // have a process of their own, and are drawn only where they can be seen.
+  // The media and each graphic are of another site than the stage, as in the app. The graphics then
+  // have processes of their own, and are drawn only where they can be seen.
   const address = server.address.replace("127.0.0.1", "localhost");
   await page.goto(`${address}/index.html`, { timeout: UNTIL_MS });
   await page.waitForFunction("globalThis.preview", { timeout: UNTIL_MS });
@@ -60,6 +63,8 @@ export async function openStage(
     page.evaluate(`(${work})(globalThis.preview, ...${JSON.stringify(args)})`) as never;
   const opened: Opened = {
     server,
+    pageOf: (name) =>
+      `${server.address.replace("127.0.0.1", `${name}.localhost`)}/${name}/index.html`,
     run,
     async until(what, work, ...args) {
       const giveUp = Date.now() + UNTIL_MS;

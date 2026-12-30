@@ -1,9 +1,20 @@
 // What the preview does when something goes wrong, in a real Chrome.
 import { describe, expect, test, vi } from "vitest";
+import { MOST_PAGES } from "../src/pages.ts";
 import { stripAt } from "./material.ts";
 import type { Api, Look } from "./page.ts";
 import { clip, footage, graphic, project, track } from "./project.ts";
-import { field, keptUp, look, page, title, told, toldTimes, useScene } from "./scene.ts";
+import {
+  expectOnTime,
+  field,
+  keptUp,
+  look,
+  page,
+  title,
+  told,
+  toldTimes,
+  useScene,
+} from "./scene.ts";
 
 // A busy computer takes its time to start Chrome, and to load a video anew.
 vi.setConfig({ testTimeout: 240_000 });
@@ -199,46 +210,47 @@ describe("a file that cannot be read for a while", () => {
   });
 });
 
-// The live pages share one process of the browser, so one that never ends stops all of them.
 describe("a graphic that never ends drawing", () => {
-  /** Two graphics that play live, and one of them is `name`. */
-  async function openTwo(name: "loops" | "never") {
+  /** Graphics that play live, all at once. */
+  async function openLive(...names: string[]) {
     const opened = await open();
-    const { address } = opened.server;
-    const bad = graphic(name, 300);
-    // The first to be loaded, and the first to be asked for each frame.
-    const badClip = clip(bad);
+    const all = names.map((name) => (name === "title" ? title : graphic(name, 300)));
+    const clips = all.map((one) => clip(one));
     const state = project(look, {
-      ...{ media: [], graphics: [bad, title] },
-      tracks: [track("graphics", badClip), track("graphics", clip(title))],
+      ...{ media: [], graphics: all },
+      tracks: clips.map((one) => track("graphics", one)),
     });
-    const live = (name: string) => ({
-      ...{ key: name, liveUrl: `${address}/${name}/index.html`, renderedUrl: null },
-    });
-    const graphics = { [name]: live(name), title: live("title") };
+    const live = (name: string) => ({ key: name, liveUrl: opened.pageOf(name), renderedUrl: null });
+    const graphics = Object.fromEntries(names.map((name) => [name, live(name)]));
     await opened.run(
       (preview, state, answers) => preview.open(state, answers, { liveGraphics: true }),
       ...([state, { views: {}, sounds: {}, graphics }] as const),
     );
-    return { ...opened, badClip };
+    return { ...opened, clips };
   }
 
-  const hasStopped = (preview: Api) => preview.words().includes("This graphic has stopped.");
+  const STOPPED = "This graphic has stopped.";
+  const hasStopped = (preview: Api, words: string) => preview.words().includes(words);
 
-  test("is stopped and named, and the others go on", async () => {
-    const { run, until, untilSeen, server, badClip } = await openTwo("loops");
+  test("is stopped and named, and the others go on all the time", async () => {
+    // The first to be loaded, and the first to be asked for each frame.
+    const { run, until, untilSeen, server, clips } = await openLive("loops", "title");
     await untilSeen(0, page, "loops/index.html");
     await run((preview) => preview.stage.seek(120));
     await untilSeen(120, page);
-    await until("the words", hasStopped);
-    expect(await run((preview) => preview.words())).toEqual(["This graphic has stopped."]);
+    await run((preview) => preview.stage.seek(125));
+    await untilSeen(125, page);
+    // They did not have to wait until it was found out.
+    expect(await run((preview) => preview.words())).toEqual([]);
+    await until("the words", hasStopped, STOPPED);
+    expect(await run((preview) => preview.words())).toEqual([STOPPED]);
     await run((preview) => preview.stage.seek(130));
     await untilSeen(130, page);
     const events = await run((preview) =>
       preview.events.filter(({ event }) => event === "problem"),
     );
     expect(events.map(({ payload }) => payload)).toEqual([
-      { clipId: badClip.id, message: "This graphic has stopped." },
+      { clipId: clips[0]?.id, message: STOPPED },
     ]);
 
     // Its render ends the problem.
@@ -250,18 +262,91 @@ describe("a graphic that never ends drawing", () => {
   });
 
   test("is stopped too when it never drew anything", async () => {
-    const { run, until, untilSeen } = await openTwo("never");
+    const { run, until, untilSeen } = await openLive("never", "title");
     await until("a word", (preview) => preview.words().length > 0);
-    expect(await run((preview) => [...new Set(preview.words())])).toEqual([
-      "Getting this graphic ready.",
-    ]);
+    expect(await run((preview) => preview.words())).toEqual(["Getting this graphic ready."]);
     await run((preview) => preview.stage.seek(7));
     await untilSeen(7, page);
-    await until("the words", hasStopped);
-    expect(await run((preview) => preview.words())).toEqual(["This graphic has stopped."]);
+    await until("the words", hasStopped, STOPPED);
+    expect(await run((preview) => preview.words())).toEqual([STOPPED]);
     await run((preview) => preview.stage.play());
     expect(await run((preview) => preview.watchFrames("title/index.html", 11))).toBe(11);
   });
+
+  test("is stopped and named when it is alone, and is not loaded again", async () => {
+    const { run, until, untilSeen } = await openLive("loops");
+    await untilSeen(0, "loops/index.html");
+    await run((preview) => preview.stage.seek(120));
+    await until("the words", hasStopped, STOPPED);
+    const frames = () => document.querySelectorAll("#stage iframe").length;
+    expect(await run(frames)).toBe(0);
+    // Its clip goes, and comes back.
+    await run((preview) => preview.stage.seek(5000));
+    await until("no words", (preview) => preview.words().length === 0);
+    await run((preview) => preview.stage.seek(3));
+    await until("the words again", hasStopped, STOPPED);
+    expect(await run(frames)).toBe(0);
+  });
+
+  test("does not hold up the others while they play", async () => {
+    const { run, until } = await openLive("loops", "title");
+    await run((preview) => preview.stage.seek(80));
+    await until("both", (preview) => Object.values(preview.shown()).every((frame) => frame === 80));
+    await run((preview) => preview.stage.play());
+    // It stops at frame 100, and the other one goes on from there.
+    const samples = await run((preview) => preview.watch(3000));
+    const others = samples.map(({ shown, ...one }) => ({
+      ...one,
+      shown: { title: shown["title/index.html"] ?? -1 },
+    }));
+    expectOnTime(others, others.length / 5);
+    const isAfter = ({ shown }: { shown: { title: number } }) => shown.title > 110;
+    expect(others.filter(isAfter).length).toBeGreaterThan(0);
+  });
+});
+
+test("only so many graphics are live at once, those under the playhead first", async () => {
+  const { run, until, server, pageOf } = await open();
+  const all = Array.from({ length: MOST_PAGES + 2 }, (_, index) => graphic(`one${index}`, 300));
+  // The first two are only near the playhead at first.
+  const state = project(look, {
+    ...{ media: [], graphics: all },
+    tracks: all.map((one, index) => track("graphics", clip(one, { start: index < 2 ? 40 : 0 }))),
+  });
+  const page = pageOf("title");
+  const live = (id: string) => ({
+    ...{ key: id, renderedUrl: null, liveUrl: page.replace("title.", `${id}.`) },
+  });
+  const graphics = Object.fromEntries(all.map(({ id }) => [id, live(id)]));
+  await run(
+    (preview, state, answers) => preview.open(state, answers, { liveGraphics: true }),
+    ...([state, { views: {}, sounds: {}, graphics }] as const),
+  );
+  const loaded = () =>
+    [...document.querySelectorAll<HTMLIFrameElement>("#stage iframe")]
+      .map(({ src }) => new URL(src).hostname.split(".")[0])
+      .sort();
+  const names = (from: number) => all.slice(from).map(({ id }) => id);
+  const areThere = (_: Api, count: number) => document.querySelectorAll("iframe").length >= count;
+  await until("the pages", areThere, MOST_PAGES);
+  await run((preview) => preview.watchFor(500));
+  expect(await run(loaded)).toEqual(names(2));
+  expect(await run((preview) => preview.words())).toEqual([]);
+
+  // Two too many are under the playhead. Those that are seen stay, and the others say so.
+  await run((preview) => preview.stage.seek(50));
+  const note = "Getting this graphic ready.";
+  await until("the note", (preview, note) => preview.words().includes(note), note);
+  expect(await run(loaded)).toEqual(names(2));
+  expect(await run(told)).toEqual([]);
+
+  // A render ends the wait of one of them, and another gives its place to the last.
+  const send = (preview: Api, id: string, url: string) =>
+    preview.send("rendered", { graphicId: id, key: id, url });
+  await run(send, "one0", `${server.address}/title.webm`);
+  await run(send, "one5", `${server.address}/title.webm`);
+  await until("no note", (preview) => preview.words().length === 0);
+  expect(await run(loaded)).toEqual(["one1", ...names(2).filter((name) => name !== "one5")]);
 });
 
 describe("the computer's sound output", () => {

@@ -1,122 +1,43 @@
-// All live pages share one process of the browser: when one never ends drawing, none of them goes
-// on, and only a page that comes when all others are gone gets a new process. So when a page is
-// late, all are taken away and tried again one by one, to find the one that is to blame.
+// The live pages of graphics. Each is a site of its own, so the browser gives it a process of its own:
+// one that never ends drawing stops no other. But each process takes its share of the memory.
 
-/** A page that belongs to the group. */
-export interface LivePage {
-  readonly url: string;
-  /** Its graphic is under the playhead. A page that is only near may well be slow. */
-  readonly isSeen: boolean;
-  /** It has drawn something at some time, so it is not likely to be the one to blame. */
-  readonly hasDrawn: boolean;
-  /** Since it was loaded it has answered all that it was asked. */
-  readonly hasAnswered: boolean;
-  /** Since when it owes an answer, if it does. */
-  readonly waitingSince: number | undefined;
-  /** What to tell the user if it has taken too long. */
-  lateness(now: number): string | undefined;
-  /** Loads it anew. It draws the frame that it owed or was at, and no other until it is let go. */
-  load(now: number): void;
-  letGo(now: number): void;
-  unload(): void;
-  /** It is not loaded again. The reason is for the user. */
-  giveUp(reason: string): void;
+/** So many graphics are live at once. The others wait for their renders. */
+export const MOST_PAGES = 6;
+
+/** A graphic near the playhead. */
+export interface Candidate {
+  /** The playhead is on it. */
+  isCovered: boolean;
+  /** Its page is there already. */
+  hasPage: boolean;
+  /** How many frames it is until the playhead gets there. */
+  wait: number;
 }
 
-/** So often in a row all pages may prove to be good before one is given up nevertheless. */
-const MOST_ROUNDS = 3;
-/** What is this long ago has nothing to do with it. */
-const ROUNDS_LIMIT_MS = 120_000;
+/** Which graphics may have a page: those that are seen come first, then those that will be soon. */
+export function chooseLive<One extends Candidate>(all: One[], most = MOST_PAGES): Set<One> {
+  const ranked = [...all].sort(
+    (a, b) =>
+      Number(b.isCovered) - Number(a.isCovered) ||
+      // One that is on the screen does not go for another.
+      (a.isCovered ? Number(b.hasPage) - Number(a.hasPage) : a.wait - b.wait),
+  );
+  return new Set(ranked.slice(0, most));
+}
 
-export class LivePages {
-  readonly #pages = new Set<LivePage>();
-  /** Those that were given up, by their addresses: they would stop the others again. */
-  readonly #bad = new Map<string, string>();
-  /** The page that is tried now. The others that are loaded stand still meanwhile. */
-  #trying: LivePage | undefined;
-  #waiting: LivePage[] = [];
-  #rounds = 0;
-  #lastRound = -Infinity;
+/**
+ * Pages that did not answer in time, by their addresses. None is loaded again: the browser can keep
+ * its process for a while, and would load the page into it. A changed graphic has another address.
+ */
+export class StoppedPages {
+  readonly #reasons = new Map<string, string>();
 
-  /** Loads the page as soon as it can be loaded. */
-  join(page: LivePage, now: number): void {
-    const reason = this.#bad.get(page.url);
-    if (reason !== undefined) {
-      page.giveUp(reason);
-      return;
-    }
-    this.#pages.add(page);
-    if (this.#trying) {
-      this.#waiting.push(page);
-      return;
-    }
-    page.load(now);
-    page.letGo(now);
+  add(url: string, reason: string): void {
+    this.#reasons.set(url, reason);
   }
 
-  leave(page: LivePage, now: number): void {
-    page.unload();
-    this.#pages.delete(page);
-    this.#waiting = this.#waiting.filter((one) => one !== page);
-    // It may have stopped the others while it was tried.
-    if (page === this.#trying) this.#startAnew(now);
-  }
-
-  /** Call it now and then, but only while the window is drawn. */
-  check(now: number): void {
-    const tried = this.#trying;
-    if (tried) {
-      const reason = tried.lateness(now);
-      if (reason !== undefined) {
-        this.#giveUp(tried, reason);
-        this.#startAnew(now);
-      } else if (tried.hasAnswered) this.#tryNext(now);
-      return;
-    }
-    const isLate = (page: LivePage) => page.isSeen && page.lateness(now) !== undefined;
-    if ([...this.#pages].some(isLate)) this.#tryAll(now);
-  }
-
-  #tryAll(now: number): void {
-    // The one to blame was mostly the first not to answer. It comes last, as it takes longest.
-    const rank = (page: LivePage) => (page.hasDrawn ? 0 : 1);
-    const since = (page: LivePage) => page.waitingSince ?? now;
-    const all = [...this.#pages].reverse();
-    all.sort((a, b) => rank(a) - rank(b) || since(b) - since(a));
-    const reasons = all.map((page) => page.lateness(now));
-    const last = all.at(-1);
-    const reason = reasons.at(-1) ?? reasons.find(Boolean);
-    for (const page of all) page.unload();
-    if (now - this.#lastRound > ROUNDS_LIMIT_MS) this.#rounds = 0;
-    this.#lastRound = now;
-    this.#rounds++;
-    this.#waiting = all;
-    if (last && reason !== undefined && (all.length === 1 || this.#rounds > MOST_ROUNDS)) {
-      this.#waiting.pop();
-      this.#giveUp(last, reason);
-    }
-    this.#tryNext(now);
-  }
-
-  /** Those that have proved to be good need not be tried again. */
-  #startAnew(now: number): void {
-    const good = [...this.#pages].filter((page) => !this.#waiting.includes(page));
-    for (const page of good) page.unload();
-    for (const page of good) page.load(now);
-    this.#tryNext(now);
-  }
-
-  #giveUp(page: LivePage, reason: string): void {
-    page.unload();
-    this.#pages.delete(page);
-    this.#bad.set(page.url, reason);
-    this.#rounds = 0;
-    page.giveUp(reason);
-  }
-
-  #tryNext(now: number): void {
-    this.#trying = this.#waiting.shift();
-    if (this.#trying) this.#trying.load(now);
-    else for (const page of this.#pages) page.letGo(now);
+  /** What to tell the user, if it is one of them. */
+  reasonOf(url: string): string | undefined {
+    return this.#reasons.get(url);
   }
 }

@@ -11,7 +11,7 @@ import type {
 import { FileAnswers, GraphicAnswers } from "./answers.ts";
 import { PlayClock } from "./clock.ts";
 import { GraphicLayer, type Layer, MediaLayer, type Moment } from "./layers.ts";
-import { LivePages } from "./pages.ts";
+import { chooseLive, StoppedPages } from "./pages.ts";
 import { LIVE_GRAPHICS } from "./playback.ts";
 import { keepFullRefresh, RefreshRate } from "./refresh.ts";
 import { clipsNear, covers, endOf, levels, type NearClip } from "./schedule.ts";
@@ -161,7 +161,7 @@ export function makeStage(
     framesPerSecond,
     refresh: new RefreshRate(),
     group: new Set<Steering>(),
-    pages: new LivePages(),
+    stopped: new StoppedPages(),
     onChange: redraw,
   };
 
@@ -228,6 +228,7 @@ export function makeStage(
     const early = framesPerSecond / shared.refresh.hz / 2;
     if (run && position !== undefined && position >= run.from - early) moment.position = position;
     makeLayers(seen, now);
+    shareOutPages(seen);
     // The first track is at the back, and the later of two clips in front.
     seen.sort((a, b) => a.trackIndex - b.trackIndex || a.clip.start - b.clip.start);
     for (const [index, one] of seen.entries()) {
@@ -241,7 +242,6 @@ export function makeStage(
       style.opacity = String(isCovered ? levels(clip, frame).opacity : 1);
       layer.update(clip, moment);
     }
-    if (!isHidden) shared.pages.check(now);
     files.keepOnly(new Set(seen.flatMap(({ clip }) => mediaIdOf(clip))));
     graphics.keepOnly(new Set(seen.flatMap(({ clip }) => graphicIdOf(clip))));
     writeWords(near, now);
@@ -252,14 +252,28 @@ export function makeStage(
     return track !== undefined && track.kind !== "sound" && !track.hidden;
   };
 
+  /** Says which of the graphics may have live pages. */
+  const shareOutPages = (seen: NearClip[]) => {
+    const all = seen.flatMap(({ clip }) => {
+      const layer = layers.get(nameOf(clip));
+      if (!(layer instanceof GraphicLayer) || !layer.wantsPage) return [];
+      const { hasPage } = layer;
+      return [{ layer, hasPage, isCovered: covers(clip, frame), wait: until(clip) }];
+    });
+    const live = chooseLive(all);
+    for (const one of all) one.layer.mayBeLive = live.has(one);
+  };
+
+  /** How many frames it is until the playhead gets to a clip. */
+  const until = ({ start, length }: Clip) =>
+    start + length <= frame ? Number.POSITIVE_INFINITY : Math.max(0, start - frame);
+
   let lastMade = Number.NEGATIVE_INFINITY;
   /**
    * Makes the layers that are not here yet, those that are due next first. While the project plays,
    * to make several at once would hold it up, and there is time: they are not seen yet.
    */
   const makeLayers = (seen: NearClip[], now: number) => {
-    const until = ({ start, length }: Clip) =>
-      start + length <= frame ? Number.POSITIVE_INFINITY : Math.max(0, start - frame);
     const wanted = seen.map(({ clip }) => clip).filter((clip) => !layers.has(nameOf(clip)));
     wanted.sort((a, b) => until(a) - until(b));
     let isOneMade = false;

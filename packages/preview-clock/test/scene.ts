@@ -187,7 +187,7 @@ export function useScene() {
           graphics: {
             title: {
               key: "first",
-              liveUrl: hasPage ? `${address}/title/index.html` : null,
+              liveUrl: hasPage ? opened.pageOf("title") : null,
               renderedUrl: rendered ? `${address}/title.webm` : null,
             },
           },

@@ -133,6 +133,9 @@ export async function makePage(
     return square;
   });
   const box = document.querySelector("b");
+  // With this Chrome keeps the page's process for a while when its frame is taken away. On some
+  // systems it does so without it. A page of the same site that comes then is stopped, too.
+  if (${loopsFrom !== Infinity}) addEventListener("pagehide", () => {});
   followHost({
     length: ${look.seconds * look.framesPerSecond},
     showFrame(frame) {

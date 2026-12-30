@@ -1,7 +1,7 @@
 // A graphic that plays live: its own page, in a frame that may run scripts and nothing else.
 import { connectPreview } from "@motionwright/engine-api/follow-host";
 import { ownSentence } from "@motionwright/engine-api/problems";
-import type { LivePage, LivePages } from "./pages.ts";
+import type { StoppedPages } from "./pages.ts";
 import type { RefreshRate } from "./refresh.ts";
 
 /**
@@ -15,34 +15,31 @@ const DRAW_LIMIT_MS = 5000;
 const EMPTY_LIMIT_MS = 2000;
 
 interface Surroundings {
-  pages: LivePages;
+  stopped: StoppedPages;
   refresh: RefreshRate;
   onChange: () => void;
 }
 
-export class GraphicPage implements LivePage {
-  /** The place of the frame, which comes and goes. */
+export class GraphicPage {
+  /** The place of the frame. */
   readonly element = document.createElement("div");
   readonly url: string;
   readonly #name: string;
   readonly #around: Surroundings;
+  /** Nothing once it was given up. */
   #loaded: { frame: HTMLIFrameElement; connection: ReturnType<typeof connectPreview> } | undefined;
-  #startedAt = 0;
+  #startedAt = performance.now();
   /** How many frames the page has, once it is ready. */
   #length: number | undefined;
   #wanted: number | undefined;
   /** The frame that it was asked for last. */
   #asked: number | undefined;
-  /** The first that it has not answered. If it has stopped, then most likely there. */
-  #owed: number | undefined;
-  /** It is asked for no other frame until it is let go. */
-  #isHeld = false;
+  /** Since when it owes an answer, if it does. */
   #waitingSince: number | undefined;
   #shown: number | undefined;
   /** Since when nothing of it is on the screen, unless something is. */
   #emptySince = performance.now();
   #hasSpoken = false;
-  hasDrawn = false;
   #isSeen = false;
   /** What is wrong, by what the page said, until it says that it is ready again. */
   #said: string | undefined;
@@ -56,14 +53,11 @@ export class GraphicPage implements LivePage {
     // A frame of another site is drawn only where it can be seen, and it has to have drawn before
     // it is shown. So it is never hidden, not even with the layer it is in: nothing shows through.
     this.element.style.cssText = "position:absolute;inset:0;visibility:visible;opacity:0";
-    around.pages.join(this, performance.now());
+    this.#end = around.stopped.reasonOf(url);
+    if (this.#end === undefined) this.#load();
   }
 
-  /** Whether the graphic is under the playhead. */
-  get isSeen(): boolean {
-    return this.#isSeen;
-  }
-
+  /** `isSeen` says whether the graphic is under the playhead. */
   see(isSeen: boolean, isChosen: boolean, now: number): void {
     // It was not on the screen until now, so its time starts anew.
     if (isSeen && !this.#isSeen) this.#restart(now);
@@ -71,7 +65,7 @@ export class GraphicPage implements LivePage {
     this.element.style.opacity = isSeen && isChosen ? "1" : "0";
   }
 
-  load(now: number): void {
+  #load(): void {
     const frame = document.createElement("iframe");
     frame.setAttribute("sandbox", "allow-scripts");
     frame.referrerPolicy = "no-referrer";
@@ -94,9 +88,7 @@ export class GraphicPage implements LivePage {
       onShown: (shown) => {
         const isFirst = this.#shown === undefined;
         this.#shown = shown;
-        this.hasDrawn = true;
         const isLast = shown === this.#clamp(this.#asked);
-        this.#owed = isLast ? undefined : this.#asked;
         this.#waitingSince = isLast ? undefined : performance.now();
         if (isFirst || this.isShown) onChange();
       },
@@ -105,42 +97,37 @@ export class GraphicPage implements LivePage {
         this.#said = ownSentence(message);
         // It has not stopped, whatever it is that it cannot do.
         this.#hasSpoken = true;
-        this.#owed = undefined;
         this.#waitingSince = undefined;
         onChange();
       },
     });
     this.#loaded = { frame, connection };
-    this.#isHeld = true;
-    this.#startedAt = now;
-    this.#asked = this.#owed ?? this.#asked ?? this.#wanted;
-    this.#owed = this.#asked;
-    if (this.#asked !== undefined) connection.show(this.#asked);
     // Connected first, or its first word could be missed.
     frame.src = this.url;
     this.element.append(frame);
   }
 
-  letGo(now: number): void {
-    this.#isHeld = false;
-    this.#restart(now);
-    this.#ask(now);
+  /** Gives the page up if it owes an answer for too long. Call it only while the window is drawn. */
+  check(now: number): void {
+    // One that is only near the playhead may well be slow.
+    const reason = this.#isSeen ? this.#lateness(now) : undefined;
+    if (reason === undefined) return;
+    this.#unload();
+    this.#end = reason;
+    this.#around.stopped.add(this.url, reason);
+    this.#around.onChange();
   }
 
-  unload(): void {
+  #unload(): void {
     this.#loaded?.connection.close();
     this.#loaded?.frame.remove();
     this.#loaded = undefined;
-    this.#length = undefined;
-    this.#waitingSince = undefined;
-    if (this.isFlowing) this.#emptySince = performance.now();
     this.#shown = undefined;
-    this.#hasSpoken = false;
   }
 
-  giveUp(reason: string): void {
-    this.#end = reason;
-    this.#around.onChange();
+  /** It has not been given up, so it has a process. */
+  get isRunning(): boolean {
+    return this.#loaded !== undefined;
   }
 
   get problem(): string | undefined {
@@ -168,29 +155,20 @@ export class GraphicPage implements LivePage {
     return isEmpty && performance.now() - this.#emptySince > EMPTY_LIMIT_MS;
   }
 
-  get hasAnswered(): boolean {
-    return this.#waitingSince === undefined && (this.#hasSpoken || this.#length !== undefined);
-  }
-
-  get waitingSince(): number | undefined {
-    return this.#waitingSince;
-  }
-
   show(frame: number, now: number): void {
     if (frame === this.#wanted) return;
     this.#wanted = frame;
-    if (!this.#isHeld) this.#ask(now);
+    this.#ask(now);
   }
 
   #ask(now: number): void {
     if (!this.#loaded || this.#wanted === undefined || this.#asked === this.#wanted) return;
     this.#asked = this.#wanted;
-    this.#owed ??= this.#asked;
     if (this.#length !== undefined) this.#waitingSince ??= now;
     this.#loaded.connection.show(this.#asked);
   }
 
-  lateness(now: number): string | undefined {
+  #lateness(now: number): string | undefined {
     if (!this.#loaded) return undefined;
     const { slowness } = this.#around.refresh;
     if (this.#length === undefined) {
@@ -213,7 +191,7 @@ export class GraphicPage implements LivePage {
   }
 
   close(): void {
-    this.#around.pages.leave(this, performance.now());
+    this.#unload();
     this.element.remove();
   }
 }
