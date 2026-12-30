@@ -30,7 +30,23 @@ describe("which graphics are live", () => {
 });
 
 describe("a host that is given out again", () => {
-  const page = (url: string) => ({ url, giveWay: vi.fn() });
+  /** A page that is gone as soon as it gives way, or later, when `end` is called. */
+  const make = (hosts: Hosts, url: string, isSlow = false) => {
+    const page = {
+      ...{ url, isLeaving: false },
+      giveWay: vi.fn(() => {
+        page.isLeaving = true;
+        if (!isSlow) page.end(0);
+      }),
+      end: (now: number, isWell = true) => {
+        page.isLeaving = false;
+        hosts.left(page, now, isWell);
+      },
+      wait: (now: number, slowness = 1) => hosts.waitOf(page, now, slowness),
+    };
+    hosts.take(page);
+    return page;
+  };
   const [old, next] = [
     "http://one.localhost:7/a/index.html",
     "http://one.localhost:7/b/index.html",
@@ -38,67 +54,79 @@ describe("a host that is given out again", () => {
 
   test("is free of its last page for a second before the next one is loaded", () => {
     const hosts = new Hosts();
-    const [first, second] = [page(old), page(next)];
-    expect(hosts.take(first, 0, 1)).toBe(0);
-    expect(hosts.take(second, 5000, 1)).toBe(1000);
+    const first = make(hosts, old, true);
+    expect(first.wait(0)).toBe(0);
+    const second = make(hosts, next);
     expect(first.giveWay).toHaveBeenCalledOnce();
     expect(second.giveWay).not.toHaveBeenCalled();
+    // The first one is still on its way out.
+    expect(second.wait(5000)).toBeGreaterThan(0);
+    first.end(5200);
+    expect(second.wait(5200)).toBe(1000);
+    expect(second.wait(6300)).toBe(0);
   });
 
   test("is not waited for if its last page is long gone, and longer on a slow computer", () => {
     const hosts = new Hosts();
-    const [first, second] = [page(old), page(next)];
-    hosts.take(first, 0, 1);
-    hosts.left(first, 100);
-    expect(hosts.take(second, 400, 1)).toBe(700);
-    hosts.left(second, 5000);
-    expect(hosts.take(page(old), 5300, 3)).toBe(2700);
-    expect(hosts.take(page(next), 60_000, 1)).toBe(1000);
-    expect(hosts.take(page("http://two.localhost:7/a/index.html"), 400, 1)).toBe(0);
+    make(hosts, old).end(100);
+    const second = make(hosts, next);
+    expect(second.wait(400)).toBe(700);
+    second.end(5000);
+    const third = make(hosts, old);
+    expect(third.wait(5300, 3)).toBe(2700);
+    expect(third.wait(60_000)).toBe(0);
+    expect(make(hosts, "http://two.localhost:7/a/index.html").wait(400)).toBe(0);
   });
 
   test("is shared by two clips of one graphic, which both wait for the last page", () => {
     const hosts = new Hosts();
-    const [first, second] = [page(old), page(old)];
-    hosts.take(first, 0, 1);
-    expect(hosts.take(second, 10, 1)).toBe(0);
+    const [first, second] = [make(hosts, old), make(hosts, old)];
+    expect(second.wait(10)).toBe(0);
     expect(first.giveWay).not.toHaveBeenCalled();
-    expect(hosts.take(page(next), 100, 1)).toBe(1000);
-    expect(hosts.take(page(next), 300, 1)).toBe(800);
+    const [third, fourth] = [make(hosts, next), make(hosts, next)];
+    expect(first.giveWay).toHaveBeenCalledOnce();
+    expect(second.giveWay).toHaveBeenCalledOnce();
+    expect(third.wait(100)).toBe(900);
+    expect(fourth.wait(300)).toBe(700);
   });
 
-  test("gives the same page back at once when its clip comes back", () => {
+  test("gives the same page back once it is gone, but not at once if it seemed to hang", () => {
     const hosts = new Hosts();
-    const first = page(old);
-    hosts.take(first, 0, 1);
-    hosts.left(first, 100);
-    expect(hosts.take(page(old), 110, 1)).toBe(0);
+    const first = make(hosts, old, true);
+    first.giveWay();
+    const second = make(hosts, old, true);
+    expect(second.wait(100)).toBeGreaterThan(0);
+    first.end(110);
+    expect(second.wait(110)).toBe(0);
+    second.end(200, false);
+    expect(make(hosts, old).wait(300)).toBe(900);
   });
 
   test("does not matter for a page that comes without one", () => {
     const hosts = new Hosts();
-    const first = page("data:text/html,one");
-    hosts.take(first, 0, 1);
-    expect(hosts.take(page("data:text/html,two"), 10, 1)).toBe(0);
+    const first = make(hosts, "data:text/html,one");
+    expect(make(hosts, "data:text/html,two").wait(10)).toBe(0);
     expect(first.giveWay).not.toHaveBeenCalled();
   });
 
   test("is left to nobody once a page has hung there, but the graphic itself keeps its address", () => {
     const hosts = new Hosts();
-    const hung = page(old);
-    hosts.take(hung, 0, 1);
-    hosts.left(hung, 100);
-    hosts.spoil(old);
+    hosts.spoil(old, old);
     expect(hosts.isSpoilt(next)).toBe(true);
     expect(hosts.isSpoilt(old)).toBe(false);
     expect(hosts.isSpoilt("http://two.localhost:7/a/index.html")).toBe(false);
+    // One that never let go of it is not loaded again either.
+    hosts.spoil(old);
+    expect(hosts.isSpoilt(old)).toBe(true);
   });
 
   test("is second-hand from its second address on", () => {
     const hosts = new Hosts();
-    hosts.take(page(old), 0, 1);
+    make(hosts, old);
     expect(hosts.isSecondHand(old)).toBe(false);
-    hosts.take(page(next), 0, 1);
+    make(hosts, next);
     expect(hosts.isSecondHand(next)).toBe(true);
+    hosts.blameFormer(next);
+    expect(hosts.isSpoilt(next)).toBe(true);
   });
 });

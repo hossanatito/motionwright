@@ -1,6 +1,7 @@
 // A graphic that plays live: its own page, in a frame that may run scripts and nothing else.
 import { connectPreview } from "@motionwright/engine-api/follow-host";
 import { ownSentence } from "@motionwright/engine-api/problems";
+import { leave } from "./leave.ts";
 import type { Hosts, StoppedPages } from "./pages.ts";
 import type { RefreshRate } from "./refresh.ts";
 
@@ -35,7 +36,10 @@ export class GraphicPage {
   readonly #name: string;
   readonly #around: Surroundings;
   /** Nothing before it is loaded, and once it was given up. */
-  #loaded: { frame: HTMLIFrameElement; connection: ReturnType<typeof connectPreview> } | undefined;
+  #loaded:
+    | { frame: HTMLIFrameElement; connection: ReturnType<typeof connectPreview>; isThere: boolean }
+    | undefined;
+  isLeaving = false;
   #startedAt = performance.now();
   /** How many frames the page has, once it is ready. */
   #length: number | undefined;
@@ -67,9 +71,15 @@ export class GraphicPage {
     this.element.style.cssText = "position:absolute;inset:0;visibility:visible;opacity:0";
     this.#end = around.stopped.reasonOf(url);
     if (this.#end !== undefined) return;
-    const wait = around.hosts.take(this, performance.now(), around.refresh.slowness);
+    around.hosts.take(this);
+    this.#loadInTurn();
+  }
+
+  #loadInTurn(): void {
+    const { hosts, refresh } = this.#around;
+    const wait = hosts.waitOf(this, performance.now(), refresh.slowness);
     if (wait === 0) this.#load();
-    else this.#wait = setTimeout(() => this.#load(), wait);
+    else this.#wait = setTimeout(() => this.#loadInTurn(), wait);
   }
 
   /** `isSeen` says whether the graphic is under the playhead. */
@@ -117,7 +127,11 @@ export class GraphicPage {
         onChange();
       },
     });
-    this.#loaded = { frame, connection };
+    const loaded = { frame, connection, isThere: false };
+    this.#loaded = loaded;
+    frame.addEventListener("load", () => {
+      loaded.isThere = true;
+    });
     // Connected first, or its first word could be missed.
     frame.src = this.url;
     this.element.append(frame);
@@ -136,7 +150,7 @@ export class GraphicPage {
     }
     const reason = this.#lateness(now);
     if (reason === undefined) return;
-    this.#around.hosts.spoil(this.url);
+    this.#around.hosts.spoil(this.url, this.url);
     this.#unload();
     this.#end = reason;
     this.#around.stopped.add(this.url, reason);
@@ -151,11 +165,23 @@ export class GraphicPage {
 
   #unload(): void {
     clearTimeout(this.#wait);
-    this.#around.hosts.left(this, performance.now());
-    this.#loaded?.connection.close();
-    this.#loaded?.frame.remove();
-    this.#loaded = undefined;
     this.#shown = undefined;
+    if (this.isLeaving) return;
+    const { hosts, refresh } = this.#around;
+    if (!this.#loaded) {
+      hosts.left(this, performance.now(), true);
+      return;
+    }
+    const { frame, connection, isThere } = this.#loaded;
+    this.#loaded = undefined;
+    this.isLeaving = true;
+    connection.close();
+    const isWell = this.#length !== undefined && this.#waitingSince === undefined;
+    leave(frame, isThere, refresh.slowness, (isEmpty) => {
+      this.isLeaving = false;
+      if (!isEmpty) hosts.spoil(this.url);
+      hosts.left(this, performance.now(), isWell);
+    });
   }
 
   /** It has not been given up, so it has a process or will have one. */

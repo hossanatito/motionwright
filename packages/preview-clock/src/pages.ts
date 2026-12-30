@@ -46,14 +46,17 @@ export class StoppedPages {
 }
 
 /**
- * A page that hung keeps the process of its host for a moment after its frame is gone, and the browser
- * would load the next page of that host into it. Chrome needed between 0.5 and 0.7 seconds to end one
- * that hung. WebView2 has not been measured, so do not make this shorter.
+ * Another page of a host does not come sooner after the last one. It would get that one's process if
+ * the browser has not ended it yet, and then not run if that one hung.
  */
 const REST_MS = 1000;
+/** So often a page asks whether those before it are gone. */
+const ASK_EVERY_MS = 50;
 
 interface HostedPage {
   readonly url: string;
+  /** It is on its way out. */
+  readonly isLeaving: boolean;
   /** Takes its frame away for good. */
   giveWay(): void;
 }
@@ -62,11 +65,12 @@ interface Host {
   url: string;
   /** The address before this one. */
   former?: string;
+  /** Also those that are leaving. */
   pages: Set<HostedPage>;
-  /** When the last of them went. */
+  /** When the last page went. */
   goneAt: number;
-  /** When it was free of the pages at its last address. */
-  freeAt: number;
+  /** When the last one went that a page at this address must not follow at once. */
+  restsFrom: number;
 }
 
 /**
@@ -76,30 +80,35 @@ interface Host {
  */
 export class Hosts {
   readonly #hosts = new Map<string, Host>();
-  /** Those where a page hung, with its address. */
-  readonly #spoilt = new Map<string, string>();
+  /** Those where a page hung, with the address that may still use it, if any. */
+  readonly #spoilt = new Map<string, string | undefined>();
 
-  /**
-   * Call it before a page is loaded. Pages at other addresses of its host give way. Answers with how
-   * long to wait.
-   */
-  take(page: HostedPage, now: number, slowness: number): number {
+  /** Call it for each new page. Pages at other addresses of its host give way. */
+  take(page: HostedPage): void {
     const { host } = new URL(page.url);
     // An address that is the page itself has none.
-    if (host === "") return 0;
-    let here = this.#hosts.get(host);
-    if (here?.url !== page.url) {
-      for (const other of [...(here?.pages ?? [])]) {
-        other.giveWay();
-        this.left(other, now);
-      }
-      const { goneAt = Number.NEGATIVE_INFINITY, url: former } = here ?? {};
-      const freeAt = goneAt + REST_MS * slowness;
-      here = { url: page.url, ...(former && { former }), pages: new Set(), goneAt, freeAt };
-      this.#hosts.set(host, here);
+    if (host === "") return;
+    const here = this.#hosts.get(host);
+    if (!here) {
+      const never = Number.NEGATIVE_INFINITY;
+      const pages = new Set([page]);
+      this.#hosts.set(host, { url: page.url, pages, goneAt: never, restsFrom: never });
+      return;
+    }
+    if (here.url !== page.url) {
+      [here.former, here.url, here.restsFrom] = [here.url, page.url, here.goneAt];
+      for (const other of [...here.pages]) if (other.url !== page.url) other.giveWay();
     }
     here.pages.add(page);
-    return Math.max(0, here.freeAt - now);
+  }
+
+  /** How long a page has to wait before it is loaded. Then ask again, until it is 0. */
+  waitOf(page: HostedPage, now: number, slowness: number): number {
+    const here = this.#hosts.get(new URL(page.url).host);
+    if (!here) return 0;
+    const others = [...here.pages].filter((one) => one !== page);
+    if (others.some((one) => one.isLeaving || one.url !== page.url)) return ASK_EVERY_MS;
+    return Math.max(0, here.restsFrom + REST_MS * slowness - now);
   }
 
   /** Another page was at its host before. */
@@ -109,31 +118,34 @@ export class Hosts {
   }
 
   /**
-   * A page hung there. On Windows and the Mac its process can go on after its frame is gone, and then
-   * no other page of that host would ever run. The app has 256 hosts, so there are enough others, and
-   * a graphic that gets a spoilt one waits for its render.
+   * A page hung there. If its process should go on all the same, no other page of that host would ever
+   * run. The app has 256 hosts, so there are enough others, and a graphic that gets a spoilt one waits
+   * for its render. Only the page itself may still come back, if `except` names it.
    */
-  spoil(url: string): void {
+  spoil(url: string, except?: string): void {
     const { host } = new URL(url);
-    if (host !== "") this.#spoilt.set(host, url);
+    if (host !== "") this.#spoilt.set(host, except);
   }
 
   /** A page never said a word there, and the one before it is to blame. */
   blameFormer(url: string): void {
     const { former } = this.#hosts.get(new URL(url).host) ?? {};
-    if (former !== undefined) this.spoil(former);
+    if (former !== undefined) this.spoil(former, former);
   }
 
   /** Another page hung at the host of this one. */
   isSpoilt(url: string): boolean {
-    const culprit = this.#spoilt.get(new URL(url).host);
-    return culprit !== undefined && culprit !== url;
+    const { host } = new URL(url);
+    return this.#spoilt.has(host) && this.#spoilt.get(host) !== url;
   }
 
-  /** Call it when the frame of a page is gone. */
-  left(page: HostedPage, now: number): void {
+  /** Call it when a page is gone. `isWell` says that it did not hang, as far as one can know. */
+  left(page: HostedPage, now: number, isWell: boolean): void {
     const here = this.#hosts.get(new URL(page.url).host);
-    if (here?.pages.delete(page)) here.goneAt = now;
+    if (!here?.pages.delete(page)) return;
+    here.goneAt = now;
+    // The same page may come back at once, and get the same process.
+    if (page.url !== here.url || !isWell) here.restsFrom = now;
   }
 }
 

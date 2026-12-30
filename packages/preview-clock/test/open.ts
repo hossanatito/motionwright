@@ -1,7 +1,9 @@
 // Opens a stage in Chrome, and reads from photographs of it which frames are on the screen.
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { ProjectState } from "../../../apps/desktop/src/real-app.ts";
+import { renderers } from "../safety/hung.ts";
 import { bundle, openChrome, type Server, serve, type Trouble } from "./browser.ts";
 import { BITS, stripAt } from "./material.ts";
 import type { Answers, Api } from "./page.ts";
@@ -25,6 +27,8 @@ export interface Opened {
   photograph(...rows: number[]): Promise<(number | undefined)[]>;
   /** Whether what this finds is painted: a photograph is another one without it. */
   isPainted(selector: string): Promise<boolean>;
+  /** How many pages have a process that does not rest. It takes a second to find out. */
+  busyPages(): Promise<number>;
   /** Another window hides this one until the answer is called. */
   hide(): Promise<() => Promise<void>>;
   close(): Promise<void>;
@@ -90,6 +94,14 @@ export async function openStage(
       const without = await page.screenshot({ encoding: "base64" });
       await show("");
       return before !== without;
+    },
+    async busyPages() {
+      const session = await browser.target().createCDPSession();
+      const before = await renderers(session);
+      await sleep(1000);
+      const now = await renderers(session);
+      await session.detach();
+      return [...now].filter(([id, time]) => time - (before.get(id) ?? time) > 0.15).length;
     },
     async hide() {
       const other = await browser.newPage();
