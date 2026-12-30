@@ -295,7 +295,9 @@ fn a_folder_without_a_project_is_refused_and_left_alone() {
 fn a_file_that_cannot_be_opened_is_not_changed() {
     let whole = read(&example_folder().1, PROJECT);
     let newer = whole.replacen("\"formatVersion\": 1", "\"formatVersion\": 2", 1);
-    let damaged = "This file is damaged and cannot be opened.";
+    let damaged = "The project in the folder “My launch video” is damaged and cannot be opened. \
+                   If you have a copy of that folder, open the copy. If not, keep the folder, and \
+                   send us the file motionwright.json in it.";
     let cases = [
         (&whole.as_bytes()[..whole.len() / 2], damaged),
         (b"\xff\xfe{}", damaged),
@@ -305,7 +307,9 @@ fn a_file_that_cannot_be_opened_is_not_changed() {
         ),
         (
             &whole.replacen("\"num\": 30", "\"num\": 0", 1).into_bytes(),
-            "This file has mistakes and cannot be opened.",
+            "The project in the folder “My launch video” has mistakes in it and cannot be opened. \
+             If you have a copy of that folder, open the copy. If not, keep the folder, and send \
+             us the file motionwright.json in it.",
         ),
     ];
     for (bytes, sentence) in cases {
@@ -317,6 +321,35 @@ fn a_file_that_cannot_be_opened_is_not_changed() {
         }
         assert_eq!(fs::read(folder.join(PROJECT)).unwrap(), bytes);
     }
+}
+
+/// The log that a user sends to us may hold the names of files, but nothing that is in them.
+#[test]
+fn what_is_logged_of_a_failure_says_nothing_out_of_the_project() {
+    let whole = read(&example_folder().1, PROJECT);
+    let cases = [
+        whole.replacen("\"kind\": \"footage\"", "\"kind\": \"secret\"", 1),
+        whole.replacen("\"media/clip.mp4\"", "\"secret/clip.mp4\"", 1),
+    ];
+    for (text, kind) in cases.iter().zip(["damaged", "mistakes"]) {
+        let (_temporary, folder) = example_folder();
+        fs::write(folder.join(PROJECT), text).unwrap();
+        let refused = OpenProject::open(&folder, |_| {}).err().unwrap();
+        // What is wrong with a damaged file quotes the word.
+        let detail = format!("{refused:?}");
+        assert!(kind != "damaged" || detail.contains("secret"), "{detail}");
+        let line = refused.for_log();
+        assert!(line.contains(PROJECT) && line.contains(kind), "{line}");
+        assert!(!line.contains("secret"), "{line}");
+    }
+
+    // What the system says can hold a path. Its code says enough.
+    let gone = io::Error::from_raw_os_error(2);
+    let line = OpenError::Disk(gone).for_log();
+    assert!(line.contains("NotFound, code 2"), "{line}");
+    let secret = io::Error::other("secret");
+    let line = OpenError::NotMade(secret).for_log();
+    assert!(line.contains("Other") && !line.contains("secret"), "{line}");
 }
 
 #[test]

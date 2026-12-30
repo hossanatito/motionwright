@@ -26,8 +26,9 @@ pub struct Closing {
     pub attempt: u32,
 }
 
-/// The user wants to close the app, but the project cannot be saved. The window stays. It calls
-/// `quit_blocked_shown` at once, and asks the user what to do.
+/// The user wants to close the app, but the project cannot be saved, or the window is not ready, for
+/// example because an export is under way. The window stays. It calls `quit_blocked_shown` at once,
+/// and asks the user what to do.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type, Event)]
 #[serde(rename_all = "camelCase")]
 pub struct QuitBlocked {
@@ -280,9 +281,9 @@ pub async fn quit_blocked_shown(quit: State<'_, Arc<Quit>>) -> Result<(), String
 }
 
 /// The window has sent every change that it held back, and the app may save and close. With a
-/// problem, written for the user, nothing is saved or closed, and `QuitBlocked` comes with it.
-/// `attempt` is the number in the `Closing` that this answers. It counts once for each, and only
-/// for 3 seconds: then the app goes on without it.
+/// problem, written for the user, nothing is saved, closed or cancelled, and `QuitBlocked` comes
+/// with it. `attempt` is the number in the `Closing` that this answers. It counts once for each,
+/// and only for 3 seconds: then the app goes on without it.
 #[tauri::command]
 pub async fn ready_to_close(
     attempt: u32,

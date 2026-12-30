@@ -104,7 +104,6 @@ impl Programs {
     ///
     /// Ask for it again for each piece of work, and do not keep it: when a helper stops, a new
     /// one takes its place, and the old one refuses all work.
-    #[allow(dead_code, reason = "the commands that ask for it are still to come")]
     pub async fn helper(&self) -> Result<Arc<Helper>, String> {
         self.helper.helper().await
     }
@@ -120,7 +119,6 @@ impl Programs {
 
     /// Where Chrome and FFmpeg are, once they are ready. That can take until the user has them
     /// downloaded, so this is for work in the background and not for a command.
-    #[allow(dead_code, reason = "the media commands use it")]
     pub async fn tools_when_ready(&self) -> Tools {
         let mut now = self.now.subscribe();
         loop {

@@ -4,10 +4,13 @@
 
 import type { Stage } from "@motionwright/preview-clock";
 import {
+  changeSpeed,
   clipFor,
+  endCutOff,
   endOf,
   freePlace,
   hasRoom,
+  isCutOffAt,
   type Place,
   trackKindFor,
 } from "@motionwright/timeline-ui";
@@ -39,6 +42,7 @@ import type {
   MediaItem,
   MediaView,
   NewTrack,
+  Project,
   ProjectState,
   QuitBlocked,
   RecentProject,
@@ -54,6 +58,9 @@ import { watchCalls } from "./watch-calls.ts";
 const NEW_FOR = 6000;
 const MOST_NOTICES = 3;
 
+/** Why the app may not close yet. The question that the user reads has words of its own. */
+const WORK_UNDER_WAY = "An export or an import is not finished yet.";
+
 export type Import = ImportState & { importId: string; name: string };
 
 export interface Notice {
@@ -63,8 +70,10 @@ export interface Notice {
   isAboutEdit: boolean;
 }
 
-/** The project cannot be saved, and the user wants to leave it or to close the app. */
+/** Something is in the way when the user wants to leave the project or to close the app. */
 export interface Question {
+  /** Work under way that would end, or a project that cannot be saved or not yet. */
+  about: "work" | "saving";
   leaving: "project" | "app";
   reason: string;
   /**
@@ -114,6 +123,8 @@ export interface State extends Seen {
     | { state: "settling"; waitingFor: string | undefined }
     | { state: "choosing" }
     | undefined;
+  /** The export under way had a graphic to draw. Those from an earlier export are used again. */
+  hasDrawn: boolean;
   question: Question | undefined;
   notices: readonly Notice[];
   /** How many commands have not answered in time. */
@@ -125,7 +136,7 @@ export interface State extends Seen {
 /** What belongs to one project. What is open, and what waits, is in `Changes`. */
 const NOTHING_OPEN = {
   ...{ selection: [], imports: [], added: [] },
-  ...{ views: {}, failures: {}, clipProblems: {}, export: undefined },
+  ...{ views: {}, failures: {}, clipProblems: {}, export: undefined, hasDrawn: false },
   question: undefined,
   save: { state: "saved" },
 } satisfies Partial<State>;
@@ -152,6 +163,8 @@ export class Editor {
   readonly #changes: Changes;
   /** A project is being opened, so its first state may come at any time. */
   #isOpening = false;
+  /** The user leaves, though an export or an import under way ends with that. */
+  #mayStopWork = false;
   /** The attempt to leave that is under way. A new one, or going on working, takes its place. */
   #leaving: object | undefined;
   /** Counts the projects that were left, so that a late answer about one touches no other. */
@@ -172,6 +185,8 @@ export class Editor {
   readonly #earlyFailures = new Map<GraphicId, { key: string; reason: string }>();
   /** What the user has been told about the open project already. */
   readonly #toldProblems = new Set<string>();
+  /** Where clips end that were too slow for the room before the next one, by clip and speed. */
+  readonly #cutOffs = new Map<string, number>();
   /** Other parts of the window that hold a change back for a moment, such as the timeline. */
   readonly #holding = new Set<() => void>();
   #isHolding = false;
@@ -211,6 +226,10 @@ export class Editor {
 
   #set(changes: Partial<State>) {
     this.state = { ...this.state, ...changes };
+    // Once the work is over, there is nothing to ask about, and the user stays where they are.
+    if (this.state.question?.about === "work" && !isWorking(this.state)) {
+      this.state = { ...this.state, question: undefined };
+    }
     for (const listener of [...this.#listeners]) listener();
   }
 
@@ -244,7 +263,12 @@ export class Editor {
       app.onExportChanged(
         hear((state) => {
           this.#eventCount.export += 1;
-          this.#set({ export: state });
+          // While nothing is drawn, its share stays at 0.
+          const hasDrawn =
+            state.state === "rendering"
+              ? state.share > 0
+              : state.state === "combining" && this.state.hasDrawn;
+          this.#set({ export: state, hasDrawn });
         }),
       ),
       app.onProjectChanged(
@@ -375,7 +399,10 @@ export class Editor {
     }
   }
 
-  /** Closes the project and goes back to the list. If it cannot be saved, the user is asked. */
+  /**
+   * Closes the project and goes back to the list. The user is asked if work under way would end, or
+   * if the project cannot be saved.
+   */
   async leave(): Promise<void> {
     if (this.state.isMoving || this.state.isClosing || !this.state.open || this.#leaving) return;
     this.playhead.pause();
@@ -387,6 +414,7 @@ export class Editor {
    * takes long. A change that is refused meanwhile stops it, and the user reads why.
    */
   async #leave(leaving: Question["leaving"]): Promise<void> {
+    if (this.#hasWorkToLose()) return this.#ask(leaving, WORK_UNDER_WAY, { about: "work" });
     const own = {};
     this.#leaving = own;
     const settled = await this.#changes.settle();
@@ -402,6 +430,8 @@ export class Editor {
       this.#ask(leaving, settled.reason);
       return;
     }
+    // Files can have been dropped on the window in the meantime.
+    if (this.#hasWorkToLose()) return this.#ask(leaving, WORK_UNDER_WAY, { about: "work" });
     const before = this.#timesLeft;
     this.#beginClosing("project", leaving);
     try {
@@ -413,7 +443,7 @@ export class Editor {
       return;
     }
     if (before !== this.#timesLeft) return;
-    if (this.state.question?.leaving !== "app") return this.#left();
+    if (leaving !== "app" && this.state.question?.leaving !== "app") return this.#left();
     try {
       await this.app.quitWithoutSaving();
     } catch (error) {
@@ -469,6 +499,22 @@ export class Editor {
     }
   }
 
+  /** Leaves in the usual way, though an export or an import under way ends with that. */
+  async closeAnyway(): Promise<void> {
+    const { question } = this.state;
+    if (question?.about !== "work") return;
+    this.#mayStopWork = true;
+    this.#set({ question: undefined });
+    // One that still waits for a change would begin as soon as that is made.
+    if (this.state.export?.state === "settling") await this.cancelExport();
+    await this.#leave(question.leaving);
+  }
+
+  /** An export or an import is under way that ends if the project is closed. */
+  #hasWorkToLose() {
+    return !this.#mayStopWork && isWorking(this.state);
+  }
+
   async tryLeavingAgain(): Promise<void> {
     const { question } = this.state;
     if (!question?.canGoOn || question.isTrying) return;
@@ -478,16 +524,23 @@ export class Editor {
 
   /**
    * The user closes the app. It waits for a short time until the window says that everything is in
-   * the project. If something is not, the app stays open, and `onQuitBlocked` brings the reason
-   * back.
+   * the project. If something is not, or if work under way would end, the app stays open, and
+   * `onQuitBlocked` brings the reason back. Only then is the user asked, because an app that got no
+   * answer in time closes all the same.
    */
   async #getReadyToClose(attempt: number) {
     const before = this.#timesBlocked;
-    const settled = await this.#changes.settle(CLOSING_PATIENCE);
+    let problem: string | null = WORK_UNDER_WAY;
+    if (!this.#hasWorkToLose()) {
+      const settled = await this.#changes.settle(CLOSING_PATIENCE);
+      if (settled.state !== "done") problem = settled.reason;
+      // Files can have been dropped on the window in the meantime.
+      else if (!this.#hasWorkToLose()) problem = null;
+    }
     const isStillAsked = before === this.#timesBlocked && this.state.open !== undefined;
-    if (settled.state === "done" && isStillAsked) this.#beginClosing("app", "app");
+    if (problem === null && isStillAsked) this.#beginClosing("app", "app");
     try {
-      await this.app.readyToClose(attempt, settled.state === "done" ? null : settled.reason);
+      await this.app.readyToClose(attempt, problem);
     } catch (error) {
       // The app goes on without an answer.
       console.error(error);
@@ -498,14 +551,30 @@ export class Editor {
     if (!stillSaving) {
       this.#timesBlocked += 1;
       this.#endClosing("app");
+      if (this.#hasWorkToLose()) {
+        this.#ask("app", WORK_UNDER_WAY, { about: "work", isFromApp: true });
+        return;
+      }
+      if (reason === WORK_UNDER_WAY) {
+        this.#workHasEnded();
+        return;
+      }
     }
     this.#ask("app", reason, { isFromApp: true, canGoOn: !stillSaving });
+  }
+
+  /** The app stays open because of work that is over by now, so there is nothing to ask about. */
+  #workHasEnded() {
+    if (this.#closing.size === 0) this.#set({ question: undefined });
+    // The app counts an attempt to close it as unanswered until it hears this.
+    this.app.quitBlockedShown().catch((error: unknown) => console.error(error));
   }
 
   /** Goes back to the project, unless it is closing already. */
   goOnWorking() {
     if (this.state.question?.canGoOn === false) return;
     this.#leaving = undefined;
+    this.#mayStopWork = false;
     this.#set({ question: undefined });
   }
 
@@ -513,11 +582,16 @@ export class Editor {
   #ask(
     leaving: Question["leaving"],
     reason: string,
-    { isFromApp = false, canGoOn = true }: { isFromApp?: boolean; canGoOn?: boolean } = {},
+    {
+      about = "saving",
+      isFromApp = false,
+      canGoOn = true,
+    }: { about?: Question["about"]; isFromApp?: boolean; canGoOn?: boolean } = {},
   ) {
     const before = this.state.question;
     this.#set({
       question: {
+        about,
         // Closing the app closes the project too.
         leaving: before?.leaving === "app" ? "app" : leaving,
         reason,
@@ -536,6 +610,7 @@ export class Editor {
   async #left() {
     this.#timesLeft += 1;
     this.#leaving = undefined;
+    this.#mayStopWork = false;
     this.#closing.clear();
     clearTimeout(this.#closingTimer);
     this.#exporting = undefined;
@@ -562,7 +637,10 @@ export class Editor {
     if (next.revision <= this.#revision) return;
     this.#revision = next.revision;
     const before = this.state.answered;
-    if (before?.folder !== next.folder) this.#toldProblems.clear();
+    if (before?.folder !== next.folder) {
+      this.#toldProblems.clear();
+      this.#cutOffs.clear();
+    }
     if (before && before.folder !== next.folder) {
       this.#changes.clear();
       this.#failedViews.clear();
@@ -682,6 +760,23 @@ export class Editor {
   /** Sends what was typed or dragged now, for example because the user has left the field. */
   release(key: string) {
     this.#changes.release(key);
+  }
+
+  // ---- The speed of a clip ----
+
+  /** The request that plays a clip at another speed. */
+  changeSpeed(project: Project, clipId: ClipId, percent: number): EditRequest | undefined {
+    const request = changeSpeed(project, clipId, percent);
+    const end = endCutOff(project, clipId, percent);
+    const changed = request?.edits.find((edit) => edit.type === "updateClip");
+    if (end !== undefined) this.#cutOffs.set(`${clipId}/${changed?.speedPercent}`, end);
+    return request;
+  }
+
+  /** Whether the end of a clip cannot be seen since it became slower, because of the next clip. */
+  isCutOff(project: Project, { id, speedPercent }: Clip): boolean {
+    const end = this.#cutOffs.get(`${id}/${speedPercent}`);
+    return end !== undefined && isCutOffAt(project, id, end);
   }
 
   // ---- The settings of a graphic ----
@@ -1041,6 +1136,12 @@ export const isExporting = (state: State["export"]) =>
   state?.state === "choosing" ||
   state?.state === "rendering" ||
   state?.state === "combining";
+
+export const isImporting = (imports: State["imports"]) =>
+  imports.some(({ state }) => state === "copying" || state === "preparing");
+
+/** Whether something is under way that ends when the project is closed. */
+const isWorking = (state: State) => isExporting(state.export) || isImporting(state.imports);
 
 function findClip({ project }: Pick<ProjectState, "project">, clipId: ClipId): Clip | undefined {
   return project.tracks.flatMap(({ clips }) => clips).find(({ id }) => id === clipId);

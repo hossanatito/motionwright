@@ -36,12 +36,17 @@ impl Studio {
     /// Exports, and tells what was rendered for it.
     async fn renders(&mut self, scale: u32) -> Vec<Value> {
         let cancel = CancellationToken::new();
-        let export = self.film.export_as(scale, &self.helper, cancel, |_| {});
+        let mut has_drawn = false;
+        let export = self.film.export_as(scale, &self.helper, cancel, |now| {
+            has_drawn |= matches!(now, Progress::Rendering(share) if share > 0.0);
+        });
         export.await.unwrap();
         let log = fs::read_to_string(&self.log).unwrap();
         let all = log.lines().map(|line| serde_json::from_str(line).unwrap());
         let new = Vec::from_iter(all.skip(self.seen));
         self.seen += new.len();
+        // The window tells from this whether its bar needs room for the drawing.
+        assert_eq!(has_drawn, !new.is_empty());
         new
     }
 }

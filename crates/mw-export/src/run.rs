@@ -80,7 +80,7 @@ pub struct Places {
 /// How far an export is. Each share goes from 0 to 1.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Progress {
-    /// Graphics are being rendered.
+    /// Graphics are being rendered. The share stays at 0 if all of them were rendered before.
     Rendering(f64),
     /// Everything is being put together.
     Combining(f64),

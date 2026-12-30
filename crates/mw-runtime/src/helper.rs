@@ -87,7 +87,7 @@ pub enum HelperError {
     #[error("The video engine stopped unexpectedly.")]
     Stopped { code: Option<i32>, last_log: String },
     /// It has been ended, with all that it started.
-    #[error("The graphics helper stopped answering.")]
+    #[error("The video engine stopped answering.")]
     Stuck,
     #[error(
         "The video engine does not match this version of MotionWright (expected version \

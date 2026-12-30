@@ -7,6 +7,7 @@ The first MotionWright that makes a video. You make one from your own footage, t
 - [ ] Two or three short videos of your own are on the laptop, three minutes in all at most. At least one is as it left the phone that recorded it.
 - [ ] Beside them lie a song or a recorded voice, and a photo as JPEG or PNG. Photos that end in `.heic`, as many iPhones make them, are refused for now. The app says what to do instead.
 - [ ] The laptop is plugged in and the sound is on.
+- [ ] Open **Documents** in the file explorer and look at the address at the top. If **OneDrive** stands in it, Windows uploads your projects, with the copies of your footage in them, because MotionWright keeps them in that folder. If you don't want that, press the cloud at the bottom right of the screen, then the cogwheel, then **Pause syncing**. That only puts it off, for 24 hours at most, so also tell us: this version cannot make projects in another place.
 
 ## 2. Get it and install it
 
@@ -41,7 +42,7 @@ The app makes a lighter copy of each video before you can use it. For 4K from a 
 - [ ] **Play the whole video.** Does it stay smooth? Is the sound without holes or clicks? Only your ears can tell.
 - [ ] **Drag the playhead**, the orange line, back and forth. Does the picture follow?
 - [ ] **Put a title over a video** and change its words straight away. Do the new words appear within a moment?
-- [ ] **Close the window in the middle of the work**, open MotionWright again and press your project under **Your projects**. Is everything there?
+- [ ] **Close the window in the middle of the work**, open MotionWright again and press your project under **Your projects**. Is everything there? While a video is being exported or files are being added, the app asks first if you want to close it.
 - [ ] **Play the finished video** in Windows' own player, then on your phone. Does it look and sound as it did in the app?
 - [ ] **Find the licences.** Press the project's name at the top left, then **All projects**, then **Licences** at the bottom. A folder opens with the file `THIRD-PARTY-NOTICES.txt` selected.
 

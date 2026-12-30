@@ -6,8 +6,10 @@ import {
   clipFor,
   closeGap,
   deleteClips,
+  endCutOff,
   freePlace,
   gapsOf,
+  isCutOffAt,
   moveClips,
   nearestStart,
   planMove,
@@ -361,6 +363,42 @@ describe("speed and fades", () => {
     expect(place(after(project, changeSpeed(project, id(1), 50)), 1)).toEqual([0, 130, 0]);
     const fast = find(after(project, changeSpeed(project, id(1), 200)), 1);
     expect([fast?.fadeIn, fast?.fadeOut]).toEqual([10, 40]);
+  });
+
+  test("knows when the next clip leaves a slower one without its end", () => {
+    const cut = (project: Project, percent: number) => {
+      const changed = after(project, changeSpeed(project, id(1), percent));
+      const found = endCutOff(project, id(1), percent);
+      return found === undefined ? "whole" : isCutOffAt(changed, id(1), found);
+    };
+    const close = make({ footage: [clip(1, 0, 100, { trimStart: 10 }), clip(2, 100, 50)] });
+    expect(cut(close, 50)).toBe(true);
+    expect(cut(close, 95)).toBe(true);
+    expect(cut(close, 100)).toBe("whole");
+    expect(cut(close, 200)).toBe("whole");
+    // Also from fast to less fast.
+    const fast = make({ footage: [clip(1, 0, 50, { speedPercent: 200 }), clip(2, 50, 50)] });
+    expect(cut(fast, 150)).toBe(true);
+    // With just enough room, and with nothing behind, not even for a file that is shown to its end.
+    const roomy = make({ footage: [clip(1, 0, 100), clip(2, 200, 50)] });
+    expect(cut(roomy, 50)).toBe("whole");
+    expect(cut(roomy, 49)).toBe(true);
+    const whole = make({ footage: [clip(1, 0, 300)] });
+    for (const percent of [10, 33, 70, 99]) expect(cut(whole, percent)).toBe("whole");
+  });
+
+  test("an end is cut off only as long as the clip is as it was left, and the next is behind it", () => {
+    const project = make({ footage: [clip(1, 0, 100), clip(2, 100, 50)] });
+    const end = endCutOff(project, id(1), 50) ?? 0;
+    const slow = after(project, changeSpeed(project, id(1), 50));
+    expect(isCutOffAt(slow, id(1), end)).toBe(true);
+    expect(isCutOffAt(after(slow, moveClips(slow, [id(2)], 60)), id(1), end)).toBe(false);
+    expect(isCutOffAt(after(slow, deleteClips(slow, [id(2)])), id(1), end)).toBe(false);
+    // What the user takes away is not cut off by the next clip.
+    const shorter = after(slow, trimEnd(slow, id(1), 80));
+    const near = after(shorter, moveClips(shorter, [id(2)], -20));
+    expect(find(near, 2)?.start).toBe(80);
+    expect(isCutOffAt(near, id(1), end)).toBe(false);
   });
 
   test("a clip of a whole file can have any speed", () => {

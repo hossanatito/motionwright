@@ -22,8 +22,15 @@ pub enum EditError {
     Gone,
     #[error("There is no such place for a track.")]
     NoSuchPlace,
-    #[error("This file is still used in the project.")]
+    /// There is a clip of the file itself.
+    #[error("This file is still used in the project. Delete its clips from the timeline first.")]
     StillUsed,
+    /// Only a graphic names the file, such as an end card with a logo.
+    #[error(
+        "This file is still used in the project. A graphic shows it, so choose another picture \
+         there first."
+    )]
+    StillShown,
     #[error("A clip can only be split inside it.")]
     SplitOutside,
     #[error("The clip runs too far into its source.")]
@@ -103,9 +110,7 @@ fn apply_edit(document: &mut Document, edit: &Edit) -> Result<(), EditError> {
             let mut media = project.media.iter();
             let at = media.position(|item| item.id == *media_id);
             let at = at.ok_or(EditError::Gone)?;
-            if is_used(&project.media[at], project, graphics) {
-                return Err(EditError::StillUsed);
-            }
+            check_unused(&project.media[at], project, graphics)?;
             project.media.remove(at);
         }
         Edit::AddClip { track_id, clip } => {
@@ -269,8 +274,12 @@ fn split(clip: &mut Clip, at: Frames, new_id: ClipId) -> Result<Clip, EditError>
     Ok(second)
 }
 
-/// Whether a clip shows the file, or a graphic that a clip or a transition uses names it.
-fn is_used(item: &MediaItem, project: &Project, graphics: &BTreeMap<GraphicId, Graphic>) -> bool {
+/// Refuses if a clip shows the file, or if a graphic that a clip or a transition uses names it.
+fn check_unused(
+    item: &MediaItem,
+    project: &Project,
+    graphics: &BTreeMap<GraphicId, Graphic>,
+) -> Result<(), EditError> {
     let names = |id: &GraphicId| {
         graphics.get(id).is_some_and(|graphic| {
             graphic.settings.iter().any(|setting| {
@@ -287,11 +296,18 @@ fn is_used(item: &MediaItem, project: &Project, graphics: &BTreeMap<GraphicId, G
         })
     };
     let mut clips = project.tracks.iter().flat_map(|track| &track.clips);
-    clips.any(|clip| {
-        let shown = match &clip.source {
-            ClipSource::Media { media_id } => *media_id == item.id,
-            ClipSource::Graphic { graphic_id } => names(graphic_id),
-        };
-        shown || clip.transition_in.is_some_and(|t| names(&t.matte))
-    })
+    let has_clips = clips
+        .clone()
+        .any(|clip| matches!(&clip.source, ClipSource::Media { media_id } if *media_id == item.id));
+    if has_clips {
+        return Err(EditError::StillUsed);
+    }
+    let is_shown = clips.any(|clip| {
+        matches!(&clip.source, ClipSource::Graphic { graphic_id } if names(graphic_id))
+            || clip.transition_in.is_some_and(|t| names(&t.matte))
+    });
+    if is_shown {
+        return Err(EditError::StillShown);
+    }
+    Ok(())
 }

@@ -294,6 +294,132 @@ test("closes the app once trying again has worked", async () => {
   await eventually(() => expect(quitWithoutSaving).toHaveBeenCalledOnce());
 });
 
+// ---- How far an export is ----
+
+test("drawing gets its half of the export's bar only if something is drawn", async () => {
+  show();
+  await openLaunch();
+  const labels = (state: "rendering" | "combining", ...shares: number[]) =>
+    shares.map((share) => {
+      send("exportChanged", { state, share });
+      return screen.getByRole("button", { name: /^Exporting/ }).textContent;
+    });
+  // Every export begins with a look at what has to be drawn.
+  expect(labels("rendering", 0)).toEqual(["Exporting 0%"]);
+  expect(labels("combining", 0, 0.04, 0.5)).toEqual([
+    "Exporting 0%",
+    "Exporting 4%",
+    "Exporting 50%",
+  ]);
+  send("exportChanged", EXPORTED);
+  expect(labels("rendering", 0, 0.5, 1)).toEqual([
+    "Exporting 0%",
+    "Exporting 25%",
+    "Exporting 50%",
+  ]);
+  expect(labels("combining", 0, 0.5)).toEqual(["Exporting 50%", "Exporting 75%"]);
+  // What was drawn for the last export says nothing about the next one.
+  send("exportChanged", { state: "cancelled" });
+  expect(labels("rendering", 0)).toEqual(["Exporting 0%"]);
+  expect(labels("combining", 0.1)).toEqual(["Exporting 10%"]);
+});
+
+// ---- Leaving while an export or an import is under way ----
+
+const EXPORTED = { state: "done", file: "C:\\video.mp4" } as const;
+const harbour = { importId: "7", file: "C:\\Videos\\harbour.mp4" };
+const beginExport = () => send("exportChanged", { state: "rendering", share: 0.5 });
+const beginImport = () => send("importChanged", { ...harbour, state: "copying", share: 0.5 });
+const leaveProject = async () => {
+  await click(/^Project /);
+  await userEvent.click(screen.getByRole("menuitem", { name: "All projects" }));
+};
+const closeWindow = async (attempt = 1) => {
+  send("closing", { attempt });
+  await act(async () => {});
+};
+const theQuestion = () => {
+  const question = screen.getByRole("dialog");
+  const [title, ...others] = question.querySelectorAll("h2, p");
+  return { title: title?.textContent, text: others.map(({ textContent }) => textContent) };
+};
+
+test("asks before an export or an import under way is given up, in its own words", async () => {
+  show();
+  await openLaunch();
+  beginExport();
+  await leaveProject();
+  expect(theQuestion()).toEqual({
+    title: "The video is still being exported",
+    text: ["If you close the project now, the export stops, and there will be no video."],
+  });
+  await closeWindow();
+  expect(theQuestion().text).toEqual([
+    "If you close MotionWright now, the export stops, and there will be no video.",
+  ]);
+  beginImport();
+  expect(theQuestion()).toEqual({
+    title: "The video is still being exported, and files are still being added",
+    text: [
+      "If you close MotionWright now, the export stops, and there will be no video. The files that are not ready yet will not be in your project.",
+    ],
+  });
+  send("exportChanged", EXPORTED);
+  expect(theQuestion()).toEqual({
+    title: "Files are still being added",
+    text: [
+      "If you close MotionWright now, the files that are not ready yet will not be in your project.",
+    ],
+  });
+  send("importChanged", { ...harbour, state: "failed", reason: "The disk is full." });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByRole("grid", { name: "Timeline" })).toBeDefined();
+});
+
+test("going on is what the keys choose, and the app hears each time that it is asked", async () => {
+  const quitBlockedShown = vi.fn(async () => {});
+  const quitWithoutSaving = vi.fn(async () => {});
+  show({ quitBlockedShown, quitWithoutSaving });
+  await openLaunch();
+  beginExport();
+  const closeProject = vi.spyOn(app, "closeProject");
+  await closeWindow(1);
+  expect(quitBlockedShown).toHaveBeenCalledTimes(1);
+  expect(choices()).toEqual(["Close anyway", "Go on working"]);
+  // The window's close button once more, while the question is there.
+  await closeWindow(2);
+  expect(quitBlockedShown).toHaveBeenCalledTimes(2);
+  expect(document.activeElement?.textContent).toBe("Go on working");
+  await userEvent.keyboard("{Enter}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  await leaveProject();
+  fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(closeProject).not.toHaveBeenCalled();
+
+  await closeWindow(3);
+  await click("Close anyway");
+  await eventually(() => expect(quitWithoutSaving).toHaveBeenCalledOnce());
+  expect(closeProject).toHaveBeenCalledExactlyOnceWith(false);
+});
+
+test("the focus never stays where the other question had a choice", async () => {
+  show({ readyToClose: async () => {} });
+  await openLaunch();
+  beginExport();
+  const stillSaving = { reason: "The project is still being saved.", stillSaving: true };
+  send("quitBlocked", stillSaving);
+  within(screen.getByRole("dialog")).getByRole("button", { name: "Close without saving" }).focus();
+  // The project could not be saved, so the app stays, and the export goes on.
+  send("quitBlocked", { reason: "The disk is full.", stillSaving: false });
+  expect(document.activeElement?.textContent).toBe("Go on working");
+  screen.getByRole("button", { name: "Close anyway" }).focus();
+  send("quitBlocked", stillSaving);
+  expect(screen.getAllByRole("dialog")).toHaveLength(1);
+  expect(document.activeElement).toBe(screen.getByRole("alert"));
+});
+
 // ---- Files ----
 
 test("shows how each import goes, and why one failed", async () => {
@@ -342,6 +468,40 @@ test("says that all is saved only when nothing that was typed is left", async ()
   expect(screen.getByText("Saving…")).toBeDefined();
   expect(await screen.findByText("Saved")).toBeDefined();
   expect(field.value).toBe("Hey");
+});
+
+test("says where the speed is set that the next clip cuts off the end, while that is so", async () => {
+  show();
+  await openLaunch();
+  await userEvent.click(screen.getByRole("gridcell", { name: /^clip\.mp4/ }));
+  const says = () => screen.queryByText("The end is cut off by the next clip") !== null;
+  const setSpeed = async (percent: string) => {
+    const field = screen.getByLabelText("Speed, exact value");
+    await userEvent.clear(field);
+    await userEvent.type(field, `${percent}{Enter}`);
+    await act(async () => {});
+  };
+  const undo = async () => {
+    await click(/^Undo/);
+    await act(async () => {});
+  };
+  expect(says()).toBe(false);
+  await setSpeed("50");
+  expect(says()).toBe(true);
+  await setSpeed("40");
+  expect(says()).toBe(true);
+  // Faster again, it leaves a gap.
+  await setSpeed("80");
+  expect(says()).toBe(false);
+  await undo();
+  expect(says()).toBe(true);
+  await undo();
+  expect(says()).toBe(true);
+  await undo();
+  expect(says()).toBe(false);
+  await click(/^Redo/);
+  await act(async () => {});
+  expect(says()).toBe(true);
 });
 
 test("leaving a field sends what was typed in it at once", async () => {

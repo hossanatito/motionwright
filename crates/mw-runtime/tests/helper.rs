@@ -454,7 +454,7 @@ async fn a_stuck_helper_is_ended_and_its_jobs_fail() {
     for job in [waiting, stuck] {
         let error = finish(job).await.unwrap_err();
         assert!(matches!(error, HelperError::Stuck), "{error:?}");
-        assert_eq!(error.to_string(), "The graphics helper stopped answering.");
+        assert_eq!(error.to_string(), "The video engine stopped answering.");
     }
     assert!(asked.elapsed() >= Duration::from_millis(1400));
     closed(connection.0).await;

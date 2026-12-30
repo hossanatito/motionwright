@@ -1,22 +1,74 @@
-import { useEffect, useRef } from "react";
-import { type Question as QuestionAsked, useEditor, useEditorState } from "../state.ts";
+import { useEffect, useLayoutEffect, useRef } from "react";
+import { isExporting, isImporting, type Question, useEditor, useEditorState } from "../state.ts";
 import { Dialog } from "../ui/dialog.tsx";
 
-/** The project cannot be saved, but the user wants to leave it or to close the app. */
+/** Something is in the way when the user wants to leave the project or to close the app. */
 export function LeaveQuestion() {
   const question = useEditorState(({ question }) => question);
-  return question && <Question {...question} />;
+  if (!question) return null;
+  // Each has a dialog of its own, so the focus does not stay on a choice of the other one.
+  return question.about === "work" ? <AboutWork {...question} /> : <AboutSaving {...question} />;
 }
 
-function Question({ leaving, reason, canGoOn, times, isTrying }: QuestionAsked) {
+/** Tells the app each time that the question is there. Otherwise it ends while the user reads. */
+function useShown({ leaving, times }: Question) {
   const editor = useEditor();
   const shown = useRef(0);
   useEffect(() => {
     if (leaving !== "app" || shown.current === times) return;
-    // The app has to hear of it each time. Otherwise it ends while the user is still reading.
     shown.current = times;
     editor.app.quitBlockedShown().catch((error: unknown) => console.error(error));
   }, [editor, leaving, times]);
+}
+
+/** An export or an import is under way, and would end. */
+function AboutWork(question: Question) {
+  const editor = useEditor();
+  const isExport = useEditorState((state) => isExporting(state.export));
+  const isImport = useEditorState(({ imports }) => isImporting(imports));
+  useShown(question);
+  const goOn = useRef<HTMLButtonElement>(null);
+  // The next key can be meant for something else, so it must not find the other choice.
+  useLayoutEffect(() => goOn.current?.focus(), []);
+  const { title, lost } = wordsFor(isExport, isImport);
+  const what = question.leaving === "app" ? "MotionWright" : "the project";
+  return (
+    <Dialog title={title} onClose={() => editor.goOnWorking()}>
+      <p role="alert">{`If you close ${what} now, ${lost}`}</p>
+      <div className="buttons">
+        <button type="button" className="button" onClick={() => void editor.closeAnyway()}>
+          Close anyway
+        </button>
+        <button
+          ref={goOn}
+          type="button"
+          className="button is-main"
+          onClick={() => editor.goOnWorking()}
+        >
+          Go on working
+        </button>
+      </div>
+    </Dialog>
+  );
+}
+
+/** What is under way, and what would be lost. At least one of the two is. */
+function wordsFor(isExport: boolean, isImport: boolean): { title: string; lost: string } {
+  const video = "the export stops, and there will be no video.";
+  const files = "files that are not ready yet will not be in your project.";
+  if (!isImport) return { title: "The video is still being exported", lost: video };
+  if (!isExport) return { title: "Files are still being added", lost: `the ${files}` };
+  return {
+    title: "The video is still being exported, and files are still being added",
+    lost: `${video} The ${files}`,
+  };
+}
+
+/** The project cannot be saved, or not yet. */
+function AboutSaving(question: Question) {
+  const { leaving, reason, canGoOn, isTrying } = question;
+  const editor = useEditor();
+  useShown(question);
   const said = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
     if (isTrying) return;
