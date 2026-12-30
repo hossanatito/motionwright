@@ -27,17 +27,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev libxdo-dev patchelf ffmpeg
 
-      # The engine tests render with FFmpeg. Chocolatey puts a launcher on PATH, so they are
-      # pointed at the real program: stopping a launcher would leave FFmpeg running.
-      - name: Install FFmpeg on Windows
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          choco install ffmpeg -y --no-progress
-          $real = Get-ChildItem "$env:ChocolateyInstall\lib" -Recurse -Filter ffmpeg.exe | Select-Object -First 1
-          if (-not $real) { throw "ffmpeg.exe not found" }
-          "MW_FFMPEG_PATH=$($real.FullName)" >> $env:GITHUB_ENV
-
       # Chrome is there already. Homebrew's plain ffmpeg has neither WebP nor zscale, which the
       # FFmpeg that the app brings along has.
       - name: Install FFmpeg on macOS
@@ -55,6 +44,17 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
+      # On Windows the tests render with the very Chrome and FFmpeg that the app brings along, which
+      # are for Windows only. That Chrome can play no H.264, so it cannot stand in for the app's
+      # window: only the tests of the engine get it, under its usual name.
+      - name: Fetch the app's own Chrome and FFmpeg on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $found = cargo run -p mw-runtime --example fetch-tools -- apps/desktop/src-tauri/tools.json "$env:RUNNER_TEMP\tools"
+          if ($LASTEXITCODE -ne 0) { throw 'The programs could not be fetched.' }
+          $found -replace '^MW_CHROME_PATH=', 'APP_CHROME_PATH=' | Tee-Object -Append $env:GITHUB_ENV
+
       # The pnpm version comes from packageManager in package.json.
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
@@ -71,8 +71,13 @@ jobs:
         if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
       - run: pnpm typecheck
         if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
-      # As "pnpm test", but one package's failure keeps no other from being tested.
-      - run: pnpm -r --no-bail test
+      # As "pnpm test" in two parts, but one package's failure keeps no other from being tested.
+      # An empty MW_CHROME_PATH is none: then it is the Chrome of the machine.
+      - run: pnpm --no-bail --filter "@motionwright/engine-*" --filter "@motionwright/helper" test
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+        env:
+          MW_CHROME_PATH: ${{ env.APP_CHROME_PATH }}
+      - run: pnpm --no-bail --filter "!@motionwright/engine-*" --filter "!@motionwright/helper" test
         if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
       # The screens in a real browser, over a stand-in for the app. The Chrome is the machine's own.
       - run: pnpm --filter @motionwright/desktop e2e
