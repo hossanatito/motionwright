@@ -29,6 +29,11 @@ export interface Opened {
   isPainted(selector: string): Promise<boolean>;
   /** How many pages have a process that does not rest. It takes a second to find out. */
   busyPages(): Promise<number>;
+  /**
+   * The graphics' frames that have gone so far, by what the browser itself says: the last address of the
+   * graphic there, whether an empty page came after it, and when the frame went.
+   */
+  gone: { url: string; isEmpty: boolean; at: number }[];
   /** Another window hides this one until the answer is called. */
   hide(): Promise<() => Promise<void>>;
   close(): Promise<void>;
@@ -65,8 +70,18 @@ export async function openStage(
 
   const run: Opened["run"] = (work, ...args) =>
     page.evaluate(`(${work})(globalThis.preview, ...${JSON.stringify(args)})`) as never;
+  const gone: Opened["gone"] = [];
+  const addresses = new Map<unknown, string[]>();
+  page.on("framenavigated", (frame) => {
+    addresses.set(frame, [...(addresses.get(frame) ?? []).slice(-1), frame.url()]);
+  });
+  page.on("framedetached", (frame) => {
+    const all = addresses.get(frame) ?? [];
+    const url = all.findLast((one) => one !== "about:blank") ?? "";
+    gone.push({ url, isEmpty: all.at(-1) === "about:blank", at: Date.now() });
+  });
   const opened: Opened = {
-    server,
+    ...{ server, gone },
     pageOf: (name) =>
       `${server.address.replace("127.0.0.1", `${name}.localhost`)}/${name}/index.html`,
     run,

@@ -279,8 +279,11 @@ export function makeStage(
       layer.update(clip, moment);
       if (!layer.isComing) overdue.delete(layer);
     }
-    if (held) held.isAsked = true;
-    else onStage = seen.filter(({ clip }) => covers(clip, drawn) && layers.has(nameOf(clip)));
+    if (held) {
+      // What was asked for may be there already, and then nothing else says so.
+      if (!held.isAsked) redraw();
+      held.isAsked = true;
+    } else onStage = seen.filter(({ clip }) => covers(clip, drawn) && layers.has(nameOf(clip)));
     files.keepOnly(new Set(seen.flatMap(({ clip }) => mediaIdOf(clip))));
     graphics.keepOnly(new Set(seen.flatMap(({ clip }) => graphicIdOf(clip))));
     writeWords(near, now);

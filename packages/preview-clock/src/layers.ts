@@ -94,7 +94,7 @@ export class MediaLayer implements Layer {
   get problem(): string | undefined {
     const { view, problem } = this.#answer();
     if (problem) return problem;
-    const isMissing = view && !view.preparing && this.#url === undefined;
+    const isMissing = view && !view.preparing && this.#newest === undefined;
     if (this.#film?.isBroken || this.#tries.isBroken || isMissing) {
       return "This file cannot be shown in the preview.";
     }
@@ -103,11 +103,19 @@ export class MediaLayer implements Layer {
 
   get note(): string | undefined {
     const { view } = this.#answer();
-    return view?.preparing && this.#url === undefined ? "Getting this file ready." : undefined;
+    return view?.preparing && this.#newest === undefined ? "Getting this file ready." : undefined;
   }
 
   get isComing(): boolean {
+    // The answer may have come since the last `update`.
+    if (this.#newest !== undefined && this.#newest !== this.#url) return true;
     return !this.isShown && this.problem === undefined && this.note === undefined;
+  }
+
+  /** Where the file is, by the app's last answer. */
+  get #newest(): string | undefined {
+    const { view } = this.#answer();
+    return (this.#item.kind === "image" ? view?.pictureUrl : view?.videoUrl) ?? undefined;
   }
 
   hold(): void {
@@ -119,8 +127,7 @@ export class MediaLayer implements Layer {
   }
 
   update(clip: Clip, moment: Moment): void {
-    const { view } = this.#answer();
-    const url = (this.#item.kind === "image" ? view?.pictureUrl : view?.videoUrl) ?? undefined;
+    const url = this.#newest;
     if (url !== this.#url) {
       this.#clear();
       this.#url = url;
@@ -259,10 +266,11 @@ export class GraphicLayer implements Layer {
 
   get isComing(): boolean {
     if (this.problem !== undefined) return false;
-    const { key } = this.#answer();
-    // Without a page it waits for its render, which can take minutes.
+    const { key, liveUrl, renderedUrl } = this.#answer();
     const isThere = this.#pictures.filter((one) => one.key === key);
-    if (key !== undefined && isThere.length === 0) return false;
+    // The answer may have come since the last `update`. If it has neither a page nor a render, the
+    // render can take minutes.
+    if (key !== undefined && isThere.length === 0) return (liveUrl ?? renderedUrl) !== undefined;
     return !isThere.some((one) => (one.page && !this.#isMoving ? one.page.isShown : isReady(one)));
   }
 

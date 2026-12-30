@@ -186,6 +186,7 @@ const orError = <Answer>(answer: Answer | { error: string }): Answer => {
 const app: PreviewSource = {
   async mediaView(mediaId) {
     asked.push(`view ${mediaId}`);
+    if (api.lateMs.view > 0) await api.watchFor(api.lateMs.view);
     const view = answers.views[mediaId];
     if (view === "never") return new Promise(() => {});
     const empty = {
@@ -204,6 +205,7 @@ const app: PreviewSource = {
   async prepareGraphic(graphicId) {
     asked.push(`graphic ${graphicId}`);
     api.beforeAnswer?.();
+    if (api.lateMs.graphic > 0) await api.watchFor(api.lateMs.graphic);
     return orError(answers.graphics[graphicId] ?? { error: "There is no such graphic." });
   },
   onGraphicRendered: listen("rendered"),
@@ -214,6 +216,8 @@ const app: PreviewSource = {
 export const api = {
   events,
   asked,
+  /** So long the app takes to answer where a file or a graphic is. */
+  lateMs: { view: 0, graphic: 0 },
   /** Called while the stage waits for what `prepareGraphic` answers. */
   beforeAnswer: undefined as (() => void) | undefined,
   open(state: ProjectState, first: Answers, options: { liveGraphics: boolean }) {
