@@ -269,8 +269,12 @@ async function goTo(hand: Hand, frame: number) {
  * has is seen by the picture alone: the footage's own number, the colours of an open graphic, and
  * of one that opens on black, that a little is there. Whether it is the right little is seen when
  * it is compared with the video.
+ *
+ * After a jump the old picture stays until the new one is whole. For most frames it can be told
+ * apart, but another graphic that opens has a little on black too, so there it has to have changed.
  */
 async function look(hand: Hand, ffmpeg: string, frame: number, about: string): Promise<Photo> {
+  const { small: old } = await photograph(hand.page, ffmpeg);
   await goTo(hand, frame);
   const expected = numberAt(frame);
   const strip = footageAt(frame)?.strip;
@@ -280,6 +284,7 @@ async function look(hand: Hand, ffmpeg: string, frame: number, about: string): P
   // Its colour is not quite the same while it fades out.
   const levels = graphic && isOpen(graphic, frame) ? 16 : 48;
   let last = "nothing";
+  let looksAtOld = 0;
   let before: Picture | undefined;
   let photo: Awaited<ReturnType<typeof photograph>> | undefined;
   const began = Date.now();
@@ -295,7 +300,9 @@ async function look(hand: Hand, ffmpeg: string, frame: number, about: string): P
       if (isMoving) last += `, ${percent(light)} of the picture not black`;
       const isStill = before !== undefined && Buffer.compare(before.data, small.data) === 0;
       before = small;
-      const isInMotion = !isMoving || (light > LITTLE.least && light < LITTLE.most);
+      const isOld = Buffer.compare(old.data, small.data) === 0;
+      if (isMoving && isOld) looksAtOld += 1;
+      const isInMotion = !isMoving || (!isOld && light > LITTLE.least && light < LITTLE.most);
       return isStill && number === expected && share > 0.2 && isInMotion;
     });
   } catch (error) {
@@ -313,6 +320,7 @@ async function look(hand: Hand, ffmpeg: string, frame: number, about: string): P
     throw new Error(`${why}. The window needs a larger screen.`);
   }
   const seconds = ((Date.now() - began) / 1000).toFixed(1);
+  if (looksAtOld > 0) last += `, and before that the old picture at ${looksAtOld} looks`;
   say(`Looked at frame ${frame}, ${about}, on a stage of ${size}: ${last}, after ${seconds} s`);
   return { frame, about, small, off, isMoving: isMoving || strip !== undefined };
 }
