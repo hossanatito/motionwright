@@ -618,12 +618,7 @@ export async function writeInstallerNotices() {
     name: "Node.js",
     version: (await readText(join(repo, ".node-version"))).trim(),
     license: "LicenseRef-Node",
-    texts: [
-      await needed(
-        join(runtime, "node-LICENSE.txt"),
-        "pnpm prepare-runtime fetches it for Windows.",
-      ),
-    ],
+    texts: [await needed(join(runtime, "node-LICENSE.txt"), "pnpm prepare-runtime fetches it.")],
   };
   components.push(node);
   problems.push(...judge(node, allowed));
