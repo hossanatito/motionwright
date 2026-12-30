@@ -4,13 +4,14 @@ import type { Clip, Graphic, MediaItem } from "../../../apps/desktop/src/real-ap
 import type { FileAnswer, GraphicAnswer } from "./answers.ts";
 import { Film, type FilmOptions } from "./film.ts";
 import { GraphicPage } from "./page.ts";
-import type { StoppedPages } from "./pages.ts";
+import type { Hosts, StoppedPages } from "./pages.ts";
 import { covers, shownFrame } from "./schedule.ts";
 import { Tries } from "./tries.ts";
 
 /** What all videos on the stage have in common. */
 export type Shared = Pick<FilmOptions, "framesPerSecond" | "refresh" | "group" | "onChange"> & {
   stopped: StoppedPages;
+  hosts: Hosts;
 };
 
 /** Where the playhead is: at a frame, or moving, with the clock's exact place. */
@@ -184,7 +185,7 @@ export class GraphicLayer implements Layer {
   #seen: Picture | undefined;
   /** A render that the browser cannot play, and when that turned out. */
   #broken: { url: string; at: number } | undefined;
-  /** Whether it may have a page. */
+  /** Whether it may have a page. It counts only while it wants one. */
   mayBeLive = true;
 
   constructor(
@@ -221,7 +222,8 @@ export class GraphicLayer implements Layer {
     const { key, liveUrl } = this.#answer();
     const isEmpty = this.#seen === undefined || this.#seen.page?.isFlowing === false;
     const isComing = this.#pictures.some(({ page }) => page?.isComing);
-    const isWaiting = liveUrl ? isEmpty && isComing : this.#pictures.length === 0;
+    // Without a page an old look can stay for long.
+    const isWaiting = liveUrl ? isEmpty && isComing : !this.#has(key);
     return key !== undefined && isWaiting && this.problem === undefined
       ? "Getting this graphic ready."
       : undefined;
@@ -259,9 +261,13 @@ export class GraphicLayer implements Layer {
     return shownFrame(clip, Math.max(clip.start, Math.min(next, last)), length);
   }
 
-  /** Whether it has a page, or has nothing else and would get one if it may. */
+  /** Whether it has a page, or has nothing of what it looks like now and would get one if it may. */
   get wantsPage(): boolean {
-    return this.hasPage || this.#pictures.length === 0;
+    return this.hasPage || !this.#has(this.#answer().key);
+  }
+
+  #has(look: string | undefined): boolean {
+    return this.#pictures.some(({ key }) => key === look);
   }
 
   /** Makes what there is to show and is not here yet. */
@@ -307,8 +313,8 @@ export class GraphicLayer implements Layer {
   }
 
   /**
-   * A live page goes on until the project stands still or it is out of sight, or stops. A still that stands in for the
-   * render, or an old look, gives way at once.
+   * A live page goes on until the project stands still or it is out of sight, or stops. A still that
+   * stands in for the render, or an old look, gives way at once.
    */
   #mustWait(one: Picture): boolean {
     const seen = this.#seen;
