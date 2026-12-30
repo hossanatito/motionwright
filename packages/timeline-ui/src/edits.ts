@@ -361,12 +361,11 @@ export function closeGap(project: Project, trackId: TrackId, at: number): EditRe
 
 // ---- Speed and fades ----
 
-/** Plays a clip at another speed. It keeps its start and what it shows, so its end moves. */
-export function changeSpeed(
-  project: Project,
-  clipId: ClipId,
-  percent: number,
-): EditRequest | undefined {
+/**
+ * How a clip would play at another speed: how long it would be to show what it shows now, and how
+ * long it can be. The clip after it, or the end of its file, may leave less room.
+ */
+function atSpeed(project: Project, clipId: ClipId, percent: number) {
   const found = findClip(project, clipId);
   if (!found) return undefined;
   const { clip } = found;
@@ -378,11 +377,48 @@ export function changeSpeed(
   const wanted = Math.max(1, Math.round((clip.length * clip.speedPercent) / speedPercent));
   const length = clamp(clip.start + wanted, least, Math.max(least, most)) - clip.start;
   if (clip.start + length > most) return undefined;
+  return { clip, speedPercent, wanted: Math.min(wanted, (room * 100) / speedPercent), length };
+}
+
+/** Plays a clip at another speed. It keeps its start and what it shows, so its end moves. */
+export function changeSpeed(
+  project: Project,
+  clipId: ClipId,
+  percent: number,
+): EditRequest | undefined {
+  const changed = atSpeed(project, clipId, percent);
+  if (!changed) return undefined;
+  const { clip, speedPercent, length } = changed;
   const { start, trimStart } = clip;
   return request(project, "Change speed", [
     { type: "updateClip", clipId, speedPercent },
     { type: "trimClip", clipId, start, length, trimStart },
   ]);
+}
+
+/** The frame of its source at which a clip ends. */
+const sourceEnd = ({ trimStart, length, speedPercent }: Clip) =>
+  trimStart + (length * speedPercent) / 100;
+
+/**
+ * Where a clip would end in its source if `changeSpeed` had to cut off its end, because the next
+ * clip leaves no room for all of it. Nothing if all of it stays. The project does not say later
+ * whether the user has chosen that end, so whoever wants to know has to keep this.
+ */
+export function endCutOff(project: Project, clipId: ClipId, percent: number): number | undefined {
+  const changed = atSpeed(project, clipId, percent);
+  // Part of a frame is only rounding.
+  if (!changed || changed.wanted - changed.length < 1) return undefined;
+  return sourceEnd({ ...changed.clip, ...changed });
+}
+
+/** Whether a clip still ends where `endCutOff` has said, with the next clip right behind it. */
+export function isCutOffAt(project: Project, clipId: ClipId, end: number): boolean {
+  const found = findClip(project, clipId);
+  if (!found) return false;
+  const { clip } = found;
+  const isAsLeft = Math.abs(sourceEnd(clip) - end) < clip.speedPercent / 100;
+  return isAsLeft && neighbours(found).after.some(({ start }) => start <= endOf(clip));
 }
 
 export function changeFade(

@@ -440,6 +440,40 @@ test("says that all is saved only when nothing that was typed is left", async ()
   expect(field.value).toBe("Hey");
 });
 
+test("says where the speed is set that the next clip cuts off the end, while that is so", async () => {
+  show();
+  await openLaunch();
+  await userEvent.click(screen.getByRole("gridcell", { name: /^clip\.mp4/ }));
+  const says = () => screen.queryByText("The end is cut off by the next clip") !== null;
+  const setSpeed = async (percent: string) => {
+    const field = screen.getByLabelText("Speed, exact value");
+    await userEvent.clear(field);
+    await userEvent.type(field, `${percent}{Enter}`);
+    await act(async () => {});
+  };
+  const undo = async () => {
+    await click(/^Undo/);
+    await act(async () => {});
+  };
+  expect(says()).toBe(false);
+  await setSpeed("50");
+  expect(says()).toBe(true);
+  await setSpeed("40");
+  expect(says()).toBe(true);
+  // Faster again, it leaves a gap.
+  await setSpeed("80");
+  expect(says()).toBe(false);
+  await undo();
+  expect(says()).toBe(true);
+  await undo();
+  expect(says()).toBe(true);
+  await undo();
+  expect(says()).toBe(false);
+  await click(/^Redo/);
+  await act(async () => {});
+  expect(says()).toBe(true);
+});
+
 test("leaving a field sends what was typed in it at once", async () => {
   show();
   const field = await openTitle();

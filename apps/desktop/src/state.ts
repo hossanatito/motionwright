@@ -4,10 +4,13 @@
 
 import type { Stage } from "@motionwright/preview-clock";
 import {
+  changeSpeed,
   clipFor,
+  endCutOff,
   endOf,
   freePlace,
   hasRoom,
+  isCutOffAt,
   type Place,
   trackKindFor,
 } from "@motionwright/timeline-ui";
@@ -39,6 +42,7 @@ import type {
   MediaItem,
   MediaView,
   NewTrack,
+  Project,
   ProjectState,
   QuitBlocked,
   RecentProject,
@@ -179,6 +183,8 @@ export class Editor {
   readonly #earlyFailures = new Map<GraphicId, { key: string; reason: string }>();
   /** What the user has been told about the open project already. */
   readonly #toldProblems = new Set<string>();
+  /** Where clips end that were too slow for the room before the next one, by clip and speed. */
+  readonly #cutOffs = new Map<string, number>();
   /** Other parts of the window that hold a change back for a moment, such as the timeline. */
   readonly #holding = new Set<() => void>();
   #isHolding = false;
@@ -624,7 +630,10 @@ export class Editor {
     if (next.revision <= this.#revision) return;
     this.#revision = next.revision;
     const before = this.state.answered;
-    if (before?.folder !== next.folder) this.#toldProblems.clear();
+    if (before?.folder !== next.folder) {
+      this.#toldProblems.clear();
+      this.#cutOffs.clear();
+    }
     if (before && before.folder !== next.folder) {
       this.#changes.clear();
       this.#failedViews.clear();
@@ -744,6 +753,23 @@ export class Editor {
   /** Sends what was typed or dragged now, for example because the user has left the field. */
   release(key: string) {
     this.#changes.release(key);
+  }
+
+  // ---- The speed of a clip ----
+
+  /** The request that plays a clip at another speed. */
+  changeSpeed(project: Project, clipId: ClipId, percent: number): EditRequest | undefined {
+    const request = changeSpeed(project, clipId, percent);
+    const end = endCutOff(project, clipId, percent);
+    const changed = request?.edits.find((edit) => edit.type === "updateClip");
+    if (end !== undefined) this.#cutOffs.set(`${clipId}/${changed?.speedPercent}`, end);
+    return request;
+  }
+
+  /** Whether the end of a clip cannot be seen since it became slower, because of the next clip. */
+  isCutOff(project: Project, { id, speedPercent }: Clip): boolean {
+    const end = this.#cutOffs.get(`${id}/${speedPercent}`);
+    return end !== undefined && isCutOffAt(project, id, end);
   }
 
   // ---- The settings of a graphic ----

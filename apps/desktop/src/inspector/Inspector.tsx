@@ -1,4 +1,4 @@
-import { changeFade, changeSpeed, clock, endOfProject, wordsOf } from "@motionwright/timeline-ui";
+import { changeFade, clock, endOfProject, wordsOf } from "@motionwright/timeline-ui";
 import type { ReactNode } from "react";
 import { missingMedia } from "../editor/notes.ts";
 import type { Clip, EditRequest, Graphic, MediaItem, Project, ProjectState } from "../real-app.ts";
@@ -104,7 +104,7 @@ function GraphicClip({
         </p>
       )}
       <GraphicSettings clip={clip} graphic={graphic} project={project} />
-      <Speed clip={clip} />
+      <Speed clip={clip} project={project} />
       <Fades clip={clip} project={project} />
     </>
   );
@@ -144,7 +144,7 @@ function MediaClip({
           )}
         </Trouble>
       )}
-      {item.kind !== "image" && <Speed clip={clip} />}
+      {item.kind !== "image" && <Speed clip={clip} project={project} />}
       {item.hasAudio && <Volume clip={clip} />}
       {isOtherShape && track?.kind !== "sound" && (
         <label className="field">
@@ -200,11 +200,21 @@ function useClipValue(
   };
 }
 
-function Speed({ clip }: { clip: Clip }) {
+function Speed({ clip, project }: { clip: Clip; project: Project }) {
+  const editor = useEditor();
   const speed = useClipValue(clip, "speedPercent", (project, percent) =>
-    changeSpeed(project, clip.id, percent),
+    editor.changeSpeed(project, clip.id, percent),
   );
-  return <Slider label="Speed" unit="%" min={25} max={200} step={5} {...speed} />;
+  return (
+    <>
+      <Slider label="Speed" unit="%" min={25} max={200} step={5} {...speed} />
+      {editor.isCutOff(project, clip) && (
+        <p className="quiet inspector-note" role="status">
+          The end is cut off by the next clip
+        </p>
+      )}
+    </>
+  );
 }
 
 function Volume({ clip }: { clip: Clip }) {
