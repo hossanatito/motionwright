@@ -6,6 +6,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import puppeteer, { type Browser, type Page } from "puppeteer-core";
 import { APP_DATA, startApp } from "../../../apps/desktop/scripts/started-app.ts";
 
+export type { Page };
+
 /** The first start on a new machine is slow. */
 const OPEN_LIMIT_MS = 120_000;
 export const LIMIT_MS = 30_000;

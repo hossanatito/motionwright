@@ -12,7 +12,7 @@ export default defineConfig({
   build: { target: "es2024", assetsInlineLimit: 0 },
   test: {
     environment: "jsdom",
-    include: ["{src,scripts}/**/*.test.{ts,tsx}"],
+    include: ["{src,scripts,e2e/windows}/**/*.test.{ts,tsx}"],
     setupFiles: ["src/test-setup.ts"],
     // No test takes a second on a computer with little to do. This is for one that is many times
     // slower, as `src/test-patience.ts` is.
