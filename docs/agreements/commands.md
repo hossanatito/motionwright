@@ -45,6 +45,7 @@ Every command is `async` and can fail with a sentence for the user.
 | `prepare_graphic(graphic_id)` | `{ key, live_url, rendered_url }`, the last two may be `null` |
 | `start_export(request)`, `cancel_export()` | Nothing. `ExportChanged` tells the rest |
 | `show_export()` | Nothing. It shows the last finished export in its folder |
+| `show_licences()` | Nothing. It shows the list of licences that came with the app in its folder |
 | `setup_status()` | `SetupState` |
 | `start_setup()` | Nothing. `SetupChanged` tells the rest |
 
