@@ -279,6 +279,8 @@ test("asks what to do when the app cannot close, and says so to the app each tim
 
   send("quitBlocked", { reason: "The disk is full.", stillSaving: false });
   expect(quitBlockedShown).toHaveBeenCalledTimes(3);
+  // As long as it takes to see the question.
+  await act(() => new Promise((resolve) => setTimeout(resolve, 600)));
   await click("Close without saving");
   expect(quitWithoutSaving).toHaveBeenCalledOnce();
 });
@@ -402,6 +404,42 @@ test("going on is what the keys choose, and the app hears each time that it is a
   await click("Close anyway");
   await eventually(() => expect(quitWithoutSaving).toHaveBeenCalledOnce());
   expect(closeProject).toHaveBeenCalledExactlyOnceWith(false);
+});
+
+test("a double click on Close anyway does not answer the question that comes next", async () => {
+  const quitWithoutSaving = vi.fn(async () => {});
+  show({ quitWithoutSaving });
+  await openLaunch();
+  beginExport();
+  await closeWindow();
+  const closeProject = vi.spyOn(app, "closeProject");
+  send("saveChanged", { state: "failed", reason: "The disk is full." });
+  vi.useFakeTimers();
+  const pass = (time: number) => act(() => vi.advanceTimersByTimeAsync(time));
+  fireEvent.click(screen.getByRole("button", { name: "Close anyway" }));
+  await pass(0);
+  const unsaved = () =>
+    screen.getByRole<HTMLButtonElement>("button", { name: "Close without saving" });
+  await pass(180);
+  // A key on the button is a click too.
+  fireEvent.click(unsaved());
+  await pass(300);
+  fireEvent.click(unsaved());
+  await pass(0);
+  expect(unsaved().disabled).toBe(false);
+  expect(closeProject).toHaveBeenCalledExactlyOnceWith(false);
+  expect(quitWithoutSaving).not.toHaveBeenCalled();
+
+  await pass(20);
+  // The app is saving after all, so this choice moves to where another one was.
+  send("quitBlocked", { reason: "The project is still being saved.", stillSaving: true });
+  fireEvent.click(unsaved());
+  await pass(0);
+  expect(quitWithoutSaving).not.toHaveBeenCalled();
+  await pass(500);
+  fireEvent.click(unsaved());
+  await pass(0);
+  expect(quitWithoutSaving).toHaveBeenCalledOnce();
 });
 
 test("the focus never stays where the other question had a choice", async () => {
@@ -568,6 +606,7 @@ test("asks what to do when the project cannot be left, and can go on without wai
   expect(question.getByText(/still working on this: Change headline/)).toBeDefined();
   expect(question.getByRole("button", { name: "Go on working" })).toBeDefined();
   expect(question.getByRole("button", { name: "Try again" })).toBeDefined();
+  await act(() => vi.advanceTimersByTimeAsync(600));
   fireEvent.click(question.getByRole("button", { name: "Close without saving" }));
   await act(() => vi.advanceTimersByTimeAsync(0));
   expect(closeProject).toHaveBeenCalledExactlyOnceWith(true);
