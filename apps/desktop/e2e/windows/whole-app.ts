@@ -9,8 +9,13 @@
 // project in the user's MotionWright folder. So it belongs on a test computer.
 //
 // It uses the window with clicks and keys. What is no part of the page is done by scripts/windows:
-// maximize.ps1 makes the window larger, and answer-dialog.ps1 types in the dialogs for files. Only to know what to expect, it also
-// reads the project's file, and asks with `prepare_graphic` whether a graphic has been rendered.
+// maximize.ps1 makes the window larger, and answer-dialog.ps1 types in the dialogs for files. Only
+// to know what to expect, it also reads the project's file, and asks with `prepare_graphic` whether
+// a graphic has been rendered.
+//
+// Playing is no part of it, and neither is the sound that is heard then: the stage is looked at
+// while it stands still, and only the video is listened to. What plays when is tested by
+// packages/preview-clock/safety/live.ts and by the tests of packages/preview-clock.
 //
 // On Linux it does the same with the app's real commands and with Chrome for the window, but without
 // the downloads, which are for Windows. See packages/preview-clock/safety/live.ts for how the app is
@@ -52,7 +57,9 @@ import {
   GRAPHICS,
   HEADLINE,
   isOpen,
+  isOpening,
   isThere,
+  MOVING,
   numberAt,
   PHONE_END,
   SETTINGS,
@@ -60,11 +67,12 @@ import {
   timecode,
 } from "./film.ts";
 import { answerDialog, Hand } from "./hand.ts";
-import { HEIGHT, type Material, makeMaterial, PHONE_FRAMES, WIDTH } from "./material.ts";
+import { HEIGHT, type Material, makeMaterial, PHONE_FRAMES, patchesOf, WIDTH } from "./material.ts";
 import {
   colourAt,
   DIFFERENT_SHARE_ALLOWED,
   differentShare,
+  lightShare,
   type Picture,
   placeInPicture,
   readNumber,
@@ -92,11 +100,14 @@ const BROWSER_LIMIT_MS = 120_000;
 /** How long the app may go on after an edit before it dies. The plan asks for two seconds. */
 const BEFORE_THE_END_MS = 2000;
 const NEW_WORDS = "Forty minutes, and then land";
+/** What the window's log may say: Chrome asks each site for a small picture, and the app has none. */
+const EXPECTED_ERRORS = [/ 404 .*\/favicon\.ico$/];
 
 const began = Date.now();
 /** Says at once how far it is, because only the log can be read on the test computer. */
 const say = (words: string) =>
   console.log(`[${((Date.now() - began) / 1000).toFixed(1).padStart(6)} s] ${words}`);
+const faults = new Faults(say);
 
 // ---- The app, on either system ----
 
@@ -125,11 +136,16 @@ async function withApp(work: (app: Opened) => Promise<void>): Promise<void> {
     typeof onLinux | typeof onWindows
   >;
   const mistakes: string[] = [];
+  /** Without the app, the window gets no answers any more. */
+  let isKilled = false;
   await withPage(async (page) => {
     page.on("pageerror", (error) => mistakes.push(String(error)));
     page.on("console", (message) => {
-      if (message.type() !== "error") return;
-      say(`The window's log has an error: ${message.text()} ${message.location().url ?? ""}`);
+      if (message.type() !== "error" || isKilled) return;
+      const words = `${message.text()} ${message.location().url ?? ""}`;
+      const isExpected = EXPECTED_ERRORS.some((one) => one.test(words));
+      say(`The window's log has an error${isExpected ? ", as expected" : ""}: ${words}`);
+      if (!isExpected) mistakes.push(words);
     });
     const hand = new Hand(page, onWindows?.app.checkRunning);
     try {
@@ -142,7 +158,8 @@ async function withApp(work: (app: Opened) => Promise<void>): Promise<void> {
             page.evaluate(() => [innerWidth, innerHeight, devicePixelRatio].join(" "));
           const before = await size();
           if (onWindows) {
-            runScript("maximize.ps1", String(onWindows.app.process.pid));
+            const isDone = runScript("maximize.ps1", String(onWindows.app.process.pid));
+            if (!isDone) throw new Error("The window could not be made as large as the screen.");
           } else {
             await page.setViewport({ width: 1920, height: 1000 });
           }
@@ -153,6 +170,7 @@ async function withApp(work: (app: Opened) => Promise<void>): Promise<void> {
           say(`Width, height and scaling of the window: ${before}, and now ${await size()}`);
         },
         async kill() {
+          isKilled = true;
           if (!onWindows) return onLinux?.kill();
           onWindows.app.process.kill();
           await until("The end of the app", () => onWindows.app.hasEnded());
@@ -168,7 +186,8 @@ async function withApp(work: (app: Opened) => Promise<void>): Promise<void> {
       throw error;
     }
   });
-  if (mistakes.length > 0) throw new Error(`The page had mistakes: ${mistakes.join("\n")}`);
+  const words = mistakes.length > 0 ? `these mistakes: ${mistakes.join("; ")}` : "no mistakes";
+  faults.check(mistakes.length === 0, `the window's log has ${words}`);
 }
 
 let isReported = false;
@@ -180,12 +199,14 @@ function report() {
   runScript("report.ps1", ...(pictures ? [join(pictures, "desktop-at-failure.png")] : []));
 }
 
-/** Runs one of the scripts in scripts/windows, which prints what it found. */
-function runScript(name: string, ...args: string[]) {
+/** Runs one of the scripts in scripts/windows, which prints what it found. Says if it worked. */
+function runScript(name: string, ...args: string[]): boolean {
   const script = fileURLToPath(new URL(`../../scripts/windows/${name}`, import.meta.url));
-  spawnSync("pwsh", ["-NoProfile", "-File", script, ...args], {
+  const { status, signal, error } = spawnSync("pwsh", ["-NoProfile", "-File", script, ...args], {
     ...{ stdio: "inherit", timeout: 60_000 },
   });
+  if (status !== 0) say(`${name} ended with ${error?.message ?? signal ?? status}`);
+  return status === 0;
 }
 
 // ---- Pictures of the window ----
@@ -195,7 +216,10 @@ interface Photo {
   about: string;
   /** The stage as the window showed it, as small as the comparison wants it. */
   small: Picture;
-  number: number | undefined;
+  /** The frames beside it have another picture, so that the wrong one would be noticed. */
+  isMoving: boolean;
+  /** How far the edges of the stage are from whole pixels of the screen, at most. */
+  off: number;
 }
 
 /**
@@ -208,8 +232,9 @@ const LEAST_WIDTH = 800;
 /** What the window shows on its stage now. */
 async function photograph(page: Page, ffmpeg: string) {
   const { window, stage } = await page.evaluate(() => {
-    const box = document.querySelector(".stage-picture")?.getBoundingClientRect() ?? new DOMRect();
-    const { x, y, width, height } = box;
+    // The picture itself. It can be a little smaller than the place that it has.
+    const picture = document.querySelector(".stage-picture > :first-child");
+    const { x, y, width, height } = picture?.getBoundingClientRect() ?? new DOMRect();
     return {
       window: { width: innerWidth, height: innerHeight, scaling: devicePixelRatio },
       stage: { x, y, width, height },
@@ -222,7 +247,9 @@ async function photograph(page: Page, ffmpeg: string) {
   const picture = readPng(ffmpeg, png);
   const on = placeInPicture(picture, window, stage);
   const size = `${on.width.toFixed(1)} × ${on.height.toFixed(1)}`;
-  return { png, size, width: on.width, small: shrink(picture, on) };
+  const edges = [on.x, on.y, on.x + on.width, on.y + on.height];
+  const off = Math.max(...edges.map((edge) => Math.abs(edge - Math.round(edge))));
+  return { png, size, off, width: on.width, small: shrink(picture, on) };
 }
 
 /** Goes to a frame with the keys. The keys belong to a field while that has the focus. */
@@ -238,28 +265,37 @@ async function goTo(hand: Hand, frame: number) {
 
 /**
  * Goes to a frame, waits until the stage has come to rest on it, and keeps its picture. Whether it
- * has is seen by the picture alone: the footage's own number, and the colours of an open graphic.
+ * has is seen by the picture alone: the footage's own number, the colours of an open graphic, and
+ * of one that opens on black, that a little is there. Whether it is the right little is seen when
+ * it is compared with the video.
  */
 async function look(hand: Hand, ffmpeg: string, frame: number, about: string): Promise<Photo> {
   await goTo(hand, frame);
   const expected = numberAt(frame);
   const strip = footageAt(frame)?.strip;
-  const graphic = Object.values(GRAPHICS).find((clip) => isThere(clip, frame));
+  const graphics = Object.values(GRAPHICS);
+  const graphic = graphics.find((clip) => isThere(clip, frame));
+  const isMoving = !strip && graphics.some((clip) => isOpening(clip, frame));
   // Its colour is not quite the same while it fades out.
   const levels = graphic && isOpen(graphic, frame) ? 16 : 48;
   let last = "nothing";
   let before: Picture | undefined;
   let photo: Awaited<ReturnType<typeof photograph>> | undefined;
+  const began = Date.now();
   try {
     await hand.until("the stage at rest", async () => {
       photo = await photograph(hand.page, ffmpeg);
       const { small } = photo;
       const number = strip && readNumber(small, strip);
       const share = graphic ? shareOf(small, graphic.part, graphic.colour, levels) : 1;
-      last = `number ${number} of ${expected}${graphic ? `, ${percent(share)} of ${graphic.name}` : ""}`;
+      const light = lightShare(small);
+      last = strip ? `number ${number ?? "not to be read"} of ${expected}` : "no footage here";
+      if (graphic) last += `, ${percent(share)} of ${graphic.name}`;
+      if (isMoving) last += `, ${percent(light)} of the picture not black`;
       const isStill = before !== undefined && Buffer.compare(before.data, small.data) === 0;
       before = small;
-      return isStill && number === expected && share > 0.2;
+      const isInMotion = !isMoving || (light > LITTLE.least && light < LITTLE.most);
+      return isStill && number === expected && share > 0.2 && isInMotion;
     });
   } catch (error) {
     if (photo) console.log(`The stage, by its colours:\n${sketch(photo.small)}`);
@@ -270,14 +306,18 @@ async function look(hand: Hand, ffmpeg: string, frame: number, about: string): P
       writeFileSync(join(pictures, `${frame}-${about.replaceAll(/\W+/g, "-")}.png`), photo.png);
     }
   }
-  const { size, width, small } = photo as NonNullable<typeof photo>;
+  const { size, width, small, off } = photo as NonNullable<typeof photo>;
   if (width < LEAST_WIDTH) {
     const why = `The stage has only ${size} pixels, which are too few to compare it with the video`;
     throw new Error(`${why}. The window needs a larger screen.`);
   }
-  say(`Looked at frame ${frame}, ${about}, on a stage of ${size}: ${last}`);
-  return { frame, about, small, number: expected };
+  const seconds = ((Date.now() - began) / 1000).toFixed(1);
+  say(`Looked at frame ${frame}, ${about}, on a stage of ${size}: ${last}, after ${seconds} s`);
+  return { frame, about, small, off, isMoving: isMoving || strip !== undefined };
 }
+
+/** Of a title that opens, more than nothing, but less than of any footage. */
+const LITTLE = { least: 0.02, most: 0.15 };
 
 const percent = (share: number) => `${(share * 100).toFixed(2)}%`;
 
@@ -300,8 +340,13 @@ function sketch(picture: Picture): string {
  * Compares what the window showed with the video, and with the frames beside it, so that the numbers
  * tell whether the comparison would notice one frame too many.
  */
-function compare(photos: Photo[], video: Map<number, Picture>, faults: Faults) {
-  for (const { frame, about, small, number } of photos) {
+function compare(photos: Photo[], video: Map<number, Picture>) {
+  const off = Math.max(...photos.map(({ off }) => off));
+  faults.check(
+    off < 0.05,
+    `the stage lies on whole pixels of the screen, within ${off.toFixed(3)} of one`,
+  );
+  for (const { frame, about, small, isMoving } of photos) {
     const share = (at: number) => {
       const picture = video.get(at);
       return picture ? differentShare(small, picture) : Number.NaN;
@@ -312,13 +357,39 @@ function compare(photos: Photo[], video: Map<number, Picture>, faults: Faults) {
       `window and video at frame ${frame}, ${about}: ${percent(now)} differs ` +
         `(from the frame before ${percent(before)}, from the one after ${percent(after)})`,
     );
-    // Footage moves from each frame to the next, but only where it is the same clip.
-    if (number === undefined || about.includes("its fade")) continue;
+    comparePatches(small, video.get(frame), frame, about);
+    // Footage moves from each frame to the next, but in its fade it is dark.
+    if (!isMoving || about.includes("its fade")) continue;
     faults.check(
-      Math.max(before, after) > DIFFERENT_SHARE_ALLOWED,
+      Math.min(before, after) > DIFFERENT_SHARE_ALLOWED,
       `one frame off would be noticed at frame ${frame}`,
     );
   }
+}
+
+/**
+ * By so many levels a colour may differ between the window and the video. Chrome's own arithmetic
+ * makes a strong blue up to 9 levels darker. With black at 18 and white at 224, it would be 18.
+ */
+const PATCH_LEVELS = 12;
+
+/**
+ * Compares the four colours that the footage carries. All colours can be a little washed out
+ * without any pixel being so different that the comparison of the whole picture counts it.
+ */
+function comparePatches(small: Picture, video: Picture | undefined, frame: number, about: string) {
+  const { strip } = footageAt(frame) ?? {};
+  if (!strip || !video) return;
+  const both = Object.entries(patchesOf(strip)).map(([name, { x, y, half }]) => {
+    const [window, file] = [small, video].map((picture) => colourAt(picture, x, y, half));
+    const levels = (window ?? []).map((level, n) => Math.abs(level - (file?.[n] ?? 0)));
+    const write = (colour: number[] = []) => colour.map(Math.round).join("/");
+    return { off: Math.max(...levels), words: `${name} ${write(window)} and ${write(file)}` };
+  });
+  faults.check(
+    both.every(({ off }) => off <= PATCH_LEVELS),
+    `the colours of window and video at frame ${frame}, ${about}: ${both.map(({ words }) => words).join(", ")}`,
+  );
 }
 
 // ---- What a person does ----
@@ -453,6 +524,9 @@ async function edit({ hand }: Opened, names: Record<keyof Material, string>, fol
   await goTo(hand, PHONE_END);
   await hand.press("w");
   await waitForClips(hand, "Cut off its end", [film("phone", 0, 270)]);
+  // A key that follows at once is meant for the new clip, and not for the one chosen before.
+  await hand.click("button", new RegExp(`^Add ${names.hdr} to`));
+  await hand.press("Delete");
   await hand.click("button", new RegExp(`^Add ${names.hdr} to`));
   await waitForClips(hand, "Added the HDR video", [film("phone", 0, 270), film("hdr", 270, 120)]);
   await goTo(hand, 0);
@@ -596,6 +670,25 @@ async function waitForRenders(app: Opened, ids: Iterable<string>) {
   say("All graphics are rendered");
 }
 
+/** Looks at the title while it is live. What was seen after its render had come does not count. */
+async function lookLive(app: Opened, ffmpeg: string, graphicId: string): Promise<Photo[]> {
+  const photos: Photo[] = [];
+  for (const [frame, about] of [
+    [MOVING, "a live graphic that opens"],
+    [220, "a live graphic alone"],
+    [262, "a live graphic over HDR footage"],
+  ] as const) {
+    const photo = await look(app.hand, ffmpeg, frame, about);
+    if (await isRendered(app, graphicId)) {
+      say("The title is rendered already, so this look is not known to be one at a live graphic");
+      break;
+    }
+    photos.push(photo);
+  }
+  say(`The title was live at ${photos.length} of 3 looks: it was not rendered yet`);
+  return photos;
+}
+
 /** On the stage, a render has taken the place of each live page. */
 const waitForNoLivePage = (hand: Hand) =>
   hand.until("The render on the stage", async () =>
@@ -628,8 +721,7 @@ async function exportVideo({ hand, answer }: Opened, file: string) {
 
 /** The whole of it is in one line, because the first start prepares the second. */
 async function test() {
-  const faults = new Faults(say);
-  const target = join(place, "Zoë’s film.mp4");
+  const target = join(place, "Zoë's film, Ingrid’s cut.mp4");
   const photos: Photo[] = [];
   let tools = {
     ffmpeg: process.env.MW_FFMPEG_PATH ?? "",
@@ -669,24 +761,29 @@ async function test() {
     const edits = await edit(app, names, folder);
     await edits.undoAndRedo();
 
-    // The last change makes the title live. It is looked at before its render can be there.
-    await changeWords(hand, /Opening title/, /^Headline/, HEADLINE);
-    clips = [...edits.clips, edits.title(HEADLINE)];
-    await waitForClips(hand, "Changed the headline", clips);
+    // The last change makes the title live. If its render comes before anybody has looked, the title
+    // is changed once more.
     const { label, title } = GRAPHICS;
-    photos.push(await look(hand, ffmpeg, 220, "a live graphic alone"));
-    photos.push(await look(hand, ffmpeg, 262, "a live graphic over HDR footage"));
-    const project = await savedProject(hand, folder);
-    const ids = graphicsOf(project);
-    if (await isRendered(app, ids.get(title.start) ?? "")) {
-      throw new Error("The render was there before the end of these looks, so nothing is proved.");
+    let ids = new Map<number, string>();
+    for (const end of ["", ".", "!", "?"]) {
+      const headline = `${HEADLINE}${end}`;
+      await changeWords(hand, /Opening title/, /^Headline/, headline);
+      clips = [...edits.clips, edits.title(headline)];
+      await waitForClips(hand, "Changed the headline", clips);
+      ids = graphicsOf(await savedProject(hand, folder));
+      photos.push(...(await lookLive(app, ffmpeg, ids.get(title.start) ?? "")));
+      if (photos.length > 0) break;
     }
-    say("The title was not rendered yet, so what was seen was live");
+    if (photos.length === 0) {
+      const why = "The live title never came to be seen before its render was there.";
+      throw new Error(`${why} It is wrong, or the render is very quick.`);
+    }
 
     await waitForRenders(app, ids.values());
     await goTo(hand, 220);
     await waitForNoLivePage(hand);
     photos.push(
+      await look(hand, ffmpeg, MOVING, "a rendered graphic that opens"),
       await look(hand, ffmpeg, 220, "a rendered graphic alone"),
       await look(hand, ffmpeg, 262, "a rendered graphic over HDR footage"),
       await look(hand, ffmpeg, 270, "a graphic that fades out over HDR footage"),
@@ -706,7 +803,7 @@ async function test() {
     if (pictures) copyFileSync(target, join(pictures, "video.mp4"));
     const wanted = new Set(photos.flatMap(({ frame }) => [frame - 1, frame, frame + 1]));
     video = await checkVideo(tools, target, wanted, faults);
-    compare(photos, video, faults);
+    compare(photos, video);
 
     // The app dies two seconds after the last key.
     await changeWords(hand, /Call-out/, /^Text/, NEW_WORDS);
@@ -750,7 +847,7 @@ async function test() {
       262,
       "after the crash, a graphic over HDR footage",
     );
-    compare([again], video, faults);
+    compare([again], video);
   });
 
   if (faults.all.length > 0) throw new Error(`Wrong:\n${faults.all.join("\n")}`);

@@ -175,6 +175,8 @@ export class Editor {
   /** Other parts of the window that hold a change back for a moment, such as the timeline. */
   readonly #holding = new Set<() => void>();
   #isHolding = false;
+  /** How often clips have been chosen, to see whether somebody has chosen others meanwhile. */
+  #choices = 0;
 
   constructor(app: App) {
     const watched = watchCalls(app, (answered) => {
@@ -597,7 +599,30 @@ export class Editor {
   // ---- Edits ----
 
   select(selection: readonly ClipId[]) {
+    this.#choices += 1;
     this.#set({ selection });
+  }
+
+  /**
+   * Chooses what is being added as soon as it is shown, because the next key is meant for it, and
+   * for no other clip. `isMade` says whether it was made in the end. If not, the choice goes back.
+   * A choice that the user has made meanwhile stays.
+   */
+  async #chooseNew(
+    shown: readonly ClipId[],
+    isMade: Promise<boolean>,
+    whenMade?: () => ClipId | undefined,
+  ): Promise<boolean> {
+    const before = this.state.selection;
+    this.select(shown);
+    const choices = this.#choices;
+    const isDone = await isMade;
+    if (choices !== this.#choices) return isDone;
+    const { open } = this.state;
+    const made = whenMade?.();
+    if (!isDone) this.select(before.filter((id) => open && findClip(open, id)));
+    else if (made) this.select([made]);
+    return isDone;
   }
 
   /** Makes an edit, worked out from what the user sees. The answer says whether it was made. */
@@ -714,7 +739,7 @@ export class Editor {
   /** Adds a graphic at the playhead, or at the place where the user has dropped it. */
   async addGraphic(template: GraphicTemplate, wanted?: { trackId: string; start: number }) {
     this.letGo();
-    const { open, selection } = this.state;
+    const { open } = this.state;
     if (!open || this.state.isClosing) return;
     const { num, den } = open.project.frameRate;
     const length = Math.max(1, Math.round((template.seconds * num) / den));
@@ -750,23 +775,21 @@ export class Editor {
       shows: { making },
     });
     this.say(`Making ${lowerFirst(name)}`);
-    if (!(await adding)) return;
-    const clip = this.state.open?.project.tracks
-      .find((one) => one.id === making.trackId)
-      ?.clips.find((one) => one.start === start);
+    const made = () =>
+      this.state.open?.project.tracks
+        .find((one) => one.id === making.trackId)
+        ?.clips.find((one) => one.start === start)?.id;
+    // Until it is made there is no clip that could be chosen, only the place that is kept for it.
+    const isDone = await this.#chooseNew([], adding, made);
     // The user may have taken it back.
-    if (!clip) return;
-    // Or be busy with another clip by now.
-    if (this.state.selection === selection) this.select([clip.id]);
-    this.say(`${name} added`);
+    if (isDone && made()) this.say(`${name} added`);
   }
 
   /** Adds a file at the playhead if there is room, and otherwise after the last clip. */
   async addMedia(item: MediaItem, wanted?: { trackId: string; start: number }): Promise<void> {
     this.letGo();
-    const { selection } = this.state;
     let clip: Clip | undefined;
-    const isDone = await this.edit(({ project }) => {
+    const adding = this.edit(({ project }) => {
       const kind = trackKindFor(item);
       clip = clipFor(item, this.playhead.frame, project.frameRate);
       const label = `Add ${nameOf(item)}`;
@@ -789,9 +812,8 @@ export class Editor {
       const made = { ...newTrack({ project }, kind), clips: [clip] };
       return { label, edits: [{ type: "addTrack", index: place.newTrackAt, track: made }] };
     });
-    if (!isDone || !clip) return;
-    // The user may have chosen another clip by now.
-    if (this.state.selection === selection) this.select([clip.id]);
+    // It is on the timeline by now, though the app has not answered.
+    if (!clip || !(await this.#chooseNew([clip.id], adding))) return;
     this.say(`${nameOf(item)} added to the timeline`);
   }
 

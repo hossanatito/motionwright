@@ -12,6 +12,7 @@ import { FileAnswers, GraphicAnswers } from "./answers.ts";
 import { PlayClock } from "./clock.ts";
 import { GraphicLayer, type Layer, MediaLayer, type Moment } from "./layers.ts";
 import { appHosts, chooseLive, StoppedPages } from "./pages.ts";
+import { placeIn } from "./place.ts";
 import { LIVE_GRAPHICS } from "./playback.ts";
 import { keepFullRefresh, RefreshRate } from "./refresh.ts";
 import { clipsNear, covers, endOf, levels, type NearClip } from "./schedule.ts";
@@ -396,23 +397,32 @@ export function makeStage(
     }
   };
 
-  let size = "";
+  let place = "";
   const sizeUp = () => {
-    const { width, height } = sizeOf(state);
-    // To the fraction of a pixel. With whole ones, a black line would be left at an edge.
-    const { width: across, height: down } = element.getBoundingClientRect();
-    const next = [width, height, across, down].join();
-    if (next === size) return;
-    size = next;
-    hasRoom = across > 0 && down > 0;
-    const scale = Math.min(across / width, down / height) || 1;
-    const [left, top] = [(across - width * scale) / 2, (down - height * scale) / 2];
-    picture.style.width = `${width}px`;
-    picture.style.height = `${height}px`;
-    picture.style.transform = `translate(${left}px,${top}px) scale(${scale})`;
+    const size = sizeOf(state);
+    const area = element.getBoundingClientRect();
+    const { left, top, width, height } = area;
+    const next = [size.width, size.height, left, top, width, height, devicePixelRatio].join();
+    if (next === place) return;
+    place = next;
+    hasRoom = width > 0 && height > 0;
+    const on = placeIn(area, size, devicePixelRatio);
+    picture.style.width = `${size.width}px`;
+    picture.style.height = `${size.height}px`;
+    // The browser rounds the place of a layer, but not a shift that is part of its scaling.
+    picture.style.left = `${on.left}px`;
+    picture.style.top = `${on.top}px`;
+    picture.style.transform = `scale(${on.scale || 1})`;
   };
   const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(redraw);
-  observer?.observe(element);
+  // When something around the stage changes its size, the stage may move and keep its own.
+  for (let one: Element | null = element; one; one = one.parentElement) observer?.observe(one);
+  try {
+    // With another scaling of the screen, only this changes. The window on a Mac does not know it.
+    observer?.observe(element, { box: "device-pixel-content-box" });
+  } catch {
+    observer?.observe(element);
+  }
 
   /** Says on the stage what is wrong with the clips under the playhead, and tells the listeners. */
   const writeWords = (near: NearClip[], now: number) => {
