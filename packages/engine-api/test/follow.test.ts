@@ -1,12 +1,14 @@
 import { createSocket } from "node:dgram";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import puppeteer, { type Browser } from "puppeteer-core";
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import {
   browserScript,
+  COUNTS_LOOKUPS,
   launchChrome,
+  lookupsBy,
   type OpenPreview,
   openPreview,
   testContext,
@@ -51,8 +53,8 @@ async function open(script: string): Promise<OpenPreview> {
 }
 
 /** Runs code inside the graphic's own page. */
-async function inPage<T>(code: string): Promise<T> {
-  const frame = await (await preview?.page.$("iframe"))?.contentFrame();
+async function inPage<T>(code: string, from = preview): Promise<T> {
+  const frame = await (await from?.page.$("iframe"))?.contentFrame();
   return frame?.evaluate(code) as Promise<T>;
 }
 
@@ -393,82 +395,63 @@ test("Chrome lets neither packets nor name lookups out for WebRTC", async () => 
   listener.on("message", () => packets++);
   await new Promise<void>((done) => listener.bind(0, outside.address, done));
 
-  const servers = [
-    { urls: `stun:${outside.address}:${listener.address().port}` },
-    ...[
-      "stun:name-in-stun.example:3478",
-      "turn:name-in-turn.example:3478?transport=tcp",
-      "turns:name-in-turns.example:443?transport=tcp",
-    ].map((urls) => ({ urls, username: "a", credential: "b" })),
+  const names = [
+    "stun:name-in-stun.example:3478",
+    "turn:name-in-turn.example:3478?transport=tcp",
+    "turns:name-in-turns.example:443?transport=tcp",
+    // These are asked of the computers nearby instead.
+    "turn:name-in-turn.local:3478?transport=tcp",
   ];
-  await writeFile(
-    join(root, "index.html"),
-    `<!doctype html><script>
-      const call = new RTCPeerConnection({ iceServers: ${JSON.stringify(servers)} });
-      call.createDataChannel("x");
-      call.createOffer().then((offer) => call.setLocalDescription(offer));
-    </script>`,
-  );
 
-  /** What gets out of a Chrome that opens the page. */
-  const callFrom = async (launch: (args: string[]) => Promise<Browser>) => {
+  /** Opens a page for each server, and checks what gets out: packets, and lookups of its name. */
+  const callFrom = async (launch: (args: string[]) => Promise<Browser>, isBlocked: boolean) => {
+    const check = (count: number, what: string) => {
+      const found = expect(count, `${what} by a Chrome ${isBlocked ? "that is" : "not"} blocked`);
+      if (isBlocked) found.toBe(0);
+      else found.toBeGreaterThan(0);
+    };
     packets = 0;
-    const log = join(root, "network.json");
-    // Chrome logs the lookups it makes itself, but not those it leaves to the system.
-    const chrome = await launch([`--log-net-log=${log}`, "--enable-features=AsyncDns"]);
+    const chrome = await launch([COUNTS_LOOKUPS]);
     try {
-      const size = { width: 160, height: 90 };
-      const page = await openPreview(chrome, { root, entry: "index.html" }, size);
-      await new Promise((done) => setTimeout(done, 1500));
-      await page.close();
+      /** Calls through the server, until something got out or the page has given up. */
+      const call = async (urls: string, whatGotOut: () => number | Promise<number>) => {
+        const server = JSON.stringify({ urls, username: "a", credential: "b" });
+        await writeFile(
+          join(root, "index.html"),
+          `<!doctype html><script>
+            const call = new RTCPeerConnection({ iceServers: [${server}] });
+            call.createDataChannel("x");
+            call.createOffer().then((offer) => call.setLocalDescription(offer));
+          </script>`,
+        );
+        const size = { width: 160, height: 90 };
+        const page = await openPreview(chrome, { root, entry: "index.html" }, size);
+        const isOver = async () =>
+          (await whatGotOut()) > 0 || (await inPage("call.iceGatheringState", page)) === "complete";
+        const during = `the call through ${urls} is over`;
+        await vi.waitFor(async () => expect(await isOver(), during).toBe(true), 30_000);
+        await page.close();
+        return whatGotOut();
+      };
+      const place = `stun:${outside.address}:${listener.address().port}`;
+      check(await call(place, () => packets), "packets sent");
+      for (const urls of names) {
+        const before = await lookupsBy(chrome);
+        const lookups = await call(urls, async () => (await lookupsBy(chrome)) - before);
+        check(lookups, `lookups for ${urls}`);
+      }
+      check(packets, "packets sent in the end");
     } finally {
       await chrome.close();
     }
-    return { packets, lookups: namesLookedUp(await readFile(log, "utf8")) };
   };
 
   const { chromePath } = testContext();
   try {
-    const open = await callFrom((args) => puppeteer.launch({ executablePath: chromePath, args }));
-    expect(open.packets, "packets from a Chrome with no block").toBeGreaterThan(0);
-    // Some machines also try each name with their network's own ending added.
-    expect(open.lookups, "lookups by a Chrome with no block").toEqual(
-      expect.arrayContaining([
-        "name-in-stun.example",
-        "name-in-turn.example",
-        "name-in-turns.example",
-      ]),
-    );
-    expect(await callFrom((args) => launchChrome(chromePath, { args }))).toEqual({
-      packets: 0,
-      lookups: [],
-    });
+    // One that lets nothing out proves nothing if this test would not see it.
+    await callFrom((args) => puppeteer.launch({ executablePath: chromePath, args }), false);
+    await callFrom((args) => launchChrome(chromePath, { args }), true);
   } finally {
     listener.close();
   }
 });
-
-/** The names in this file's test page that a Chrome network log says were asked of a name server. */
-function namesLookedUp(log: string): string[] {
-  const { constants, events } = readNetworkLog(log);
-  const query = constants.logEventTypes.DNS_TRANSACTION_QUERY;
-  const names = events
-    .filter((event: { type: number }) => event.type === query)
-    .map((event: { params?: { qname?: string } }) => event.params?.qname)
-    .filter((name?: string) => name?.startsWith("name-in-"));
-  return [...new Set<string>(names)].sort();
-}
-
-/**
- * Reads a Chrome network log. Chrome finishes it as it closes. If it is ended first, the part that is
- * missing could hold a lookup, so what is there cannot show that there were none.
- */
-function readNetworkLog(log: string) {
-  try {
-    return JSON.parse(log);
-  } catch (error) {
-    throw new Error("Chrome was ended before it finished its network log. Run this test again.", {
-      cause: error,
-    });
-  }
-}

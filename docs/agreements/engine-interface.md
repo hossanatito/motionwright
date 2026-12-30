@@ -225,24 +225,30 @@ default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval'; object-src 'none';
 
 - The editor's own policy lists only the previews' addresses in `frame-src`, so a page cannot send its frame elsewhere.
 
-**The policy alone does not cut a page off from the network.** Tried in Chrome 159: a `preconnect` link, a WebRTC connection, and a page that tries to leave for another address each reach a server of the page's choosing, although nothing is loaded from it. The app must also block the network below the page. The tests' Chrome does it with three switches, and all are needed:
+**The policy alone does not cut a page off from the network.** Tried in Chrome 159: a `preconnect` link, a WebRTC connection, and a page that tries to leave for another address each reach a server of the page's choosing, although nothing is loaded from it. The app must also block the network below the page. The tests' Chrome does it with these switches, and all are needed:
 
 | Switch | Stops |
 | --- | --- |
 | `--proxy-server=http://127.0.0.1:9` | Connections, by sending them to a proxy that does not exist. `127.0.0.1` itself still works |
-| `--webrtc-ip-handling-policy=disable_non_proxied_udp` | WebRTC's UDP packets, which go around a proxy |
+| `--webrtc-ip-handling-policy=disable_non_proxied_udp` | WebRTC's UDP packets, which go around a proxy, in full Chrome |
+| `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` | The same in the headless shell, which is the Chrome that users get |
 | `--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1` | Name lookups. WebRTC looks up the name of a TURN server reached over TCP even with the other two, and a graphic could put data in that name |
+| `--disable-features=WebRtcHideLocalIpsWithMdns` | What is left of a lookup when the name ends in `.local`: the rule above turns the name into `~NOTFOUND`, and WebRTC then asks every computer nearby for that. Without this feature WebRTC would give a page this computer's own address, but the two switches above leave nothing to give |
 
-A test in `packages/engine-api/test/follow.test.ts` counts the UDP packets and name lookups that WebRTC gets out of Chrome with and without them. The similar switch `--force-webrtc-ip-handling-policy` had no effect in Chrome 159. WebView2's version changes on its own, so `window.ts`, described below, makes the same test in the app's window.
+Of two `--disable-features` Chrome heeds only the last, so all features have to stand in one. Puppeteer puts its own and ours together. For the app they are in one list in `browser-args.json`.
 
-The app's window is started with these three and a fourth, `--proxy-bypass-list=<-loopback>;*.localhost:<port>`, where the port is that of the preview server. Without it Chrome goes straight to every address of this computer, so a graphic could reach any server on it. For the previews' own names `--host-resolver-rules` there begins with `MAP *.localhost:<port> 127.0.0.1:<port>`. It holds for this one port: the same names at another port, and every other name, are not found, and nothing is looked up. Both keep `*`, since the browser of the last run has to be given the same arguments, and the server refuses every name that is not a preview's.
+**Chrome says nothing of a switch that it does not know.** Of the two for WebRTC, Chrome 159 knows only the first and its headless shell only the second, so neither is a copy of the other. A switch that protects needs a test that sees it work, in the very Chrome that is used. Chrome's network log is no such witness: it says nothing of a lookup for WebRTC that Chrome leaves to the system. `lookupsBy` in `packages/engine-api/src/test-tools.ts` reads Chrome's own count instead.
+
+A test in `packages/engine-api/test/follow.test.ts` counts the UDP packets and name lookups that WebRTC gets out of Chrome with and without them. `packages/engine-hyperframes/test/network.test.ts` does it for the plugin's own Chrome, with every way out that we know of, and shows for each switch what gets out without it. WebView2's version changes on its own, so `window.ts`, described below, makes the same test in the app's window.
+
+The app's window is started with these and with `--proxy-bypass-list=<-loopback>;*.localhost:<port>`, where the port is that of the preview server. Without it Chrome goes straight to every address of this computer, so a graphic could reach any server on it. For the previews' own names `--host-resolver-rules` there begins with `MAP *.localhost:<port> 127.0.0.1:<port>`. It holds for this one port: the same names at another port, and every other name, are not found, and nothing is looked up. Both keep `*`, since the browser of the last run has to be given the same arguments, and the server refuses every name that is not a preview's.
 
 On Windows the app itself answers inside the browser for its own pages, its commands and the user's media: for every address that begins with `http://tauri.`, `http://ipc.` or `http://mwmedia.`, whatever its port. No switch sees such a request, and neither does the preview server. Two things keep a graphic's frame from going there, and each is enough by itself at any name but the plain ones:
 
 - The editor's `frame-src` names each of the 256 hosts. A `*` there would also stand for `tauri.localhost:<port>`.
 - The app gives its pages and the user's media only under the plain names `tauri.localhost` and `mwmedia.localhost`, without a port, and refuses all others with 403. The commands take no `GET`, so a frame gets nothing from them.
 
-One thing is turned off for the previews: Chrome's own check `LocalNetworkAccessChecks` keeps a page at `http://tauri.localhost`, where the app's window is on Windows, from showing anything that this computer serves. The four switches do what it did for us, and more: with it off, still nothing gets out. All of this is in `apps/desktop/src-tauri/browser-args.json`.
+One thing is turned off for the previews: Chrome's own check `LocalNetworkAccessChecks` keeps a page at `http://tauri.localhost`, where the app's window is on Windows, from showing anything that this computer serves. These switches do what it did for us, and more: with it off, still nothing gets out. All of this is in `apps/desktop/src-tauri/browser-args.json`.
 
 `packages/preview-clock/safety` lets a graphic loose that tries every way out we know, and tries to read what is not its own. `safety.test.ts` does it in Chrome, once with and once without protection. `window.ts` does it in the window of a built app on Windows, and says how to start it. On Linux it does the same with the app's real commands, and Chrome for its window. Both also read the browser's network log, where a name that was looked up would be. A new way out belongs in `hostile.html`.
 

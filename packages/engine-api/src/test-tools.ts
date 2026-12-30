@@ -120,13 +120,39 @@ export function launchChrome(
     args: [
       // Nothing listens on the discard port.
       "--proxy-server=http://127.0.0.1:9",
-      // WebRTC's UDP goes around a proxy unless told not to.
+      // WebRTC's UDP goes around a proxy unless told not to. Both are needed: full Chrome knows only
+      // the first, the headless shell only the second, and each ignores the other without a word.
       "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+      "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
       // WebRTC looks up the names of its TCP servers itself, and a name can carry data out.
       "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+      // For a name that ends in ".local", WebRTC would still ask every computer nearby for the
+      // "~NOTFOUND" that the rule makes of it.
+      "--disable-features=WebRtcHideLocalIpsWithMdns",
       ...args,
     ],
   });
+}
+
+/**
+ * A switch for `lookupsBy`. Chrome tells only of the counts of its main program, so this has it do
+ * its network work there, and not in a program beside it.
+ */
+export const COUNTS_LOOKUPS = "--enable-features=NetworkServiceInProcess2";
+
+/**
+ * How many lookups of names Chrome has begun, if it was started with `COUNTS_LOOKUPS`. Its network
+ * log cannot tell: it says nothing of a lookup for WebRTC that Chrome leaves to the system, as the
+ * headless shell always does. Chrome counts a name as it looks for it among those it knows already,
+ * which comes before it asks anyone. An address does not get that far, nor does a name that
+ * Chrome's switches refuse.
+ */
+export async function lookupsBy(chrome: Browser): Promise<number> {
+  const name = "Net.DNS.HostCache.Lookup";
+  const session = await chrome.target().createCDPSession();
+  const { histograms } = await session.send("Browser.getHistograms", { query: name });
+  await session.detach();
+  return histograms.find((one) => one.name === name)?.count ?? 0;
 }
 
 /** The policy the app serves graphics under: everything from the graphic's own address, no more. */

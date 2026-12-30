@@ -295,7 +295,8 @@ fn address_of(name: &str, port: u16) -> String {
 /// What the window's browser is started with. wry's own arguments are among them, because it leaves
 /// them out as soon as it is given others. `LocalNetworkAccessChecks` stands in wry's list of what
 /// is turned off: with that check, the window at `http://tauri.localhost` may show nothing from
-/// this computer's own address, and so no preview.
+/// this computer's own address, and so no preview. `WebRtcHideLocalIpsWithMdns` stands there too:
+/// with it, WebRTC asks every computer nearby for a name that ends in `.local`.
 fn browser_args(
     port: Option<u16>,
     dev_host: Option<(&str, u16)>,
@@ -780,7 +781,9 @@ mod tests {
         for arg in [
             "--proxy-server=http://127.0.0.1:9".to_owned(),
             format!("--proxy-bypass-list=<-loopback>;*.localhost:{port}"),
+            // A browser knows only one of these two, and says nothing of the other.
             "--webrtc-ip-handling-policy=disable_non_proxied_udp".into(),
+            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp".into(),
             format!(
                 "--host-resolver-rules=\"MAP *.localhost:{port} 127.0.0.1:{port}, \
                  MAP * ~NOTFOUND, EXCLUDE 127.0.0.1\""
@@ -823,11 +826,11 @@ mod tests {
         let lock = include_str!("../../../../Cargo.lock");
         assert!(lock.contains("name = \"wry\"\nversion = \"0.58.2\"\n"));
         let args = browser_args(None, None, false);
-        // The last feature is ours. Of two switches with one name only the last counts, so it has
-        // to stand in wry's own list.
+        // The last two features are ours. Of two switches with one name only the last counts, so
+        // they have to stand in wry's own list.
         assert!(args.starts_with(
             "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,\
-             LocalNetworkAccessChecks --autoplay-policy=no-user-gesture-required "
+             LocalNetworkAccessChecks,WebRtcHideLocalIpsWithMdns --autoplay-policy=no-user-gesture-required "
         ));
         let mut names: Vec<_> = args.split(" --").map(|arg| arg.split('=').next()).collect();
         let count = names.len();
