@@ -404,11 +404,14 @@ describe("a graphic that never ends drawing", () => {
 
   const STOPPED = "This graphic has stopped.";
   const hasStopped = (preview: Api, words: string) => preview.words().includes(words);
+  const isLoaded = (_: Api, url: string) =>
+    [...document.querySelectorAll("iframe")].some(({ src }) => src === url);
 
   test("is stopped and named, and the others go on all the time", async () => {
     // The first to be loaded, and the first to be asked for each frame.
     const { run, until, untilSeen, server, clips } = await openLive("loops", "title");
     await untilSeen(0, page, "loops/index.html");
+    const asked = Date.now();
     await run((preview) => preview.stage.seek(120));
     await untilSeen(120, page);
     await run((preview) => preview.stage.seek(125));
@@ -416,6 +419,8 @@ describe("a graphic that never ends drawing", () => {
     // They did not have to wait until it was found out.
     expect(await run((preview) => preview.words())).toEqual([]);
     await until("the words", hasStopped, STOPPED);
+    // Two tries of five seconds, a second between them, and the time that a slow computer takes to load.
+    expect(Date.now() - asked).toBeLessThan(20_000);
     expect(await run((preview) => preview.words())).toEqual([STOPPED]);
     await run((preview) => preview.stage.seek(130));
     await untilSeen(130, page);
@@ -446,8 +451,8 @@ describe("a graphic that never ends drawing", () => {
     expect(await run((preview) => preview.watchFrames("title/index.html", 11))).toBe(11);
   });
 
-  test("is stopped and named when it is alone, and is not loaded again", async () => {
-    const { run, until, untilSeen } = await openLive("loops");
+  test("is stopped and named when it is alone, and is loaded only once more", async () => {
+    const { run, until, untilSeen, gone, busyPages } = await openLive("loops");
     await untilSeen(0, "loops/index.html");
     await run((preview) => preview.stage.seek(120));
     await until("the words", hasStopped, STOPPED);
@@ -459,6 +464,69 @@ describe("a graphic that never ends drawing", () => {
     await run((preview) => preview.stage.seek(3));
     await until("the words again", hasStopped, STOPPED);
     expect(await run(frames)).toBe(0);
+    expect(gone.map(({ isEmpty }) => isEmpty)).toEqual([true, true]);
+    expect(await busyPages()).toBe(0);
+  });
+
+  test.each([
+    ["the project stands still", false],
+    ["it plays", true],
+  ])("is not one that was only held up while %s", async (_, isPlaying) => {
+    const { run, until, untilSeen, gone } = await openLive("title");
+    await untilSeen(0, page);
+    await run((preview, isPlaying) => {
+      preview.holdUp("title", 8000);
+      if (isPlaying) preview.stage.play();
+      else preview.stage.seek(120);
+    }, isPlaying);
+    await until("the end of its first try", () => document.querySelector("#stage iframe") === null);
+    const isThere = (preview: Api, page: string) =>
+      Math.abs((preview.shown()[page] ?? -99) - preview.stage.frame) <= 2;
+    await until("its picture again", isThere, page);
+    expect(gone).toHaveLength(1);
+    expect(await run((preview) => preview.words())).toEqual([]);
+    expect(await run(told)).toEqual([]);
+  });
+
+  test("is not one that did not start only once", async () => {
+    const LATER = 101_000;
+    let times = 0;
+    const { run, until, pageOf } = await open({
+      // The first try never gets its page, and nor do those after the second.
+      before: (path) =>
+        path === "/title/index.html" && times++ !== 1 ? new Promise(() => {}) : undefined,
+    });
+    const state = project(look, {
+      ...{ media: [], graphics: [title] },
+      tracks: [track("graphics", clip(title))],
+    });
+    const openWith = async (key: string) => {
+      const liveUrl = pageOf("title").replace("title.", `${key}.`);
+      await run(
+        (preview, state, answers) => {
+          if (preview.state) preview.stage.close();
+          preview.open(state, answers, { liveGraphics: true });
+        },
+        ...([
+          state,
+          { views: {}, sounds: {}, graphics: { title: { key, liveUrl, renderedUrl: null } } },
+        ] as const),
+      );
+      await until("its frame", isLoaded, liveUrl);
+      return liveUrl;
+    };
+    await openWith("a");
+    await run((preview, ms) => preview.checkLater(ms), LATER);
+    await until("its picture", isAt, 0, page);
+    expect(await run(told)).toEqual([]);
+
+    const url = await openWith("b");
+    await run((preview, ms) => preview.checkLater(ms), LATER);
+    await until("the end of its first try", () => document.querySelector("#stage iframe") === null);
+    await until("its second try", isLoaded, url);
+    await run((preview, ms) => preview.checkLater(ms), LATER);
+    await until("the words", hasStopped, "This graphic did not start.");
+    expect(await run(() => document.querySelectorAll("iframe").length)).toBe(0);
   });
 
   test("is stopped too while its clip is only near the playhead", async () => {
@@ -468,7 +536,8 @@ describe("a graphic that never ends drawing", () => {
       for (const one of state.project.tracks[0]?.clips ?? []) one.start = 30;
       preview.set(state);
     });
-    await until("the end of its process", () => document.querySelectorAll("iframe").length === 1);
+    await until("the end", toldTimes, 1);
+    expect(await run(() => document.querySelectorAll("iframe").length)).toBe(1);
     const events = await run((preview) =>
       preview.events.filter(({ event }) => event === "problem"),
     );
@@ -487,8 +556,6 @@ describe("a graphic that never ends drawing", () => {
     for (const one of state.graphics) if (one.id === "title") one.values = { look: "newer" };
     preview.set(state);
   };
-  const isLoaded = (_: Api, url: string) =>
-    [...document.querySelectorAll("iframe")].some(({ src }) => src === url);
 
   test("leaves its host to nobody", async () => {
     const { run, until, untilSeen, pageOf, server } = await openLive("loops", "title");
@@ -603,6 +670,17 @@ describe("a graphic that never ends drawing", () => {
     await until("the note", hasStopped, "Getting this graphic ready.");
     await run((preview) => preview.watchFor(1500));
     expect(await run(isLoaded, again.liveUrl)).toBe(false);
+  });
+
+  test("is named, and not loaded once more, if it keeps the empty page out", async () => {
+    const args = ["--disable-features=AsyncBeforeUnload"];
+    const { run, until, untilSeen } = await openLiveIn(args, "?stays", "loops", "title");
+    await untilSeen(0, page, "loops/index.html");
+    await run((preview) => preview.stage.seek(120));
+    await until("the words", hasStopped, STOPPED);
+    await run((preview) => preview.watchFor(1500));
+    expect(await run((preview) => preview.words())).toEqual([STOPPED]);
+    expect(await run(() => document.querySelectorAll("#stage iframe").length)).toBe(1);
   });
 
   test("cannot pass off a page of its own as the empty one", async () => {
@@ -787,6 +865,28 @@ describe("more graphics than may be live", () => {
     await run(send, "one5", "one5", render);
     await noWords();
     expect(await loaded()).toEqual(["one1", ...names.slice(2).filter((name) => name !== "one5")]);
+  });
+
+  test("one that was held up keeps its place until it is back", async () => {
+    const { run, until, names, loaded } = await openMany(false);
+    await until("the pages", arePages, MOST_PAGES);
+    await until("no words", (preview) => preview.words().length === 0);
+    await run((preview) => {
+      const counts: number[] = [];
+      Object.assign(window, { counts });
+      new MutationObserver(() => counts.push(document.querySelectorAll("iframe").length)).observe(
+        document,
+        { childList: true, subtree: true },
+      );
+      preview.holdUp("one2", 8000);
+      preview.stage.seek(50);
+    });
+    await until("the end of its first try", arePages, MOST_PAGES - 1);
+    await until("the pages again", arePages, MOST_PAGES);
+    expect(await loaded()).toEqual(names.slice(2));
+    const counts = await run(() => (window as unknown as { counts: number[] }).counts);
+    expect(Math.max(...counts)).toBe(MOST_PAGES);
+    expect(await run(told)).toEqual([]);
   });
 
   test("one that is rendered takes no place, and is live again when it changes", async () => {

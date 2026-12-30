@@ -361,6 +361,17 @@ export const api = {
     }
     return looks;
   },
+  /** Holds up the page of a graphic for so long, by its host. Loaded again, it knows nothing of that. */
+  holdUp(name: string, ms: number) {
+    const frames = [...document.querySelectorAll<HTMLIFrameElement>("#stage iframe")];
+    const frame = frames.find(({ src }) => new URL(src).hostname.startsWith(`${name}.`));
+    if (!frame) throw new Error("There is no such page.");
+    frame.contentWindow?.postMessage({ nap: ms }, "*");
+  },
+  /** Judges the pages as if it were so much later. */
+  checkLater(ms: number) {
+    for (const page of pages) if (page.element.isConnected) page.check(performance.now() + ms);
+  },
   /** The words on the stage. */
   words: () => [...document.querySelectorAll("#stage p")].map((line) => line.textContent),
   /** Plays for so long, and samples at every refresh. */

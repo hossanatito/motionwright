@@ -31,11 +31,32 @@ export function chooseLive<One extends Candidate>(all: One[], most = MOST_PAGES)
 }
 
 /**
- * Pages that did not answer in time, by their addresses. None is loaded again: the browser can keep
- * its process for a while, and would load the page into it. A changed graphic has another address.
+ * A page that was too late has one more try. The next time it is too late counts as the first again if it
+ * has answered for so long. One that hangs now and then costs little of the processor that way.
+ */
+const TRY_IS_PAST_MS = 5 * 60_000;
+
+/**
+ * Pages that did not answer in time, by their addresses. After the second try none is loaded again. A
+ * changed graphic has another address.
  */
 export class StoppedPages {
   readonly #reasons = new Map<string, string>();
+  /** Those on their second try, and since when each has answered. */
+  readonly #secondTries = new Map<string, number | undefined>();
+
+  /** Call it when a page is too late. The computer may have held it up. */
+  mayTryAgain(url: string, now: number): boolean {
+    const isPast = now - (this.#secondTries.get(url) ?? now) > TRY_IS_PAST_MS;
+    if (this.#secondTries.has(url) && !isPast) return false;
+    this.#secondTries.set(url, undefined);
+    return true;
+  }
+
+  /** A page has drawn what it was asked for. */
+  answered(url: string, now: number): void {
+    if (this.#secondTries.has(url)) this.#secondTries.set(url, this.#secondTries.get(url) ?? now);
+  }
 
   add(url: string, reason: string): void {
     this.#reasons.set(url, reason);
