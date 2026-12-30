@@ -35,5 +35,6 @@ pub use project::{
     MediaItem, MediaKind, OutputSize, Project, ProjectId, Track, TrackId, TrackKind, Transition,
 };
 pub use recent::{RecentProject, RecentProjects};
+pub use recovery::{GRAPHIC_FILE, is_graphic_file};
 pub use store::{AddGraphicError, OpenError, OpenProject, SaveError, SaveStatus, Snapshot, View};
 pub use validate::{Problem, validate_graphic, validate_project};
