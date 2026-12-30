@@ -254,7 +254,7 @@
     overflow: visible;
   }
   .stage-picture > :first-child {
-    /* It is drawn smaller together with the picture. */
-    outline: 3px solid CanvasText;
+    /* How wide it is, the stage says, as it is drawn smaller together with the picture. */
+    outline: solid CanvasText;
   }
 }
