@@ -368,6 +368,43 @@ export const api = {
     if (!frame) throw new Error("There is no such page.");
     frame.contentWindow?.postMessage({ nap: ms }, "*");
   },
+  /**
+   * From now on: how often a graphic could be seen before its page had drawn what it was asked for, and for
+   * how long its place was empty before there was a note.
+   */
+  watchComing() {
+    const drawn = new Set<unknown>();
+    addEventListener("message", ({ source, data }) => {
+      if (data?.type === "shown") drawn.add(source);
+    });
+    const seen = { early: 0, looks: 0, emptyBeforeNote: [] as number[] };
+    let emptySince: number | undefined;
+    const old = new Set([...document.querySelectorAll("#stage iframe")]);
+    const look = () => {
+      const frames = [...document.querySelectorAll<HTMLIFrameElement>("#stage iframe")];
+      emptySince = frames.some((one) => old.has(one))
+        ? undefined
+        : (emptySince ?? performance.now());
+      for (const frame of frames) {
+        if (old.has(frame) || drawn.has(frame.contentWindow)) continue;
+        seen.looks++;
+        if (frame.checkVisibility({ opacityProperty: true, visibilityProperty: true }))
+          seen.early++;
+      }
+    };
+    new MutationObserver(look).observe(document, { childList: true, subtree: true });
+    new MutationObserver(() => {
+      look();
+      if (!api.words().includes("Getting this graphic ready.")) return;
+      seen.emptyBeforeNote.push(emptySince === undefined ? 0 : performance.now() - emptySince);
+    }).observe(document, { childList: true, subtree: true });
+    const again = () => {
+      look();
+      requestAnimationFrame(again);
+    };
+    again();
+    return Object.assign(window, { seen }) && undefined;
+  },
   /** Judges the pages as if it were so much later. */
   checkLater(ms: number) {
     for (const page of pages) if (page.element.isConnected) page.check(performance.now() + ms);

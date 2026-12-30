@@ -64,6 +64,7 @@ describe("a host that is given out again", () => {
         page.isLeaving = false;
         hosts.left(page, now, isWell);
       },
+      ...{ giveUp: vi.fn(), loadAgain: vi.fn() },
       wait: (now: number, slowness = 1) => hosts.waitOf(page, now, slowness),
     };
     hosts.take(page);

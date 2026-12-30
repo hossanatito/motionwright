@@ -488,6 +488,91 @@ describe("a graphic that never ends drawing", () => {
     expect(await run(told)).toEqual([]);
   });
 
+  const coming = () =>
+    (window as unknown as { seen: { early: number; looks: number; emptyBeforeNote: number[] } })
+      .seen;
+
+  test("is not seen on its second try before it has drawn the right frame", async () => {
+    const { run, until, untilSeen } = await openLiveIn([], "?late", "title");
+    await untilSeen(0, page);
+    await run((preview) => {
+      preview.watchComing();
+      preview.holdUp("title", 8000);
+      preview.stage.seek(120);
+    });
+    await until("the end of its first try", () => document.querySelector("#stage iframe") === null);
+    await untilSeen(120, page);
+    const { early, looks, emptyBeforeNote } = await run(coming);
+    expect(looks).toBeGreaterThan(20);
+    expect(early).toBe(0);
+    // Nor is there a note for a moment when it is given up.
+    expect(Math.min(...emptyBeforeNote, 9999)).toBeGreaterThan(1900);
+  });
+
+  test("shares its two tries with the other clips of the same graphic", async () => {
+    const opened = await open();
+    const { run, until, pageOf } = opened;
+    const state = project(look, {
+      ...{ media: [], graphics: [title] },
+      tracks: [track("graphics", clip(title)), track("graphics", clip(title))],
+    });
+    const answer = { key: "title", liveUrl: pageOf("title"), renderedUrl: null };
+    await run(
+      (preview, state, answers) => preview.open(state, answers, { liveGraphics: true }),
+      ...([state, { views: {}, sounds: {}, graphics: { title: answer } }] as const),
+    );
+    const areSeen = (_: Api, count: number) => {
+      const frames = [...document.querySelectorAll("#stage iframe")];
+      const isSeen = (one: Element) => one.checkVisibility({ opacityProperty: true });
+      return frames.length === count && frames.every(isSeen);
+    };
+    await until("both", areSeen, 2);
+    await run((preview) => {
+      preview.holdUp("title", 8000);
+      preview.stage.seek(120);
+    });
+    await until("the end of their first try", areSeen, 0);
+    await until("both again", areSeen, 2);
+    await until("the frame", isAt, 120, page);
+    await run((preview) => preview.stage.seek(5000));
+    await run((preview) => preview.watchFor(500));
+    await run((preview) => preview.stage.seek(30));
+    await until("both after a jump", areSeen, 2);
+    await until("the next frame", isAt, 30, page);
+    expect(await run((preview) => preview.words())).toEqual([]);
+    expect(await run(told)).toEqual([]);
+  });
+
+  test("is stopped as fast when another clip shows an earlier part of it", async () => {
+    const opened = await open();
+    const { run, until, untilSeen, pageOf, busyPages } = opened;
+    const loops = graphic("loops", 300);
+    const state = project(look, {
+      ...{ media: [], graphics: [loops] },
+      // The second one stands ready at its first frame, and owes nothing.
+      tracks: [
+        track("graphics", clip(loops, { length: 130 }), clip(loops, { start: 130, length: 50 })),
+      ],
+    });
+    const answer = { key: "loops", liveUrl: pageOf("loops"), renderedUrl: null };
+    await run(
+      (preview, state, answers) => preview.open(state, answers, { liveGraphics: true }),
+      ...([state, { views: {}, sounds: {}, graphics: { loops: answer } }] as const),
+    );
+    await untilSeen(0, "loops/index.html");
+    await run((preview) => preview.stage.seek(90));
+    await untilSeen(90, "loops/index.html");
+    await until("both", () => document.querySelectorAll("#stage iframe").length === 2);
+    await run((preview) => preview.watchFor(500));
+    const asked = Date.now();
+    await run((preview) => preview.stage.seek(120));
+    await until("the words", hasStopped, STOPPED);
+    expect(Date.now() - asked).toBeLessThan(20_000);
+    expect(await run((preview) => preview.words())).toEqual([STOPPED]);
+    expect(await run(() => document.querySelectorAll("iframe").length)).toBe(0);
+    expect(await busyPages()).toBe(0);
+  });
+
   test("is not one that did not start only once", async () => {
     const LATER = 101_000;
     let times = 0;
@@ -680,6 +765,16 @@ describe("a graphic that never ends drawing", () => {
     await until("the words", hasStopped, STOPPED);
     await run((preview) => preview.watchFor(1500));
     expect(await run((preview) => preview.words())).toEqual([STOPPED]);
+    expect(await run(() => document.querySelectorAll("#stage iframe").length)).toBe(1);
+
+    // Its process may still be there, so it is not loaded when the project is opened again either.
+    await run((preview) => {
+      const { state, answers } = preview;
+      preview.stage.close();
+      preview.open(state, answers, { liveGraphics: true });
+    });
+    await untilSeen(0, page);
+    await run((preview) => preview.watchFor(1500));
     expect(await run(() => document.querySelectorAll("#stage iframe").length)).toBe(1);
   });
 
