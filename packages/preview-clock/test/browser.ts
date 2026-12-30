@@ -22,7 +22,7 @@ const TYPES: Record<string, string> = {
 /** Holds back or refuses files, so that a test can act out what goes wrong. */
 export interface Trouble {
   /** Told of each request and its first byte; answers with how long to wait, or "refuse". */
-  before?(path: string, start: number): Promise<void> | "refuse" | undefined;
+  before?(path: string, start: number, size: number): Promise<void> | "refuse" | undefined;
   /** How many bytes are given at once. */
   most?: number;
 }
@@ -40,7 +40,7 @@ export async function serve(folder: string, trouble: Trouble = {}): Promise<Serv
     const isInside = file.startsWith(folder + sep);
     const known = isInside ? statSync(file, { throwIfNoEntry: false }) : undefined;
     const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers.range ?? "");
-    const wait = trouble.before?.(path, Number(range?.[1] ?? 0));
+    const wait = trouble.before?.(path, Number(range?.[1] ?? 0), known?.size ?? 0);
     if (!known?.isFile() || wait === "refuse") return void response.writeHead(404).end();
     await wait;
     const headers: Record<string, string> = {

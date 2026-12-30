@@ -100,6 +100,93 @@ describe("a video that comes in the place of another", () => {
     await until("a new one", (preview) => preview.videosOf("field.mp4") > 1);
   });
 
+  test("leaves the very last picture, not one from before that", async () => {
+    // The end of the file never comes. It has 300 frames.
+    const before = (path: string, start: number, size: number) =>
+      path.endsWith(".mp4") && start > size * 0.7 ? new Promise<void>(() => {}) : undefined;
+    const { run, until, untilSeen, photograph } = await openAll(
+      { hasMusic: false },
+      { before, most: 16 * 1024 },
+    );
+    await untilSeen(0, "field.mp4");
+    // Without the graphic, for which the old picture would be held.
+    await run((preview) => {
+      const state = structuredClone(preview.state);
+      for (const track of state.project.tracks.slice(1)) track.clips = [];
+      preview.set(state);
+    });
+    // All within the half second after the first picture.
+    await run(async (preview) => {
+      preview.stage.seek(100);
+      while (preview.shown()["field.mp4"] !== 100) await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+      preview.stage.seek(295);
+    });
+    await until("another video", (preview) => preview.videosOf("field.mp4") > 1);
+    expect(await photograph(ROWS["field.mp4"] ?? 0)).toEqual([100]);
+  });
+
+  test("is seen while the playhead is dragged on and on into its clip", async () => {
+    const { run, until, photograph } = await openAll({ hasMusic: false });
+    // Too far away to be loaded.
+    await run((preview) => {
+      const state = structuredClone(preview.state);
+      const [footage, graphics] = state.project.tracks;
+      if (graphics) graphics.clips = [];
+      for (const one of footage?.clips ?? []) one.start = 600;
+      preview.set(state);
+    });
+    await until("an empty stage", () => !document.querySelector("#stage video[src]"));
+    let isOver = false;
+    const drag = run(async (preview) => {
+      for (const end = performance.now() + 4000; performance.now() < end; ) {
+        await new Promise(requestAnimationFrame);
+        preview.stage.seek(Math.max(620, (preview.stage.frame + 1) % 880));
+      }
+    }).then(() => {
+      isOver = true;
+    });
+    const seen = new Set<number>();
+    while (!isOver) {
+      const [frame] = await photograph(ROWS["field.mp4"] ?? 0);
+      // The first frame of the file is not in the part that it is dragged over.
+      if (!isOver && typeof frame === "number") seen.add(frame);
+    }
+    await drag;
+    expect([...seen].filter((frame) => frame < 20)).toEqual([]);
+    expect(seen.size).toBeGreaterThan(3);
+  });
+
+  test("is seen at once when a clip comes back while it plays", async () => {
+    const { run, untilSeen } = await openAll({ hasMusic: false });
+    await untilSeen(0, "field.mp4");
+    const [blank, looks] = await run(async (preview, strip) => {
+      const whole = structuredClone(preview.state);
+      const without = structuredClone(preview.state);
+      for (const track of without.project.tracks.slice(0, 1)) track.clips = [];
+      preview.stage.play();
+      const blank: number[] = [];
+      const looks: Look[] = [];
+      let sum = 0;
+      for (const _ of [1, 2, 3, 4, 5]) {
+        preview.set(without);
+        await preview.watchFor(500);
+        // The user takes the deletion back.
+        const from = performance.now();
+        preview.set(whole);
+        const own = await preview.lookAt("field.mp4", strip, ({ seen }) => seen !== null);
+        // As if there was nothing between the rounds.
+        looks.push(...own.map((look) => ({ ...look, at: look.at - from + sum })));
+        blank.push(performance.now() - from);
+        sum += performance.now() - from;
+      }
+      return [blank.sort((a, b) => a - b), looks] as const;
+    }, strip);
+    expect(looks.filter((one) => one.seen !== null && !isNear(one))).toEqual([]);
+    if (keptUp(looks)) expect(blank[2]).toBeLessThan(250);
+  });
+
   test("shows nothing before that if there was no picture yet", async () => {
     const { run, untilSeen } = await openAll({ hasMusic: false }, slow);
     await untilSeen(0, "field.mp4");
@@ -157,6 +244,43 @@ describe("a window that nobody sees", () => {
     expect(await run(told)).toEqual([]);
     expect(await run((preview) => preview.words())).toEqual([]);
     expect(await run((preview) => preview.videosOf("field.mp4"))).toBe(1);
+  });
+
+  test("does not put off the rescue of a video that came meanwhile", async () => {
+    const { run, until, untilSeen, hide, server } = await openAll({ hasMusic: false });
+    await untilSeen(0, "field.mp4");
+    // Its second half is a clip of its own, on a file of its own.
+    await run((preview, address) => {
+      const state = structuredClone(preview.state);
+      const [footage, graphics] = state.project.tracks;
+      const [first] = footage?.clips ?? [];
+      const [file] = state.project.media;
+      if (!footage || !graphics || !first || !file) throw new Error("The project is another one.");
+      state.project.media.push({ ...file, id: "second" });
+      graphics.clips = [];
+      const source = { type: "media", mediaId: "second" } as const;
+      footage.clips = [
+        { ...first, length: 270 },
+        { ...first, id: "second", source, start: 270, length: 2700, speedPercent: 10 },
+      ];
+      const { views } = preview.answers;
+      preview.answer({
+        views: { ...views, second: { videoUrl: `${address}/field.mp4?second` } },
+      });
+      preview.set(state);
+      preview.stage.play();
+    }, server.address);
+    const show = await hide();
+    const isThere = (preview: Api, frame: number) => preview.stage.frame > frame;
+    await until("the end of the first clip", isThere, 240);
+    await run((preview) => preview.holdAll());
+    await until("some of the second clip", isThere, 330);
+    const made = await run((preview) => preview.named.length);
+    const from = Date.now();
+    await show();
+    await until("a new video", (preview, made) => preview.named.length > made, made);
+    // It takes five seconds. With the absence added to a time within it, it took fourteen.
+    expect(Date.now() - from).toBeLessThan(10_000);
   });
 
   test("while it stands still is no reason for alarm either", async () => {
