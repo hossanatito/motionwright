@@ -424,10 +424,6 @@ struct Opened {
     revision: AtomicU64,
 }
 
-#[allow(
-    dead_code,
-    reason = "the media, graphics, preview and export commands use the rest"
-)]
 impl ProjectHandle {
     /// The full path of the project's folder.
     pub fn folder(&self) -> &Path {
