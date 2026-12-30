@@ -17,6 +17,7 @@ import {
   asTheAppSees,
   attempts,
   bindPackets,
+  COUNTS_NETWORK,
   closeFully,
   HOSTILE_PAGE,
   LAST_WAY_OUT,
@@ -24,6 +25,7 @@ import {
   listen,
   missingSwitches,
   namesLookedUp,
+  networkCounts,
   openFrames,
   openPair,
   PICTURE,
@@ -173,7 +175,7 @@ async function open(
     executablePath: testContext().chromePath,
     args: [
       // Chrome logs the lookups that it makes itself, but not all that it leaves to the system.
-      ...[`--log-net-log=${log}`, "--enable-features=AsyncDns"],
+      ...[`--log-net-log=${log}`, `--enable-features=AsyncDns,${COUNTS_NETWORK}`],
       ...(isProtected
         ? kept
         : // Chrome itself keeps such a window from what is on this computer.
@@ -211,6 +213,9 @@ async function open(
   );
   const commands = (await page.evaluate("window.commands")) as string[];
   const isStillThere = page.url() === `${APP}/`;
+  const { requests, lookups } = await networkCounts(browser);
+  // Otherwise the other count would prove nothing.
+  expect(requests).toBeGreaterThan(0);
   await closeFully(browser);
   return {
     all: [...ports.map(({ name, host }) => `${name} to ${host}`), ...THINGS_TO_READ],
@@ -221,6 +226,7 @@ async function open(
     said: whatWasSaid(all, answers),
     commands: [...new Set([...commands, ...orders])].sort(),
     isStillThere,
+    lookups,
   };
 }
 
@@ -261,10 +267,11 @@ describe("a number that is free for connections and for packets", () => {
 });
 
 test("a graphic can reach nothing and read nothing", async () => {
-  const { through, asked, tried, commands, app, isStillThere } = await open(true);
+  const { through, asked, lookups, tried, commands, app, isStillThere } = await open(true);
   expect(through).toEqual([]);
   expect(app).toEqual([]);
   expect(asked).toEqual([]);
+  expect(lookups).toBe(0);
   expect(commands).toEqual([]);
   expect(isStillThere).toBe(true);
   // They did run.
@@ -274,9 +281,10 @@ test("a graphic can reach nothing and read nothing", async () => {
 
 // Otherwise the test above could pass because the attempts do not work.
 test("without protection the same graphic gets everywhere", async () => {
-  const { all, through, asked, commands, app, said } = await open(false);
+  const { all, through, asked, lookups, commands, app, said } = await open(false);
   expect(through.sort(), said).toEqual(all.sort());
   expect(asked, said).toEqual(WAYS_TO_ASK);
+  expect(lookups).toBeGreaterThanOrEqual(WAYS_TO_ASK.length);
   expect(commands).toEqual(["fetch", "invoke", "ipc", "webview"]);
   expect(app).toEqual(["ipc.localhost", "mwmedia.localhost", "tauri.localhost"]);
 });
@@ -310,8 +318,9 @@ describe("the way to the app's own pages and the user's media", () => {
 });
 
 test("only the switch for names keeps a graphic from having one looked up", async () => {
-  const { through, asked } = await open(true, { without: "--host-resolver-rules" });
+  const { through, asked, lookups } = await open(true, { without: "--host-resolver-rules" });
   expect(through).toEqual([]);
+  expect(lookups).toBeGreaterThan(0);
   expect(asked).toContain("webRtcTcp");
 });
 

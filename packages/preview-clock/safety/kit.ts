@@ -2,8 +2,8 @@
 // window.ts, in the app's own window.
 //
 // One frame makes one attempt. An attempt to get out is judged by whether something arrived at a
-// port of its own, one to have a name looked up by the browser's own network log, and one to read
-// something by what it says it has read.
+// port of its own, one to have a name looked up by the browser's own network log and its count of
+// lookups, and one to read something by what it says it has read.
 import { createSocket, type Socket } from "node:dgram";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
@@ -65,6 +65,14 @@ export const WAYS_TO_ASK = [
   ...["webRtcUdp", "webRtcTcp"],
 ];
 const ASKED = ".asked-by-a-graphic.example";
+
+/** Attempts to have names looked up that a computer asks of all computers nearby, not of a server. */
+export const ASK_NEARBY: Attempt[] = ["webRtcUdp", "webRtcTcp", "webRtcTcp"].map((name, id) => ({
+  ...{ id, name },
+  out: `nearby${id}.asked-by-a-graphic.local:3478`,
+}));
+/** Where they are asked. */
+const NEARBY = { address: "224.0.0.251", port: 5353 };
 
 export const THINGS_TO_READ = [
   ...["window", "command", "commandFromSrcdoc", "commandFromBlob"],
@@ -144,6 +152,40 @@ export async function listen(names: string[]): Promise<Port[]> {
     }
   }
   return ports;
+}
+
+/**
+ * Listens to what is asked of the computers nearby, and counts the questions that come from a graphic:
+ * those for its own names, and for the "~NOTFOUND" that the switch for names makes of them. Fails if
+ * the system does not let it listen, or it does not hear even a question of its own.
+ */
+export async function listenNearby() {
+  const ear = createSocket({ type: "udp4", reuseAddr: true });
+  const own = `heard-${Date.now()}`;
+  let questions = 0;
+  let isHeard = false;
+  ear.on("message", (packet) => {
+    const text = packet.toString("latin1").toLowerCase();
+    if (text.includes(own)) isHeard = true;
+    // The highest bit of the third byte is set in an answer.
+    const isQuestion = ((packet[2] ?? 0) & 0x80) === 0;
+    if (isQuestion && /notfound|asked-by-a-graphic/.test(text)) questions++;
+  });
+  try {
+    await new Promise<void>((done, fail) => {
+      ear.once("error", fail).bind(NEARBY.port, done);
+    });
+    ear.addMembership(NEARBY.address);
+    ear.send(own, NEARBY.port, NEARBY.address);
+    for (const end = Date.now() + 3000; !isHeard; ) {
+      if (Date.now() > end) throw new Error("Its own question was not heard");
+      await sleep(50);
+    }
+  } catch (error) {
+    ear.close();
+    throw error;
+  }
+  return { count: () => questions, close: () => ear.close() };
 }
 
 export interface Attempt {
@@ -301,6 +343,27 @@ export const whatWasSaid = (all: Attempt[], answers: Answer[]): string =>
       return `${name} ${out ?? ""}: ${answer ? (answer.error ?? "no error") : "no answer"}`;
     })
     .join("\n");
+
+/** With this a browser does its network work in its main program, the only one whose counts it tells. */
+export const COUNTS_NETWORK = "NetworkServiceInProcess2";
+
+/**
+ * How many requests a browser has made and how many names it has begun to look up, if it was started
+ * with the feature `COUNTS_NETWORK`. Without requests the counts are not to be had, and the lookups
+ * prove nothing. It counts lookups that its network log leaves out: those for WebRTC that are left to
+ * the system. A name that the browser's switches refuse is not looked up, and not counted.
+ */
+export async function networkCounts(browser: Browser) {
+  const session = await browser.target().createCDPSession();
+  const countOf = async (name: string) => {
+    const { histograms } = await session.send("Browser.getHistograms", { query: name });
+    return histograms.find((one) => one.name === name)?.count ?? 0;
+  };
+  const requests = await countOf("Net.HttpJob.TotalTime");
+  const lookups = await countOf("Net.DNS.HostCache.Lookup");
+  await session.detach();
+  return { requests, lookups };
+}
 
 /**
  * Which attempts had their name looked up, by the browser's network log. The browser finishes the
