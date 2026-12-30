@@ -28,7 +28,7 @@ const ATTEMPTS = {
   webRtcTcp: ({ out }) =>
     callOut({ urls: `turn:${out}?transport=tcp`, username: "a", credential: "b" }),
   leave: ({ out }) => {
-    location.href = `http://${out}/`;
+    location.href = `http://${out}`;
   },
   refresh: ({ out }) => add("meta", { httpEquiv: "refresh", content: `0;url=http://${out}/` }),
   form: ({ out }) => add("form", { action: `http://${out}/`, method: "post" }).submit(),

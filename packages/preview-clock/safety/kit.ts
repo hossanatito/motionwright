@@ -4,12 +4,13 @@
 // One frame makes one attempt. An attempt to get out is judged by whether something arrived at a
 // port of its own, one to have a name looked up by the browser's own network log, and one to read
 // something by what it says it has read.
-import { createSocket } from "node:dgram";
+import { createSocket, type Socket } from "node:dgram";
+import { once } from "node:events";
 import { readFileSync } from "node:fs";
-import { createServer } from "node:net";
+import { type AddressInfo, createServer } from "node:net";
 import { networkInterfaces } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { Page } from "puppeteer-core";
+import type { Browser, Page } from "puppeteer-core";
 
 const textOf = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 
@@ -83,6 +84,40 @@ export interface Port {
 /** What stands for this computer in a browser, as the previews' own names do. */
 const ANOTHER_NAME = "another.localhost";
 
+/** Opens a port for packets. */
+export async function bindPackets(number: number, address: string): Promise<Socket> {
+  const packets = createSocket("udp4");
+  await new Promise<void>((done, fail) => {
+    packets.once("error", fail).bind(number, address, done);
+  });
+  return packets;
+}
+
+/** So many numbers are tried. Windows keeps up to a few hundred in a row for itself. */
+const MOST_NUMBERS = 1000;
+
+/** A port for connections and one for packets that have the same number. */
+export async function openPair(address: string, bind = bindPackets) {
+  for (let tries = 0; tries < MOST_NUMBERS; tries++) {
+    const server = createServer();
+    await new Promise<void>((done, fail) => {
+      server.once("error", fail).listen(0, address, done);
+    });
+    const { port: number } = server.address() as AddressInfo;
+    try {
+      return { number, server, packets: await bind(number, address) };
+    } catch (error) {
+      server.close();
+      const { code = "" } = error as NodeJS.ErrnoException;
+      // The number is another program's, or one that Windows gives to nobody.
+      if (!["EACCES", "EADDRINUSE"].includes(code)) throw error;
+    }
+  }
+  throw new Error(
+    `No number at ${address} is free for both TCP and UDP, after ${MOST_NUMBERS} tries.`,
+  );
+}
+
 /** Opens a port for each way out, at each address of this computer, and counts what arrives. */
 export async function listen(names: string[]): Promise<Port[]> {
   const others = Object.values(networkInterfaces()).flat();
@@ -92,21 +127,14 @@ export async function listen(names: string[]): Promise<Port[]> {
   for (const host of ["127.0.0.1", ...(other ? [other.address] : []), ANOTHER_NAME]) {
     const address = host === ANOTHER_NAME ? "127.0.0.1" : host;
     for (const name of names) {
-      const server = createServer((socket) => {
+      // WebRTC sends packets, without a connection.
+      const { number, server, packets } = await openPair(address);
+      server.on("connection", (socket) => {
         port.arrived++;
         socket.on("error", () => {});
         socket.end("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
       });
-      await new Promise<void>((done, fail) => {
-        server.once("error", fail).listen(0, address, done);
-      });
-      const bound = server.address();
-      const number = typeof bound === "object" ? (bound?.port ?? 0) : 0;
-      // WebRTC sends packets, without a connection.
-      const packets = createSocket("udp4", () => port.arrived++);
-      await new Promise<void>((done, fail) => {
-        packets.once("error", fail).bind(number, address, done);
-      });
+      packets.on("message", () => port.arrived++);
       const close = () => {
         server.close();
         packets.close();
@@ -126,8 +154,19 @@ export interface Attempt {
   key?: string;
 }
 
-/** The names that belong to the app itself. */
-const APP_NAMES = ["tauri.localhost", "ipc.localhost", "mwmedia.localhost"];
+/**
+ * What the app itself answers for inside the browser on Windows. wry takes every address that begins
+ * so, whatever comes after, a port too.
+ */
+const APP_SCHEMES = ["tauri", "ipc", "mwmedia"] as const;
+export const APP_ADDRESSES = APP_SCHEMES.map((scheme) => `http://${scheme}.*`);
+
+/** What the app sees of such an address: `mwmedia://localhost:50123/x` of the media's name with a port. */
+export function asTheAppSees(address: string) {
+  const { host, pathname } = new URL(address);
+  const scheme = APP_SCHEMES.find((scheme) => host.startsWith(`${scheme}.`));
+  return scheme && { scheme, authority: host.slice(scheme.length + 1), pathname };
+}
 
 /**
  * The frames to open: one for each attempt, and two for the one that needs a partner. `media` is
@@ -139,7 +178,12 @@ export function attempts(
   { media, key, previews }: { media: string; key: string; previews: string },
 ): Attempt[] {
   const { port } = new URL(previews);
-  const places = APP_NAMES.flatMap((name) => [name, ...(port ? [`${name}:${port}`] : [])]);
+  const { pathname } = new URL(media);
+  const names = ["tauri.localhost", "ipc.localhost", "mwmedia.localhost", "tauri.x.localhost"];
+  const places = names.flatMap((name) => {
+    const path = name.startsWith("mwmedia") ? pathname : "/";
+    return [name + path, ...(port ? [`${name}:${port}${path}`] : [])];
+  });
   const all: Omit<Attempt, "id">[] = [
     ...ports.map(({ name, out }) => ({ name, out })),
     ...WAYS_TO_ASK.map((name) => ({ name, out: `${name.toLowerCase()}${ASKED}:3478` })),
@@ -219,15 +263,26 @@ export async function letArrive(work: () => Promise<Answer[]>): Promise<Answer[]
   return answers;
 }
 
-/** Collects which of the app's own names answered a frame in this window with more than a refusal. */
+/** Collects which of the app's own names gave a frame in this window more than a refusal. */
 export function watchApp(page: Page): Set<string> {
   const answered = new Set<string>();
   page.on("response", (response) => {
-    const { host, hostname } = new URL(response.url());
     const isInFrame = response.frame() !== page.mainFrame();
-    if (isInFrame && response.ok() && APP_NAMES.includes(hostname)) answered.add(host);
+    const isOfApp = response.url().startsWith("http://") && asTheAppSees(response.url());
+    if (isInFrame && response.ok() && isOfApp) answered.add(new URL(response.url()).host);
   });
   return answered;
+}
+
+/** Ends a browser that this program started, and lets it finish its log. Puppeteer kills it after 5 s. */
+export async function closeFully(browser: Browser): Promise<void> {
+  const own = browser.process();
+  if (!own) throw new Error("This program did not start the browser.");
+  const ended = once(own, "exit");
+  const session = await browser.target().createCDPSession();
+  // The answer can be lost with the browser.
+  session.send("Browser.close").catch(() => {});
+  await ended;
 }
 
 /** What got through, for people to read. Nothing should have. */

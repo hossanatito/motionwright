@@ -1,34 +1,23 @@
 // Starts a built MotionWright on Linux and shows its screens in Chrome, over its real commands.
 //
 // There the app's own window is WebKit, which is not what users have and shows no live graphics. So
-// that window is only a way to the app: every command and every event of the page in Chrome goes
-// through it. Chrome has the switches of the app's window on Windows, and loads the graphics from the
-// app's own server. What only WebView2 does is still left to the test on Windows.
+// that window is only a way to the app: the page in Chrome with its policy, every command, every event
+// and the user's media come through it. Chrome has the switches of the app's window on Windows, and
+// loads the graphics from the app's own server. What only WebView2 does is still left to the test on
+// Windows.
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { extname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
 import puppeteer, { type Browser, type Page, type Protocol } from "puppeteer-core";
-import { switchesFor } from "./kit.ts";
+import { APP_ADDRESSES, asTheAppSees, switchesFor } from "./kit.ts";
 
-const DESKTOP = fileURLToPath(new URL("../../../apps/desktop/", import.meta.url));
 const APP = "http://tauri.localhost";
-const MEDIA = "http://mwmedia.localhost";
 /** Where the window sends its orders on Windows. */
 const ORDERS = "http://ipc.localhost";
-/** The same on Linux, where Tauri has a scheme for each. */
-const [LINUX_APP, LINUX_MEDIA] = ["tauri://localhost", "mwmedia://localhost"];
-const TYPES: Record<string, string> = {
-  ".css": "text/css",
-  ".html": "text/html",
-  ".js": "text/javascript",
-  ".svg": "image/svg+xml",
-  ".woff2": "font/woff2",
-};
 const OPEN_LIMIT_MS = 60_000;
 const END_LIMIT_MS = 30_000;
 
@@ -37,7 +26,7 @@ interface Internals {
   transformCallback(callback: (event: unknown) => void): number;
 }
 type AppGlobals = { __TAURI_INTERNALS__: Internals; events: [number, unknown][] };
-interface MediaAnswer {
+interface Found {
   status: number;
   headers: [string, string][];
   body: string;
@@ -149,7 +138,7 @@ const keepEvents = (args: { event: string; target: object; handler: number }) =>
 /** Runs in the app's window. */
 const takeEvents = () => (window as unknown as AppGlobals).events?.splice(0) ?? [];
 /** Runs in the app's window. */
-const readMedia = async (url: string, range?: string): Promise<MediaAnswer> => {
+const read = async (url: string, range?: string): Promise<Found> => {
   const response = await fetch(url, { headers: range ? { range } : {} });
   const bytes = new Uint8Array(await response.arrayBuffer());
   let text = "";
@@ -192,15 +181,16 @@ const beTauri = (orders: string, key: string) => {
 
 /** On Windows the addresses of the user's files are written in another way. */
 const asOnWindows = <T>(value: T): T =>
-  JSON.parse(JSON.stringify(value ?? null).replaceAll(LINUX_MEDIA, MEDIA));
+  JSON.parse(JSON.stringify(value ?? null).replaceAll("mwmedia://", "http://mwmedia."));
 
 /** Passes an order on if it came with the key. */
 async function passOn(app: RealApp, key: string, request: Protocol.Network.Request) {
-  const answer = (status: number, value: unknown): MediaAnswer => ({
+  const answer = (status: number, value: unknown): Found => ({
     ...{ status, headers: [["content-type", "application/json"]] },
     body: Buffer.from(JSON.stringify(value ?? null)).toString("base64"),
   });
-  if (request.method !== "POST") return answer(200, null);
+  if (request.method === "OPTIONS") return answer(200, null);
+  if (request.method !== "POST") return answer(405, null);
   if (new Headers(request.headers).get("tauri-invoke-key") !== key) return answer(403, "No key.");
   const name = decodeURIComponent(new URL(request.url).pathname.slice(1));
   const args = JSON.parse(request.postData ?? "{}");
@@ -214,38 +204,20 @@ async function passOn(app: RealApp, key: string, request: Protocol.Network.Reque
 }
 
 /**
- * Gives every frame in Chrome what it would get inside the browser on Windows: the app's screens, with
- * the policy that they have in the app, the user's media, and the way for the orders.
+ * Gives every frame in Chrome what it would get inside the browser on Windows: the app's pages with
+ * their policy, the user's media, and the way for the orders. As there, all that begins with one of
+ * these names is asked of the app, whatever comes after.
  */
-async function answerInside(browser: Browser, app: RealApp, key: string, previewPort: number) {
-  const text = readFileSync(join(DESKTOP, "src-tauri/tauri.conf.json"), "utf8");
-  const parts = { ...JSON.parse(text).app.security.csp };
-  parts["frame-src"] = `http://*.localhost:${previewPort}`;
-  const policy = Object.entries(parts).map(([name, value]) => `${name} ${value}`);
-  const readScreen = (path: string): MediaAnswer => {
-    const file = path === "/" ? "/index.html" : path;
-    const headers: [string, string][] = [
-      ["content-type", TYPES[extname(file)] ?? "application/octet-stream"],
-      ["content-security-policy", policy.join("; ")],
-    ];
-    try {
-      const body = readFileSync(join(DESKTOP, "dist", file)).toString("base64");
-      return { status: 200, headers, body };
-    } catch {
-      return { status: 404, headers, body: "" };
-    }
-  };
+async function answerInside(browser: Browser, app: RealApp, key: string): Promise<void> {
   const session = await browser.target().createCDPSession();
   session.on("Fetch.requestPaused", async ({ requestId, request }) => {
-    const { origin, pathname } = new URL(request.url);
+    const { scheme, authority, pathname } = asTheAppSees(request.url) ?? {};
     const range = request.headers.Range ?? request.headers.range;
     try {
       const { status, headers, body } =
-        origin === APP
-          ? readScreen(decodeURIComponent(pathname))
-          : origin === ORDERS
-            ? await passOn(app, key, request)
-            : await app.run(readMedia, request.url.replace(MEDIA, LINUX_MEDIA), range);
+        scheme === "ipc"
+          ? await passOn(app, key, request)
+          : await app.run(read, `${scheme}://${authority}${pathname}`, range);
       const kept = headers.filter(([name]) => !name.startsWith("access-control-"));
       // Whoever may ask at all may read it, so only the policies are in the way.
       const open = ["origin", "headers"].map((what) => [`access-control-allow-${what}`, "*"]);
@@ -256,14 +228,17 @@ async function answerInside(browser: Browser, app: RealApp, key: string, preview
       const answer = { requestId, responseCode: status, responseHeaders, body };
       await session.send("Fetch.fulfillRequest", answer);
     } catch {
-      // The page or the app may be gone.
-      const failure = { requestId, errorReason: "Failed" } as const;
-      await session.send("Fetch.failRequest", failure).catch(() => {});
+      // The app refused, and then its window may not read the answer. Or one of the two is gone.
+      const refusal = { requestId, responseCode: 403 };
+      await session.send("Fetch.fulfillRequest", refusal).catch(() => {});
     }
   });
-  const patterns = [APP, MEDIA, ORDERS].map((place) => ({ urlPattern: `${place}/*` }));
+  const patterns = APP_ADDRESSES.map((urlPattern) => ({ urlPattern }));
   await session.send("Fetch.enable", { patterns });
 }
+
+/** Runs in the app's window. */
+const findStyle = () => document.querySelector<HTMLLinkElement>("link[rel=stylesheet]")?.href;
 
 /** The counterpart of `openApp` in real-window.ts. */
 export function openAppOnLinux(program: string, { netLog }: { netLog?: string } = {}) {
@@ -289,8 +264,11 @@ export function openAppOnLinux(program: string, { netLog }: { netLog?: string } 
     try {
       app = await startApp(program, home);
       const real = app;
-      // Its own screens would open the project too. What stays is a page without any.
-      await app.go(`${LINUX_APP}/${firstStyle()}`);
+      // Its own screens would open the project too. A style is a page without any, and without a
+      // policy, so it may ask the app for its pages.
+      const style = await app.run(findStyle);
+      if (!style) throw new Error("The app has no screens. Build them, and then the app.");
+      await app.go(style);
       const previewPort = Number(readFileSync(join(appData, "preview-port"), "utf8"));
       browser = await puppeteer.launch({
         executablePath: process.env.MW_CHROME_PATH,
@@ -300,7 +278,7 @@ export function openAppOnLinux(program: string, { netLog }: { netLog?: string } 
       const page = await browser.newPage();
       const key = randomUUID();
       await page.evaluateOnNewDocument(beTauri, ORDERS, key);
-      await answerInside(browser, app, key, previewPort);
+      await answerInside(browser, app, key);
       await page.goto(`${APP}/`);
       passingOn = (async () => {
         while (!isOver) {
@@ -330,12 +308,4 @@ export function openAppOnLinux(program: string, { netLog }: { netLog?: string } 
   }
 
   return { appData, command, withPage };
-}
-
-/** A style of the app's screens, by its path. */
-function firstStyle(): string {
-  const start = readFileSync(join(DESKTOP, "dist", "index.html"), "utf8");
-  const [, path] = /href="\/(assets\/[^"]+\.css)"/.exec(start) ?? [];
-  if (!path) throw new Error("Build the app's screens first.");
-  return path;
 }

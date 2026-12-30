@@ -2,7 +2,7 @@
 //! an address that Tauri does not trust, a policy that lets it load its own files and nothing
 //! else, and no file outside its own folder.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -29,6 +29,17 @@ use uuid::Uuid;
 const POLICY: &str = "default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval'; \
                       object-src 'none'; base-uri 'self'; form-action 'none'";
 
+/// How many hosts there are for previews. The window's policy names each one, so they are made at
+/// the start. A name in that policy that stood for any host would let a graphic's frame go to
+/// `tauri.localhost`, `mwmedia.localhost` and `ipc.localhost` at the previews' port, too: on Windows
+/// the app itself answers for these inside the browser, whatever the port.
+///
+/// Every change of a graphic makes a new preview, and `Previews` keeps 24 at most. So some 230 others
+/// come before a name is used again. While the user drags a slider that can be half a minute, and the
+/// old look may still be on the stage. So the stage takes that page away before it loads another from
+/// the same host, and gives its process a second to end. The policy has 14 KB with the names.
+const NAMES: usize = 256;
+
 /// How much of a file is read at once.
 const CHUNK: usize = 256 * 1024;
 
@@ -38,8 +49,22 @@ pub struct PreviewServer {
     port: Result<u16, io::ErrorKind>,
     /// The file that keeps the port for the next start.
     last: Option<PathBuf>,
-    /// The folder of each preview, by the random name that its host has.
-    folders: Mutex<HashMap<String, PathBuf>>,
+    hosts: Mutex<Hosts>,
+}
+
+/// The random names that the hosts of previews have, each in one of the two.
+#[derive(Default)]
+struct Hosts {
+    /// The one that was given up longest ago comes first.
+    free: VecDeque<String>,
+    used: HashMap<String, Served>,
+}
+
+#[derive(Clone)]
+struct Served {
+    /// What the path begins with. A host comes back one day, and an old address must not.
+    key: String,
+    folder: PathBuf,
 }
 
 /// Where a preview is served, for as long as this exists.
@@ -51,7 +76,9 @@ pub struct Address {
 
 impl Drop for Address {
     fn drop(&mut self) {
-        self.server.lock().remove(&self.name);
+        let mut hosts = self.server.lock();
+        hosts.used.remove(&self.name);
+        hosts.free.push_back(std::mem::take(&mut self.name));
     }
 }
 
@@ -88,12 +115,15 @@ impl PreviewServer {
             Ok((port, listener)) => (Ok(port), Some(listener)),
             Err(error) => (Err(error.kind()), None),
         };
-        let folders = Mutex::default();
+        let mut hosts = Hosts::default();
+        if port.is_ok() {
+            hosts.free.extend((0..NAMES).map(|_| random()));
+        }
         let last = last.map(Path::to_owned);
         let server = PreviewServer {
             port,
             last,
-            folders,
+            hosts: Mutex::new(hosts),
         };
         (Arc::new(server), listener)
     }
@@ -136,33 +166,41 @@ impl PreviewServer {
         self.port.is_ok()
     }
 
-    /// The previews' addresses, for the window's policy: such as `http://*.localhost:50123`.
+    /// The hosts that previews can have, one after the other, for the window's policy.
     fn frames(&self) -> Option<String> {
         let port = self.port.ok()?;
-        Some(format!("http://*.localhost:{port}"))
+        let hosts = self.lock();
+        let names = hosts.free.iter().chain(hosts.used.keys());
+        let frames: Vec<_> = names.map(|name| address_of(name, port)).collect();
+        Some(frames.join(" "))
     }
 
-    /// Serves the files of a folder, and nothing else, under a name that nobody can guess.
+    /// Serves the files of a folder, and nothing else, at an address that nobody can guess.
     /// `entry` is the page in it, with `/` between its parts. The error is for the log.
     ///
     /// The name is that of a host, so each preview is a site of its own and the browser gives it a
     /// process of its own. One that never ends drawing then stops no other. The browser finds the
-    /// host without looking anything up, by a rule in `browser-args.json`.
+    /// host without looking anything up, by a rule in `browser-args.json`. That rule is for any name
+    /// at our port: the browser of the last run has to get the same arguments (see `new`), and this
+    /// server refuses the other names.
     pub fn open(self: &Arc<Self>, folder: &Path, entry: &str) -> Result<Address, &'static str> {
         let port = self.port.map_err(|_| "the preview server has no port")?;
         let folder = fs::canonicalize(folder).map_err(|_| "the preview's folder is not there")?;
         find(&folder, &encoded(entry)).ok_or("the preview's page is not there")?;
-        let name = Uuid::new_v4().simple().to_string();
-        self.lock().insert(name.clone(), folder);
+        let key = random();
+        let mut hosts = self.lock();
+        let name = hosts.free.pop_front().ok_or("all hosts are in use")?;
+        let url = format!("{}/{key}/{}", address_of(&name, port), encoded(entry));
+        hosts.used.insert(name.clone(), Served { key, folder });
         Ok(Address {
-            url: format!("http://{name}.localhost:{port}/{}", encoded(entry)),
+            url,
             name,
             server: self.clone(),
         })
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, PathBuf>> {
-        self.folders.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> std::sync::MutexGuard<'_, Hosts> {
+        self.hosts.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Answers requests for as long as the app runs.
@@ -219,27 +257,37 @@ impl PreviewServer {
     async fn find(&self, request: &Request<Incoming>) -> Result<Found, StatusCode> {
         // A page elsewhere can give its own name this computer's address, and the app itself has
         // names under `localhost`.
-        let folder = self.folder_of(request.headers());
-        let folder = folder.ok_or(StatusCode::FORBIDDEN)?;
+        let served = self.served_at(request.headers());
+        let Served { key, folder } = served.ok_or(StatusCode::FORBIDDEN)?;
+        let path = request.uri().path().strip_prefix('/');
+        let path = path.and_then(|path| path.strip_prefix(&key)?.strip_prefix('/'));
+        let path = path.ok_or(StatusCode::FORBIDDEN)?.to_owned();
         if ![Method::GET, Method::HEAD].contains(request.method()) {
             return Err(StatusCode::METHOD_NOT_ALLOWED);
         }
-        let path = request.uri().path().strip_prefix('/');
-        let path = path.ok_or(StatusCode::NOT_FOUND)?.to_owned();
         let found = tokio::task::spawn_blocking(move || find(&folder, &path)).await;
         found.ok().flatten().ok_or(StatusCode::NOT_FOUND)
     }
 
-    /// The folder of the preview whose whole host this is, name and port. No other host counts.
-    fn folder_of(&self, headers: &HeaderMap) -> Option<PathBuf> {
+    /// The preview whose whole host this is, name and port. No other host counts.
+    fn served_at(&self, headers: &HeaderMap) -> Option<Served> {
         let mut hosts = headers.get_all(header::HOST).iter();
         let host = hosts.next()?.to_str().ok()?;
         if hosts.next().is_some() {
             return None;
         }
         let name = host.strip_suffix(&format!(".localhost:{}", self.port.ok()?))?;
-        self.lock().get(name).cloned()
+        self.lock().used.get(name).cloned()
     }
+}
+
+/// 122 of its bits are random.
+fn random() -> String {
+    Uuid::new_v4().simple().to_string()
+}
+
+fn address_of(name: &str, port: u16) -> String {
+    format!("http://{name}.localhost:{port}")
 }
 
 /// What the window's browser is started with. wry's own arguments are among them, because it leaves
@@ -558,6 +606,8 @@ impl Body for FileBody {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use tempfile::TempDir;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
@@ -625,7 +675,14 @@ mod tests {
         }
 
         async fn get(&self, path: &str) -> Answer {
-            self.ask("GET", &format!("/{path}"), "").await
+            self.ask("GET", &format!("{}{path}", self.place()), "")
+                .await
+        }
+
+        /// Where the preview's folder is at its host, with a slash at both ends.
+        fn place(&self) -> &str {
+            let (_, path) = parts(&self.address.url);
+            path.strip_suffix("index.html").unwrap()
         }
 
         async fn get_url(&self, url: &str) -> Answer {
@@ -695,8 +752,23 @@ mod tests {
         let mut closed_off = config.clone();
         server.close_off(&mut closed_off, false);
         let security = serde_json::to_value(&closed_off.app.security).unwrap();
-        let frames = format!("http://*.localhost:{port}");
-        assert_eq!(security["csp"]["frame-src"], frames.as_str());
+        let frames = security["csp"]["frame-src"].as_str().unwrap();
+        let frames: HashSet<_> = frames.split(' ').collect();
+        assert_eq!(frames.len(), NAMES);
+        for frame in &frames {
+            // No name stands for others, and none can begin with one of the app's own.
+            let name = frame.strip_prefix("http://").unwrap();
+            let name = name.strip_suffix(&format!(".localhost:{port}")).unwrap();
+            assert_eq!(name.len(), 32);
+            assert!(name.bytes().all(|letter| letter.is_ascii_hexdigit()));
+        }
+        let folder = tempfile::tempdir().unwrap();
+        fs::write(folder.path().join("index.html"), "").unwrap();
+        for _ in 0..3 {
+            let address = server.open(folder.path(), "index.html").unwrap();
+            let (host, _) = parts(&address.url);
+            assert!(frames.contains(format!("http://{host}").as_str()));
+        }
         assert_eq!(security["csp"]["default-src"], "'self'");
 
         let args = closed_off.app.windows[0]
@@ -788,7 +860,8 @@ mod tests {
         let font = test.get("my%20fonts/%C3%9F%20100%25.woff2").await;
         assert_eq!((font.status, font.body), (200, b"font".to_vec()));
 
-        let head = test.ask("HEAD", "/index.html", "").await;
+        let (_, path) = parts(&test.address.url);
+        let head = test.ask("HEAD", path, "").await;
         assert_eq!((head.status, head.body.len()), (200, 0));
         assert!(head.headers.contains("content-length: 12"));
     }
@@ -815,11 +888,61 @@ mod tests {
         for address in [&test.address, &other] {
             let (host, path) = parts(&address.url);
             let name = host.strip_suffix(&format!(".localhost:{port}")).unwrap();
-            // 122 of its bits are random.
-            assert!(Uuid::try_parse(name).unwrap().get_version_num() == 4);
-            assert_eq!(path, "/index.html");
+            let key = path.strip_prefix('/').unwrap();
+            let key = key.strip_suffix("/index.html").unwrap();
+            for random in [name, key] {
+                assert_eq!(Uuid::try_parse(random).unwrap().get_version_num(), 4);
+            }
         }
-        assert_ne!(parts(&other.url).0, parts(&test.address.url).0);
+        let (one, two) = (parts(&other.url), parts(&test.address.url));
+        assert_ne!(one.0, two.0);
+        assert_ne!(one.1, two.1);
+    }
+
+    /// The process of a preview that is gone can go on for a while, and a new one at the same host
+    /// would get into it.
+    #[tokio::test]
+    async fn a_name_comes_back_only_when_all_others_were_used_after_it() {
+        let test = start().await;
+        let root = test.folder.path().join("preview");
+        let open = || test.server.open(&root, "index.html");
+        let host_of = |address: &Address| parts(&address.url).0.to_owned();
+        let own = host_of(&test.address);
+        let mut dropped = Vec::new();
+        let mut last = String::new();
+        // One of the names is in use all the time.
+        for _ in 1..NAMES {
+            let address = open().unwrap();
+            dropped.push(host_of(&address));
+            if last.is_empty() {
+                last = address.url.clone();
+            }
+        }
+        let all: HashSet<_> = dropped.iter().collect();
+        assert_eq!(all.len(), NAMES - 1);
+        assert!(!all.contains(&own));
+
+        let again: Vec<_> = (0..3).map(|_| open().unwrap()).collect();
+        let hosts: Vec<_> = again.iter().map(host_of).collect();
+        assert_eq!(hosts, dropped[..3]);
+        // The old address is not valid again, although its host is.
+        assert_ne!(again[0].url, last);
+        let old = test.get_url(&last).await;
+        assert_eq!((old.status, old.body.len()), (403, 0));
+        assert_eq!(test.get_url(&again[0].url).await.status, 200);
+        assert_eq!(test.get("index.html").await.status, 200);
+    }
+
+    #[tokio::test]
+    async fn there_are_no_more_previews_at_once_than_names() {
+        let test = start().await;
+        let root = test.folder.path().join("preview");
+        let open = || test.server.open(&root, "index.html");
+        let mut all: Vec<_> = (1..NAMES).map(|_| open().unwrap()).collect();
+        assert!(open().is_err());
+        assert_eq!(test.get("index.html").await.status, 200);
+        all.pop();
+        assert!(open().is_ok());
     }
 
     #[tokio::test]
@@ -852,7 +975,10 @@ mod tests {
             format!("{name}.example.com:{port}"),
             format!("{}.localhost:{port}", &name[1..]),
             format!(".localhost:{port}"),
+            format!("{}.localhost:{port}", name.to_uppercase()),
+            format!("{name}.LOCALHOST:{port}"),
         ];
+        assert_ne!(name, name.to_uppercase());
         let mut lines: Vec<_> = hosts
             .iter()
             .map(|host| format!("Host: {host}\r\n"))
@@ -869,14 +995,31 @@ mod tests {
                 assert!(answer.headers.contains(policy));
             }
         }
+        for hosts in ["", "Host: example.com\r\n"] {
+            let request = format!("GET {path} HTTP/1.0\r\n{hosts}\r\n");
+            let answer = test.send(&request).await;
+            assert_eq!((answer.status, answer.body.len()), (403, 0));
+        }
         // An address in the request's first line has no say, even if it is right.
         let full = format!("http://{own}{path}");
         let answer = test.get_from("Host: example.com\r\n", &full).await;
         assert_eq!((answer.status, answer.body.len()), (403, 0));
-        for path in ["/", "//", "*", &format!("/{name}{path}")] {
+        // The right host without the right path.
+        let key = test.place().trim_matches('/');
+        for path in [
+            "/",
+            "//",
+            "*",
+            "/index.html",
+            "//index.html",
+            &format!("/{key}"),
+            &format!("//{key}/index.html"),
+            &format!("/{}/index.html", key.to_uppercase()),
+            &format!("/{guess}/index.html"),
+            &format!("/{name}{path}"),
+        ] {
             let answer = test.ask("GET", path, "").await;
-            assert!([400, 404].contains(&answer.status), "{path}");
-            assert!(answer.body.is_empty());
+            assert_eq!((answer.status, answer.body.len()), (403, 0), "{path}");
         }
         for method in ["POST", "PUT", "DELETE", "OPTIONS"] {
             assert_eq!(test.ask(method, path, "").await.status, 405);
@@ -893,8 +1036,13 @@ mod tests {
         assert_eq!(test.get_url(&other.url).await.body, b"own");
         let answer = test.get("own.html").await;
         assert_eq!((answer.status, answer.body.len()), (404, 0));
-        let (name, _) = parts(&other.url).0.split_once('.').unwrap();
-        assert_eq!(test.get(&format!("{name}/own.html")).await.status, 404);
+        // Neither half of its address is of use with the half of another.
+        let (host, path) = parts(&other.url);
+        let (own_host, own_path) = parts(&test.address.url);
+        for (host, path) in [(own_host, path), (host, own_path)] {
+            let answer = test.get_from(&format!("Host: {host}\r\n"), path).await;
+            assert_eq!((answer.status, answer.body.len()), (403, 0));
+        }
     }
 
     #[tokio::test]
@@ -1014,7 +1162,7 @@ mod tests {
         let test = start().await;
         let bytes: Vec<u8> = (0..1_000_000_u32).map(|n| (n % 251) as u8).collect();
         fs::write(test.folder.path().join("preview").join("a.mp4"), &bytes).unwrap();
-        let path = "/a.mp4";
+        let path = &format!("{}a.mp4", test.place());
         assert_eq!(test.get("a.mp4").await.body, bytes);
         for (range, start, end) in [
             ("0-99", 0, 100),
@@ -1056,6 +1204,6 @@ mod tests {
                 .open(&folder.path().join("gone"), "index.html")
                 .is_err()
         );
-        assert!(server.lock().is_empty());
+        assert!(server.lock().used.is_empty());
     }
 }

@@ -39,7 +39,7 @@ export async function findLicences({ here, inputs, runtime }) {
     const { name, version, license, author } = await readPackage(folder);
     // The app's own.
     if (name.startsWith("@motionwright/")) continue;
-    found.push({ name, version, license, text: await licenceText(folder, license, author) });
+    found.push({ name, version, license, ...(await licenceText(folder, license, author)) });
   }
 
   const versionOf = (name) => found.find((entry) => entry.name === name)?.version;
@@ -71,7 +71,7 @@ export async function findLicences({ here, inputs, runtime }) {
     const text = await licenceText(folder, license, author);
     // Only PostCSS says which version it is.
     const version = seen[1] ?? `as in @hyperframes/core ${IN_HYPERFRAMES.version}`;
-    found.push({ name, version, license, inside: "@hyperframes/core", text });
+    found.push({ name, version, license, inside: "@hyperframes/core", ...text });
   }
   return found.sort((a, b) => a.name.localeCompare(b.name, "en"));
 }
@@ -137,12 +137,13 @@ async function readPackage(folder) {
 
 async function licenceText(folder, license, author) {
   const file = (await readdir(folder)).find((name) => /^licen[cs]e/i.test(name));
-  if (file) return (await readFile(join(folder, file), "utf8")).trim();
-  // Google's packages name the licence and leave out its text.
+  if (file) return { text: (await readFile(join(folder, file), "utf8")).trim() };
+  // Google's packages name the licence and leave out its text. What is put together here is marked,
+  // so that the app's notices use the text of the project itself.
   if (license !== "Apache-2.0") throw new Error(`No licence found in ${folder}`);
   const apache = await readFile(new URL("../../LICENSE", import.meta.url), "utf8");
   const [terms] = apache.split(/\n\s*APPENDIX/);
-  return `Copyright ${author?.name ?? author}\n\n${terms.trim()}`;
+  return { text: `Copyright ${author?.name ?? author}\n\n${terms.trim()}`, composed: true };
 }
 
 /** The comments in a file that give a licence. */

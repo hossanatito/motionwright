@@ -58,7 +58,7 @@ jobs:
           $install = Start-Process $installer -ArgumentList '/S', "/D=$folder" -Wait -PassThru
           if ($install.ExitCode -ne 0) { throw "The installer ended with $($install.ExitCode)." }
           Get-ChildItem $folder -Recurse | Select-Object Length, FullName | Format-Table -AutoSize
-          foreach ($file in 'MotionWright.exe', 'LICENSE.txt', 'runtime\node.exe', 'runtime\node-LICENSE.txt', 'runtime\helper.mjs') {
+          foreach ($file in 'MotionWright.exe', 'LICENSE.txt', 'runtime\node.exe', 'runtime\node-LICENSE.txt', 'runtime\helper.mjs', 'runtime\THIRD-PARTY-NOTICES.txt') {
             if (-not (Test-Path "$folder\$file")) { throw "The installer left out $file." }
           }
           "INSTALLED_APP=$folder\MotionWright.exe" >> $env:GITHUB_ENV
