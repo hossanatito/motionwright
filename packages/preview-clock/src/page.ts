@@ -88,7 +88,8 @@ export class GraphicPage {
     // It was not on the screen until now, so its time starts anew.
     if (isSeen && !this.#isSeen) this.#restart(now);
     this.#isSeen = isSeen;
-    this.element.style.opacity = isSeen && isChosen ? "1" : "0";
+    // One that is loaded once more stays chosen, and draws its first frame before the right one.
+    this.element.style.opacity = isSeen && isChosen && this.isFlowing ? "1" : "0";
   }
 
   #load(): void {
@@ -108,7 +109,7 @@ export class GraphicPage {
       onReady: (length) => {
         this.#length = length;
         this.#said = undefined;
-        this.#shown = undefined;
+        this.#empty();
         this.#waitingSince = this.#asked === undefined ? undefined : performance.now();
         onChange();
       },
@@ -139,7 +140,8 @@ export class GraphicPage {
   /**
    * Gives the page up if it owes an answer for too long, also if it is only near the playhead: one that
    * never ends drawing keeps a part of the processor busy. The first time it is loaded once more, in case
-   * the computer held it up. Call it only while the window is drawn.
+   * the computer held it up. All pages of its address have one process, so they go and come back together.
+   * Call it only while the window is drawn.
    */
   check(now: number): void {
     if (this.#isInTheWay(now)) {
@@ -149,20 +151,31 @@ export class GraphicPage {
     }
     const reason = this.#lateness(now);
     if (reason === undefined) return;
-    if (this.#around.stopped.mayTryAgain(this.url, now)) {
-      this.#unload(reason);
-      this.#around.onChange();
+    const { hosts, stopped, onChange } = this.#around;
+    if (stopped.mayTryAgain(this.url, now)) {
+      for (const page of hosts.allLike(this)) page.loadAgain(reason);
+      onChange();
       return;
     }
-    this.#unload();
-    this.#giveUp(reason);
+    hosts.spoil(this.url, this.url);
+    this.#stopAll(reason);
   }
 
-  #giveUp(reason: string): void {
-    this.#around.hosts.spoil(this.url, this.url);
+  /** Those that are not loaded yet wait until the others are gone, and those on their way out stay away. */
+  loadAgain(reason: string): void {
+    if (this.#loaded) this.#unload(reason);
+  }
+
+  #stopAll(reason: string): void {
+    const { hosts, stopped, onChange } = this.#around;
+    stopped.add(this.url, reason);
+    for (const page of hosts.allLike(this)) page.giveUp(reason);
+    onChange();
+  }
+
+  giveUp(reason: string): void {
+    this.#unload();
     this.#end = reason;
-    this.#around.stopped.add(this.url, reason);
-    this.#around.onChange();
   }
 
   giveWay(): void {
@@ -174,7 +187,7 @@ export class GraphicPage {
   #unload(firstEnd?: string): void {
     clearTimeout(this.#wait);
     this.#firstEnd = firstEnd;
-    this.#shown = undefined;
+    this.#empty();
     if (this.isLeaving) return;
     const { hosts, refresh } = this.#around;
     if (!this.#loaded) {
@@ -188,11 +201,12 @@ export class GraphicPage {
     const isWell = this.#length !== undefined && this.#waitingSince === undefined;
     leave(frame, refresh.slowness, (isEmpty) => {
       this.isLeaving = false;
+      if (!isEmpty) hosts.spoil(this.url);
       hosts.left(this, performance.now(), isWell);
-      if (this.#firstEnd !== undefined && isEmpty) this.#tryAgain();
-      // Without an empty page its process may go on, and would get the new page, too.
-      else if (this.#firstEnd !== undefined) this.#giveUp(this.#firstEnd);
-      else if (!isEmpty) hosts.spoil(this.url);
+      if (this.#firstEnd === undefined) return;
+      if (isEmpty) this.#tryAgain();
+      // Its process may go on, and would get the new page, too.
+      else this.#stopAll(this.#firstEnd);
     });
   }
 
@@ -201,9 +215,14 @@ export class GraphicPage {
     this.#waitingSince = undefined;
     this.#said = undefined;
     this.#hasSpoken = false;
-    this.#emptySince = performance.now();
     this.#around.hosts.take(this);
     this.#loadInTurn();
+  }
+
+  /** Nothing of it is on the screen from now on. */
+  #empty(): void {
+    if (this.isFlowing) this.#emptySince = performance.now();
+    this.#shown = undefined;
   }
 
   /** It has not been given up, so it has a process or will have one. */

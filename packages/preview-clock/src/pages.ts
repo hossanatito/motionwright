@@ -82,6 +82,10 @@ interface HostedPage {
   readonly isLeaving: boolean;
   /** Takes its frame away for good. */
   giveWay(): void;
+  /** The same, and says why. */
+  giveUp(reason: string): void;
+  /** Takes its frame away, and loads it once more. */
+  loadAgain(reason: string): void;
 }
 
 interface Host {
@@ -123,6 +127,12 @@ export class Hosts {
       for (const other of [...here.pages]) if (other.url !== page.url) other.giveWay();
     }
     here.pages.add(page);
+  }
+
+  /** A page and the others of its address. They share a process: if one hangs, so do all. */
+  allLike(page: HostedPage): Set<HostedPage> {
+    const here = this.#hosts.get(new URL(page.url).host);
+    return new Set([page, ...(here?.url === page.url ? here.pages : [])]);
   }
 
   /** How long a page has to wait before it is loaded. Then ask again, until it is 0. */

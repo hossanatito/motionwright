@@ -158,17 +158,20 @@ export async function makePage(
   addEventListener("message", ({ data }) => {
     for (const end = performance.now() + (data?.nap ?? 0); performance.now() < end; );
   });
-  followHost({
-    length: ${look.seconds * look.framesPerSecond},
-    showFrame(frame) {
-      while (frame >= ${loopsFrom});
-      squares.forEach((square, index) => {
-        const isWhite = index === 0 || (index <= ${BITS} && (frame >> (${BITS} - index)) & 1);
-        square.style.background = isWhite ? "#fff" : "#000";
-      });
-      box.style.transform = "translateX(" + (frame % 300) * ${look.width / 400} + "px)";
-    },
-  });
+  const showFrame = (frame) => {
+    while (frame >= ${loopsFrom});
+    squares.forEach((square, index) => {
+      const isWhite = index === 0 || (index <= ${BITS} && (frame >> (${BITS} - index)) & 1);
+      square.style.background = isWhite ? "#fff" : "#000";
+    });
+    box.style.transform = "translateX(" + (frame % 300) * ${look.width / 400} + "px)";
+  };
+  // It has its first frame on its page while it waits for a picture.
+  if (location.search === "?late") {
+    showFrame(0);
+    await new Promise((done) => setTimeout(done, 1500));
+  }
+  followHost({ length: ${look.seconds * look.framesPerSecond}, showFrame });
 </script>`;
   await writeFile(join(folder, "index.html"), html);
 }

@@ -230,11 +230,17 @@ export class GraphicLayer implements Layer {
     this.#answer = () => {
       const { liveUrl, ...rest } = answer();
       const mayBeLive = this.mayBeLive && canLeave();
-      const isUsable = liveUrl !== undefined && mayBeLive && !shared.hosts.isSpoilt(liveUrl);
+      const isUsable = liveUrl !== undefined && mayBeLive && !this.#isBarred(liveUrl);
       return isUsable ? { ...rest, liveUrl } : rest;
     };
     this.#shared = shared;
     this.#isLive = isLive;
+  }
+
+  /** Whether no page may be there. One that has stopped is not loaded, but says why. */
+  #isBarred(url: string): boolean {
+    const { hosts, stopped } = this.#shared;
+    return hosts.isSpoilt(url) && stopped.reasonOf(url) === undefined;
   }
 
   get hasPage(): boolean {
@@ -335,7 +341,7 @@ export class GraphicLayer implements Layer {
   #collect(now: number): void {
     const { key, liveUrl, renderedUrl } = this.#answer();
     for (const one of this.#pictures) {
-      if (one.page && (!this.mayBeLive || this.#shared.hosts.isSpoilt(one.url))) this.#drop(one);
+      if (one.page && (!this.mayBeLive || this.#isBarred(one.url))) this.#drop(one);
     }
     if (key === undefined) return;
     const has = (url: string) => this.#pictures.some((one) => one.key === key && one.url === url);
