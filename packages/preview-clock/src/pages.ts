@@ -47,7 +47,8 @@ export class StoppedPages {
 
 /**
  * A page that hung keeps the process of its host for a moment after its frame is gone, and the browser
- * would load the next page of that host into it. In Chrome a second is enough.
+ * would load the next page of that host into it. Chrome needed between 0.5 and 0.7 seconds to end one
+ * that hung. WebView2 has not been measured, so do not make this shorter.
  */
 const REST_MS = 1000;
 
