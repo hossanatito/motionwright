@@ -137,6 +137,8 @@ export function useScene() {
   }, 60_000);
   /** A stage without a project. */
   const open = async (trouble?: Trouble, args?: string[]) => {
+    await opened?.close();
+    opened = undefined;
     const own = await openStage(folder, look, { trouble, args });
     opened = own;
     return {

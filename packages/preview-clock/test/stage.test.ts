@@ -743,19 +743,16 @@ describe("what cannot be shown", () => {
 
 describe("footage that stands still while it should play", () => {
   /** Plays, and holds the video still for so long behind the stage's back. */
-  async function openToStop() {
+  async function stop(ms: number) {
     const { run, untilSeen, untilSoundIsThere, heardFrom } = await openAll();
     await run((preview) => preview.record());
+    await untilSeen(0, "field.mp4");
     await untilSoundIsThere();
-    return async (ms: number) => {
-      await run((preview) => preview.stage.seek(0));
-      await untilSeen(0, "field.mp4");
-      await run((preview) => preview.stage.play());
-      await run((preview) => preview.watch(1200));
-      await run((preview, ms) => preview.hold("field.mp4", ms), ms);
-      const samples = await run((preview) => preview.watch(6500));
-      return { samples, seconds: await heardFrom(0) };
-    };
+    await run((preview) => preview.stage.play());
+    await run((preview) => preview.watch(1200));
+    await run((preview, ms) => preview.hold("field.mp4", ms), ms);
+    const samples = await run((preview) => preview.watch(6500));
+    return { samples, seconds: await heardFrom(0) };
   }
   /** At a quarter of a core 3 to 9% are lost, and it is late now and then. A computer that keeps up loses none. */
   const SLOW_SHARE_AFTER_A_STOP = 0.02;
@@ -768,7 +765,6 @@ describe("footage that stands still while it should play", () => {
     async (ms) => {
       // That the rule brings it back is proved on a clock of its own in `steering.test.ts`. Here the
       // computer has to keep up all along: one that is starved on the way takes longer.
-      const stop = await openToStop();
       let { samples, seconds } = await stop(ms);
       // This goes by what was measured on every computer. What is asked for in the end is up to `keptUp`.
       for (let again = 0; again < 2 && slowShare(samples) >= SLOW_SHARE_AFTER_A_STOP; again++) {
