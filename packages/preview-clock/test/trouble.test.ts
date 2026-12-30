@@ -561,8 +561,10 @@ describe("a graphic that never ends drawing", () => {
     );
     await untilSeen(0, "loops/index.html");
     await run((preview) => preview.stage.seek(90));
-    await untilSeen(90, "loops/index.html");
     await until("both", () => document.querySelectorAll("#stage iframe").length === 2);
+    // Both have the same name, so only a photograph tells which frame is on the screen.
+    const seen = () => opened.photograph(ROWS["loops/index.html"] ?? 0);
+    await expect.poll(seen, { timeout: 30_000 }).toEqual([90]);
     await run((preview) => preview.watchFor(500));
     const asked = Date.now();
     await run((preview) => preview.stage.seek(120));

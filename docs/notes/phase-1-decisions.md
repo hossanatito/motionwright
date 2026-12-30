@@ -71,6 +71,8 @@ Nothing here loses work in normal use.
 - Starting the app again within a fifth of a second after closing it does nothing. The same goes for a second start while "could not open its window" is on the screen.
 - "Already open in another window" can come up right after closing without saving, if the disk is slow.
 - A live graphic that is held up twice within five minutes stops until it is changed or its finished picture is there.
+- The same graphic in two clips goes and comes back as one. If only one of them never finishes drawing, the other is stopped with it. If the clip that hangs is deleted while it is being taken away, the other can wait for its finished picture.
+- When a live graphic is loaded, its first frame can be seen for one refresh of the screen before the right one, above all if a picture in it comes late.
 - If the project's drive hangs, closing without saving waits for it. If neither a new project nor the old one can be opened, the window does not say so.
 - Notes about a project's faults are there only while it is open.
 - On Linux an FFmpeg can stay behind if the app is ended by force. The app's own window on Linux showed no live graphics. Linux is not a goal of Phase 1.
