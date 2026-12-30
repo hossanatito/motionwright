@@ -73,6 +73,8 @@ Nothing here loses work in normal use.
 - A live graphic that is held up twice within five minutes stops until it is changed or its finished picture is there.
 - The same graphic in two clips goes and comes back as one. If only one of them never finishes drawing, the other is stopped with it. If the clip that hangs is deleted while it is being taken away, the other can wait for its finished picture.
 - When a live graphic is loaded, its first frame can be seen for one refresh of the screen before the right one, above all if a picture in it comes late.
+- A live graphic loads itself again, up to four times in two seconds, if one of MotionWright's own files in it does not come. If its first page itself does not come, nothing notices for up to 100 seconds. Once it has said that the computer is too busy, it is not tried again until it changes or its finished picture is there.
+- A live graphic that tells of a problem before it is ready, and then hangs, is not stopped. It can keep part of the processor busy until it leaves the preview.
 - If the project's drive hangs, closing without saving waits for it. If neither a new project nor the old one can be opened, the window does not say so.
 - Notes about a project's faults are there only while it is open.
 - On Linux an FFmpeg can stay behind if the app is ended by force. The app's own window on Linux showed no live graphics. Linux is not a goal of Phase 1.
