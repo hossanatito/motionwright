@@ -15,7 +15,7 @@ use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::disk::{Disk, RealDisk, is_there, patiently, replace_file, sentence};
+use crate::disk::{Disk, RealDisk, disk_fault, is_there, patiently, replace_file, sentence};
 use crate::journal::{ChangedFile, Entry, Journal, fingerprint};
 use crate::lock::FileLock;
 use crate::problems::{Unusable, find_problems};
@@ -45,12 +45,47 @@ pub enum OpenError {
     NoProject,
     #[error("This project is already open in another window.")]
     AlreadyOpen,
-    #[error(transparent)]
-    Load(#[from] LoadError),
+    /// `name` is that of the project's folder. What the project is called stands in the file.
+    #[error("{}", cannot_load(.name, .error))]
+    Load {
+        name: String,
+        #[source]
+        error: LoadError,
+    },
     #[error("The project could not be opened. {}", sentence(.0))]
     Disk(#[from] io::Error),
     #[error("The project could not be made. {}", sentence(.0))]
     NotMade(#[source] io::Error),
+}
+
+impl OpenError {
+    pub(crate) fn load(folder: &Path, error: LoadError) -> Self {
+        let name = folder.file_name().unwrap_or_default();
+        let name = name.to_string_lossy().into_owned();
+        Self::Load { name, error }
+    }
+
+    /// Our own words and numbers, and the names of files: nothing that is in them.
+    pub fn for_log(&self) -> String {
+        match self {
+            Self::Load { error, .. } => format!("{PROJECT_FILE}: {error}"),
+            Self::Disk(error) | Self::NotMade(error) => format!("{self} ({})", disk_fault(error)),
+            _ => self.to_string(),
+        }
+    }
+}
+
+fn cannot_load(name: &str, error: &LoadError) -> String {
+    let trouble = match error {
+        LoadError::TooNew { .. } => return error.to_string(),
+        LoadError::Damaged { .. } => "is damaged",
+        LoadError::Invalid { .. } => "has mistakes in it",
+    };
+    format!(
+        "The project in the folder “{name}” {trouble} and cannot be opened. If you have a copy of \
+         that folder, open the copy. If not, keep the folder, and send us the file {PROJECT_FILE} \
+         in it."
+    )
 }
 
 /// Why the project could not be saved. The text is shown to the user.
@@ -62,6 +97,13 @@ pub struct SaveError {
     /// The files that could not be written, by the path from the project's folder. `error` is
     /// about the first.
     files: Vec<String>,
+}
+
+impl SaveError {
+    /// Our own words and numbers, and the names of files: nothing that is in them.
+    pub fn for_log(&self) -> String {
+        format!("{self} ({})", disk_fault(&self.error))
+    }
 }
 
 fn name_files(files: &[String]) -> String {
@@ -84,6 +126,18 @@ pub enum AddGraphicError {
     AlreadyThere,
     #[error(transparent)]
     Edit(#[from] EditError),
+}
+
+impl AddGraphicError {
+    /// Our own words and numbers only: nothing out of the graphic.
+    pub fn for_log(&self) -> String {
+        match self {
+            Self::Unreadable(error) => format!("{self} ({})", disk_fault(error)),
+            Self::Load(error) => format!("graphic.json: {error}"),
+            Self::AlreadyThere => self.to_string(),
+            Self::Edit(_) => "The project refused the graphic.".into(),
+        }
+    }
 }
 
 /// Whether the project's files are up to date.
@@ -282,7 +336,8 @@ impl OpenProject {
             journal,
             notices,
         } = recover(&*disk, &folder)?;
-        let (document, folders, unusable) = read_document(&texts)?;
+        let (document, folders, unusable) =
+            read_document(&texts).map_err(|error| OpenError::load(&folder, error))?;
         let mut state = State {
             saved: read_saved(&on_disk, &folders),
             recorded: Files::from(&document),

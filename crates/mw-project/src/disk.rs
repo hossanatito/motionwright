@@ -155,6 +155,15 @@ fn is_held(error: &io::Error) -> bool {
         )
 }
 
+/// The kind of fault and the system's own number for it, for the log. All else that an error says
+/// can hold the names of the user's folders.
+pub fn disk_fault(error: &io::Error) -> String {
+    match error.raw_os_error() {
+        Some(code) => format!("{:?}, code {code}", error.kind()),
+        None => format!("{:?}", error.kind()),
+    }
+}
+
 /// What the user can do about it, where that can be told.
 pub(crate) fn sentence(error: &io::Error) -> &'static str {
     const NOT_ALLOWED: &str =

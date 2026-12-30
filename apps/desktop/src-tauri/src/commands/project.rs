@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use mw_project::{
     Document, EditError, EditRequest, Graphic, GraphicId, OpenError, OpenProject, OutputSize,
-    Problem, Project, RecentProjects, Snapshot,
+    Problem, Project, RecentProjects, Snapshot, disk_fault,
 };
 use mw_runtime::files;
 use serde::{Deserialize, Serialize};
@@ -108,15 +108,15 @@ impl From<mw_project::SaveStatus> for SaveStatus {
             mw_project::SaveStatus::Saved => Self::Saved,
             mw_project::SaveStatus::Saving => Self::Saving,
             mw_project::SaveStatus::Failed(error) => Self::Failed {
-                reason: for_the_user(error),
+                reason: for_the_user(&error, &error.for_log()),
             },
         }
     }
 }
 
-/// The sentence for the user. What only helps to find a fault goes to the log.
-fn for_the_user(error: impl std::error::Error) -> String {
-    eprintln!("{error} {error:?}");
+/// The sentence for the user. What helps to find the fault goes to the log.
+fn for_the_user(error: &impl std::error::Error, for_log: &str) -> String {
+    log::error!("{for_log}");
     error.to_string()
 }
 
@@ -240,7 +240,8 @@ impl CurrentProject {
         let saving = Arc::new(Saving::default());
         let (heard, window) = (saving.clone(), self.window.clone());
         let on_save = move |status: mw_project::SaveStatus| heard.changed(&*window, status.into());
-        let project = open(Box::new(on_save)).map_err(for_the_user)?;
+        let project = open(Box::new(on_save));
+        let project = project.map_err(|error| for_the_user(&error, &error.for_log()))?;
         Ok((project, saving))
     }
 
@@ -299,7 +300,8 @@ impl CurrentProject {
 
     fn close_open(&self) -> Result<(), String> {
         let Ok(open) = self.get() else { return Ok(()) };
-        open.0.project.close().map_err(for_the_user)?;
+        let closed = open.0.project.close();
+        closed.map_err(|error| for_the_user(&error, &error.for_log()))?;
         self.let_go(&open);
         Ok(())
     }
@@ -368,7 +370,10 @@ impl CurrentProject {
 /// written.
 fn log_failure(written: std::io::Result<()>) {
     if let Err(error) = written {
-        eprintln!("The list of recent projects could not be written: {error}");
+        log::error!(
+            "The list of recent projects could not be written ({})",
+            disk_fault(&error)
+        );
     }
 }
 
@@ -471,7 +476,10 @@ impl ProjectHandle {
         }
         let folder = self.0.project.new_graphic_folder(name);
         let folder = folder.map_err(|error| {
-            eprintln!("No folder for a graphic could be made: {error}");
+            log::error!(
+                "No folder for a graphic could be made ({})",
+                disk_fault(&error)
+            );
             "The graphic's folder could not be made."
         })?;
         Ok(NewGraphic {
@@ -556,7 +564,7 @@ impl NewGraphic {
         let name = self.folder.file_name().and_then(|name| name.to_str());
         let project = &self.project.0.project;
         let added = project.add_graphic_folder(name.unwrap_or_default(), request);
-        added.map_err(for_the_user)?;
+        added.map_err(|error| for_the_user(&error, &error.for_log()))?;
         self.is_added = true;
         Ok(self.project.changed())
     }
@@ -568,7 +576,10 @@ impl Drop for NewGraphic {
             && let Err(error) = files::remove_all(&self.folder)
         {
             // Nothing uses it, so it only takes up room.
-            eprintln!("A graphic's folder could not be deleted: {error}");
+            log::error!(
+                "A graphic's folder could not be deleted ({})",
+                disk_fault(&error)
+            );
         }
     }
 }
@@ -578,8 +589,9 @@ pub async fn in_background<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     let done = tauri::async_runtime::spawn_blocking(work).await;
-    done.unwrap_or_else(|error| {
-        eprintln!("A command ended early: {error}");
+    done.unwrap_or_else(|_| {
+        // The error can quote what a fault said. The log has the place of that fault already.
+        log::error!("A command ended early.");
         Err("Something went wrong in MotionWright.".into())
     })
 }
@@ -662,7 +674,10 @@ pub async fn choose_project(app: AppHandle) -> Result<Option<ProjectState>, Stri
     let Some(folder) = picked.await.ok().flatten() else {
         return Ok(None);
     };
-    let folder = folder.into_path().map_err(for_the_user)?;
+    let folder = folder.into_path().map_err(|error| {
+        log::error!("The folder from the dialog has no path: {error}");
+        "This folder cannot be opened."
+    })?;
     let opened = with_current(&app, move |current| current.open(&folder)).await?;
     Ok(Some(opened))
 }
@@ -691,6 +706,7 @@ pub async fn recent_projects(app: AppHandle) -> Result<Vec<RecentProject>, Strin
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::sync::mpsc::{Receiver, Sender, channel};
     use std::time::Duration;
 
@@ -757,6 +773,77 @@ mod tests {
 
     fn rename(name: &str) -> EditRequest {
         request(json!([{ "type": "renameProject", "name": name }]))
+    }
+
+    /// Keeps what each thread logs, apart from what the tests beside it do.
+    struct Kept;
+
+    std::thread_local! {
+        static LINES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    impl log::Log for Kept {
+        fn enabled(&self, _: &log::Metadata) -> bool {
+            true
+        }
+
+        fn log(&self, record: &log::Record) {
+            let line = format!("{} {}", record.level(), record.args());
+            LINES.with_borrow_mut(|lines| lines.push(line));
+        }
+
+        fn flush(&self) {}
+    }
+
+    /// What is logged while this is done.
+    fn logged(work: impl FnOnce()) -> Vec<String> {
+        // It can be set once, and stays until the end of all tests.
+        let _ = log::set_logger(&Kept);
+        log::set_max_level(log::LevelFilter::Trace);
+        LINES.take();
+        work();
+        LINES.take()
+    }
+
+    /// Nobody can help with a project that does not open if the log says nothing. But what is in
+    /// the project is the user's own.
+    #[test]
+    fn a_project_that_does_not_open_leaves_a_line_with_nothing_of_its_text() {
+        let (_folder, current, _told) = start();
+        let made = current.create("Film", Shape::Wide).unwrap();
+        current.close().unwrap();
+        let file = Path::new(&made.folder).join("motionwright.json");
+        let text = fs::read_to_string(&file).unwrap();
+        // What is wrong with it quotes this word.
+        let damaged = text.replacen("\"graphics\"", "\"wedding\"", 1);
+        assert_ne!(text, damaged);
+        fs::write(&file, damaged).unwrap();
+
+        let lines = logged(|| {
+            let refused = current.open(Path::new(&made.folder)).unwrap_err();
+            assert!(refused.contains("folder “Film” is damaged"), "{refused}");
+        });
+        assert_eq!(
+            lines,
+            ["ERROR motionwright.json: This file is damaged and cannot be opened."]
+        );
+    }
+
+    // Windows does not let the folder of an open project be deleted.
+    #[cfg(unix)]
+    #[test]
+    fn a_project_that_cannot_be_saved_leaves_a_line_with_the_code_of_the_fault() {
+        let (_folder, current, _told) = start();
+        current.create("Film", Shape::Wide).unwrap();
+        let open = current.get().unwrap();
+        fs::remove_dir_all(open.folder()).unwrap();
+        open.apply(&rename("Wedding")).unwrap();
+        let lines = logged(|| drop(current.close().unwrap_err()));
+        assert!(!lines.is_empty());
+        for line in lines {
+            let end = "Not saved: motionwright.json. (NotFound, code 2)";
+            assert!(line.ends_with(end), "{line}");
+        }
     }
 
     #[test]

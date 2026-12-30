@@ -6,7 +6,8 @@ use serde_json::Value;
 
 use crate::{FORMAT_VERSION, Graphic, Problem, Project, validate_graphic, validate_project};
 
-/// Why a file could not be opened. The text is shown to the user.
+/// Why a file could not be opened. The text holds nothing out of the file, so it may be logged.
+/// What the user reads is in `OpenError`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, thiserror::Error)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "type", rename_all = "camelCase")]

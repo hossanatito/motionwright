@@ -55,7 +55,7 @@ pub(crate) fn recover(disk: &dyn Disk, folder: &Path) -> Result<Recovered, OpenE
         Some(bytes) => match parse_project(&text(bytes)) {
             Err(error @ LoadError::Damaged { .. }) => Some(error),
             project => {
-                project?;
+                project.map_err(|error| OpenError::load(folder, error))?;
                 None
             }
         },
@@ -109,7 +109,7 @@ pub(crate) fn recover(disk: &dyn Disk, folder: &Path) -> Result<Recovered, OpenE
         return Err(OpenError::NoProject);
     }
     if let (Some(error), false) = (damaged_project, put_back.contains_key(PROJECT_FILE)) {
-        return Err(error.into());
+        return Err(OpenError::load(folder, error));
     }
 
     for file in put_back.keys() {
