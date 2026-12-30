@@ -17,7 +17,7 @@ jobs:
     # The Mac is not a supported platform yet. Its result is shown, but does not fail the run.
     continue-on-error: ${{ matrix.os == 'macos-15' }}
     # A machine that gets stuck, for example on a slow package server, is stopped.
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
 
