@@ -10,6 +10,7 @@ type Looks = [id: number, cpuTime: number][][];
 async function watched(
   left: Looks,
   chrome: { takes: number; otherwise?: Looks[number] } = { takes: 0 },
+  logged: string[] = [],
 ): Promise<Painter> {
   const others = [{ type: "browser", id: 1, cpuTime: 1 }];
   const send = async () => {
@@ -21,7 +22,7 @@ async function watched(
   };
   const target = () => ({ createCDPSession: async () => ({ send }) });
   const page = { screenshot: async () => {}, browser: () => ({ target }) } as unknown as Page;
-  const painter = new Painter(page);
+  const painter = new Painter(page, (text) => logged.push(text));
   await painter.watch();
   return painter;
 }
@@ -131,6 +132,17 @@ describe("two that both stay for a while at the start", () => {
     expect(await answers(two, [[7, 1]], [[7, 2]])).toEqual([false, false, false]);
   });
 
+  test("one that went and is there again is a new one with its id", async () => {
+    expect(await answers([[7, 1]], [[8, 0]])).toEqual([false, true]);
+    expect(await answers([[7, 1]], [[8, 5]])).toEqual([false, true]);
+    // The first one may be on its way out here, beside the one that follows it.
+    const again: Looks[number] = [
+      [7, 1],
+      [8, 5],
+    ];
+    expect(await answers([[7, 1]], again)).toEqual([false, true]);
+  });
+
   test("a new one after that means that it was the one that draws", async () => {
     const replaced: Looks[number] = [
       [8, 1],
@@ -140,6 +152,81 @@ describe("two that both stay for a while at the start", () => {
     expect(await answers(replaced)).toEqual([true]);
     expect(await answers([[9, 0]])).toEqual([true]);
   });
+});
+
+describe("after the last picture", () => {
+  const both: Looks[number] = [
+    [7, 2],
+    [8, 0],
+  ];
+  /** Whether it had ended, how many looks were left, and what the log says. */
+  const atLast = async (looks: Looks, otherwise?: Looks[number]) => {
+    const left: Looks = [[[7, 1]], ...looks];
+    const logged: string[] = [];
+    const chrome: Parameters<typeof watched>[1] = { takes: 0 };
+    const painter = await watched(left, chrome, logged);
+    chrome.otherwise = otherwise;
+    vi.useFakeTimers();
+    try {
+      // The look that comes with the picture.
+      expect(await painter.hasStopped()).toBe(false);
+      const asking = painter.hasStoppedAtLast();
+      await vi.advanceTimersByTimeAsync(10_000);
+      return { ended: await asking, left: left.length, logged };
+    } finally {
+      vi.useRealTimers();
+    }
+  };
+
+  test("the first one was ending if only a second one is left", async () => {
+    expect(await atLast([both, both, both, [[8, 1]]])).toMatchObject({ ended: true, left: 0 });
+  });
+
+  test("the first one works on if the second one goes", async () => {
+    const { ended, left, logged } = await atLast([both, both, [[7, 2]], [[8, 1]]]);
+    expect([ended, left]).toEqual([false, 1]);
+    expect(logged).toEqual([
+      "Chrome had another drawing part beside the first one at the last picture: 7 (2 s used) and 8 (0 s used). After 0.2 s there was 7 (2 s used)",
+    ]);
+  });
+
+  test("two that both stay are not waited for for ever", async () => {
+    const { ended, logged } = await atLast([both], both);
+    expect(ended).toBe(false);
+    expect(logged).toEqual([
+      expect.stringMatching(/After 5\.\d s there was 7 \(2 s used\) and 8 \(0 s used\)$/),
+    ]);
+  });
+
+  test("nothing is asked again if there is only the first one", async () => {
+    expect(await atLast([[[7, 2]], [[8, 0]]])).toEqual({ ended: false, left: 1, logged: [] });
+  });
+});
+
+test("the log tells of more than one at the start, and how long that was waited for", async () => {
+  const two: Looks[number] = [
+    [7, 1],
+    [8, 0],
+  ];
+  const starting = async (looks: Looks, otherwise?: Looks[number]) => {
+    const logged: string[] = [];
+    vi.useFakeTimers();
+    try {
+      const watching = watched(looks, { takes: 0, otherwise }, logged);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await watching;
+      return logged;
+    } finally {
+      vi.useRealTimers();
+    }
+  };
+  expect(await starting([[[7, 1]]])).toEqual([]);
+  expect(await starting([two, two, [[8, 1]]])).toEqual([
+    "Chrome had more than one drawing part at the start: 7 (1 s used) and 8 (0 s used). After 0.2 s there was 8 (1 s used)",
+  ]);
+  expect(await starting([], two)).toEqual([
+    expect.stringMatching(/After 5\.\d s there was 7 \(1 s used\) and 8 \(0 s used\)$/),
+  ]);
 });
 
 test("the log can tell what was seen, at first and when it was noticed", async () => {
