@@ -1,6 +1,6 @@
 # For a while only: looks for the reason why a paused stage once stayed at another frame than the
 # playhead on Windows, for longer than a minute (run of a2e2ab9). See packages/preview-clock/test/hunt.ts.
-# To be deleted when that is known.
+# To be deleted when that is known. Without other tests beside it nothing was late in 47,946 steps.
 #
 # The Chrome is the machine's own, as in the run that failed: the one that the app brings along plays no
 # H.264, so it cannot show the footage.
@@ -16,11 +16,10 @@ permissions:
 
 jobs:
   hunt:
-    name: ${{ matrix.beside && 'Tests beside' || 'Alone' }}, ${{ matrix.film }} film.ts
+    name: Tests beside, ${{ matrix.film }} film.ts
     strategy:
       fail-fast: false
       matrix:
-        beside: [false, true]
         # The older one is from just before 47aa649, which sends a paused video to its frame again.
         film: [this, older]
     runs-on: windows-2025
@@ -64,8 +63,7 @@ jobs:
           $list = "$env:RUNNER_TEMP\counters.txt"
           $counters | Set-Content $list
           $watch = Start-Process typeperf -ArgumentList "-cf `"$list`" -si 1 -f CSV -y -o `"$env:RUNNER_TEMP\busy.csv`"" -PassThru -WindowStyle Hidden
-          $beside = if ('${{ matrix.beside }}' -eq 'true') { @('--beside') } else { @() }
-          node --disable-warning=ExperimentalWarning packages/preview-clock/test/hunt.ts --minutes 60 @beside
+          node --disable-warning=ExperimentalWarning packages/preview-clock/test/hunt.ts --minutes 60 --beside
           $code = $LASTEXITCODE
           Stop-Process -Id $watch.Id -ErrorAction SilentlyContinue
           exit $code
