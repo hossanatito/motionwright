@@ -807,11 +807,13 @@ describe("more graphics than may be live", () => {
       );
     };
     await run(() => {
-      const counts = window as unknown as { most: number };
-      counts.most = 0;
+      const moments: string[][] = [];
+      Object.assign(window, { moments });
       new MutationObserver(() => {
-        const pages = document.querySelectorAll('iframe:not([src="about:blank"])');
-        counts.most = Math.max(counts.most, pages.length);
+        const pages = document.querySelectorAll<HTMLIFrameElement>(
+          'iframe:not([src="about:blank"])',
+        );
+        moments.push([...pages].map(({ src }) => new URL(src).hostname.split(".")[0] ?? ""));
       }).observe(document, { childList: true, subtree: true });
     });
     // The very last one: it was over the limit when all of them asked for a page.
@@ -819,6 +821,10 @@ describe("more graphics than may be live", () => {
     await until("its page", arePages, 1);
     expect(await loaded()).toEqual(["one7new"]);
     await noWords();
+    // So it is on the screen when it changes again, and stays there until the newer one can be shown.
+    const isSeen = () =>
+      document.querySelector("#stage iframe")?.checkVisibility({ opacityProperty: true });
+    await until("its picture", isSeen);
 
     // All at once. Two still have their old look, and that is said.
     await change(names, "newer");
@@ -831,9 +837,11 @@ describe("more graphics than may be live", () => {
     expect(await run((preview) => preview.words())).toEqual([note]);
     for (const id of waiting) await run(send, id, `${id}newer`, render);
     await noWords();
-    // Not even for a moment were there more.
-    const most = () => (window as unknown as { most: number }).most;
-    expect(await run(most)).toBe(MOST_PAGES);
+    // Not even for a moment were there more, but for the old look that was still seen.
+    const moments = await run(() => (window as unknown as { moments: string[][] }).moments);
+    const newest = moments.map((names) => names.filter((name) => name !== "one7new").length);
+    expect(Math.max(...newest)).toBe(MOST_PAGES);
+    expect(Math.max(...moments.map(({ length }) => length))).toBe(MOST_PAGES + 1);
   });
 });
 

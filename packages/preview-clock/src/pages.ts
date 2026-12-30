@@ -4,6 +4,8 @@
 /**
  * So many graphics are live at once. The others wait for their renders. Measured with Chrome on Linux
  * and the graphics that come with the app, one takes about 40 MB, and six about 250 MB.
+ * While one of them changes, there is a page more for a moment: the old look stays until the new one can be
+ * seen.
  */
 export const MOST_PAGES = 6;
 
