@@ -312,6 +312,7 @@ export function createFakeApp({
     async retryHelper() {
       return STATUS;
     },
+    async showLicences() {},
 
     async createProject(name, shape) {
       close();

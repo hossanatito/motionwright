@@ -1,0 +1,56 @@
+[
+  {
+    "for": "alloc-stdlib",
+    "version": "0.3.0",
+    "file": "alloc-stdlib.txt",
+    "from": "https://github.com/dropbox/rust-alloc-no-stdlib/blob/0a81fd6928ea3b33c8cd484aa4575d50ffb98012/LICENSE"
+  },
+  {
+    "for": "specta",
+    "version": "2.0.0-rc.29",
+    "file": "specta.txt",
+    "from": "https://github.com/specta-rs/specta/blob/f88ad11c78748e47dd1c66289139f84e8964702a/LICENSE"
+  },
+  {
+    "for": "specta-serde",
+    "version": "0.0.16",
+    "file": "specta.txt",
+    "from": "https://github.com/specta-rs/specta/blob/f88ad11c78748e47dd1c66289139f84e8964702a/LICENSE"
+  },
+  {
+    "for": "specta-typescript",
+    "version": "0.0.16",
+    "file": "specta.txt",
+    "from": "https://github.com/specta-rs/specta/blob/f88ad11c78748e47dd1c66289139f84e8964702a/LICENSE"
+  },
+  {
+    "for": "tauri-specta-pin",
+    "version": "0.1.1",
+    "file": "tauri-specta.txt",
+    "from": "https://github.com/specta-rs/tauri-specta/blob/5b60f00167204723d4b46a62efcd58eab0aa68b2/LICENSE"
+  },
+  {
+    "for": "webview2-com",
+    "version": "0.39.1",
+    "file": "webview2-rs.txt",
+    "from": "https://github.com/wravery/webview2-rs/blob/edc2caf886175ccaebe86078c9cfe1ae2a187328/LICENSE"
+  },
+  {
+    "for": "webview2-com-sys",
+    "version": "0.39.1",
+    "file": "webview2-rs.txt",
+    "from": "https://github.com/wravery/webview2-rs/blob/edc2caf886175ccaebe86078c9cfe1ae2a187328/LICENSE"
+  },
+  {
+    "for": "puppeteer-core",
+    "version": "26.3.0",
+    "file": "puppeteer.txt",
+    "from": "https://github.com/puppeteer/puppeteer/blob/puppeteer-core-v26.3.0/LICENSE"
+  },
+  {
+    "for": "@puppeteer/browsers",
+    "version": "3.3.3",
+    "file": "puppeteer.txt",
+    "from": "https://github.com/puppeteer/puppeteer/blob/browsers-v3.3.3/LICENSE"
+  }
+]

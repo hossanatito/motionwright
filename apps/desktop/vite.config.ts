@@ -1,8 +1,9 @@
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
+import { recordBundle } from "./scripts/record-bundle.mjs";
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), recordBundle()],
   clearScreen: false,
   // The port is fixed because src-tauri/tauri.conf.json names it.
   server: { port: 1420, strictPort: true, watch: { ignored: ["**/src-tauri/**"] } },

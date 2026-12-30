@@ -8,6 +8,7 @@ fn main() {
     let commands = tauri_build::AppManifest::new().commands(&[
         "app_status",
         "retry_helper",
+        "show_licences",
         "create_project",
         "open_project",
         "choose_project",

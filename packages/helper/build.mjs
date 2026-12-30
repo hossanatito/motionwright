@@ -1,8 +1,11 @@
+import { writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
-await build({
-  absWorkingDir: fileURLToPath(new URL(".", import.meta.url)),
+const here = fileURLToPath(new URL(".", import.meta.url));
+const { metafile } = await build({
+  absWorkingDir: here,
+  metafile: true,
   entryPoints: ["src/main.ts"],
   outfile: "dist/helper.mjs",
   bundle: true,
@@ -13,3 +16,10 @@ await build({
   external: ["@motionwright/engine-*"],
   logLevel: "warning",
 });
+
+// What of others is in the bundle, for the app's third-party notices.
+const [{ inputs }] = Object.values(metafile.outputs);
+const bundled = Object.keys(inputs).filter(
+  (file) => inputs[file].bytesInOutput > 0 && file.includes("node_modules"),
+);
+await writeFile(`${here}dist/bundled.json`, `${JSON.stringify(bundled.sort())}\n`);
