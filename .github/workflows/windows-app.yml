@@ -150,13 +150,26 @@ jobs:
           node packages/preview-clock/safety/live.ts target/release/MotionWright.exe
           --devtools-port 9222 --screenshots windows-checks/live
 
-      # This has to be the last that starts the app, as it reads the browser's log.
+      # From here on nothing else may start the app, as this reads the browser's log.
       - name: Let a graphic that means harm loose in the app's window
         if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         timeout-minutes: 10
         run: >
           node packages/preview-clock/safety/window.ts target/release/MotionWright.exe
           --devtools-port 9222 --net-log $env:MW_NET_LOG
+
+      # The log leaves out names that WebRTC has the system look up. The browser counts those too, but
+      # tells its counts only with a switch that users do not have, so this is a second look.
+      - name: Do the same again and count each name looked up
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        timeout-minutes: 10
+        run: |
+          $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          $switches = (Get-ItemProperty $policy).'MotionWright.exe'
+          $counting = "$switches --enable-features=NetworkServiceInProcess2"
+          Set-ItemProperty $policy -Name MotionWright.exe -Value $counting
+          node packages/preview-clock/safety/window.ts target/release/MotionWright.exe --devtools-port 9222 --net-log $env:MW_NET_LOG
+          exit $LASTEXITCODE
 
       - name: Attach the installer
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
