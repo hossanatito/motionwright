@@ -339,8 +339,8 @@ async fn colours_beyond_the_usual_range_are_the_same_on_both_sides_of_a_joint() 
             format!("if(lt(X\\,W/4)\\,{a}\\,if(lt(X\\,W/2)\\,{b}\\,if(lt(X\\,W*3/4)\\,{c}\\,{d})))")
         };
         let look = format!(
-            "-f lavfi -i nullsrc=s=320x180:r=30:d=3,format=yuv420p,geq=lum={}:cb={}:cr={} \
-             {X264} -color_range tv -colorspace bt709 -color_trc bt709 -color_primaries bt709",
+            "-f lavfi -i nullsrc=s=320x180:r=30:d=3,format=yuv420p,geq=lum={}:cb={}:cr={},\
+             setparams=range=tv:colorspace=bt709:color_trc=bt709:color_primaries=bt709 {X264}",
             part(0),
             part(1),
             part(2)
