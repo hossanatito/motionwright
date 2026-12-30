@@ -306,7 +306,11 @@ export function makeStage(
       } else if (isNewer && now - held.askedAt < DRAG_LIMIT_MS) return;
       else if (isNewer) [held.askedAt, held.isAsked] = [now, false];
     } else if (hasJumped && !isHidden && isAnother()) {
-      const clips = onStage.filter(({ clip }) => layers.has(nameOf(clip)));
+      // One that was deleted since the last picture goes at once.
+      const all = state?.project.tracks.flatMap(({ clips }) => clips.map(nameOf));
+      const clips = onStage.filter(({ clip }) => {
+        return layers.has(nameOf(clip)) && all?.includes(nameOf(clip));
+      });
       for (const { clip } of clips) layers.get(nameOf(clip))?.hold();
       held = { clips, since: now, askedAt: now, isAsked: false };
     }
