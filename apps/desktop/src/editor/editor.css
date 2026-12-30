@@ -91,8 +91,9 @@
   position: relative;
   width: min(100cqw - 32px, (100cqh - min(46px, 9cqh)) * var(--ratio));
   aspect-ratio: var(--ratio);
-  background: #000;
 }
+/* The picture in it is black itself. It lies on whole pixels of the screen, so it can be a little
+   smaller, and anything black behind it would be a line at its edge. */
 .stage-picture {
   position: absolute;
   inset: 0;
@@ -248,6 +249,12 @@
   /* The room around the picture is black in the finished video too. */
   .stage {
     forced-color-adjust: none;
-    outline: 1px solid CanvasText;
+  }
+  .stage-picture {
+    overflow: visible;
+  }
+  .stage-picture > :first-child {
+    /* It is drawn smaller together with the picture. */
+    outline: 3px solid CanvasText;
   }
 }

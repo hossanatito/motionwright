@@ -4,7 +4,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import type { Strip } from "./pictures.ts";
+import type { Rect, Strip } from "./pictures.ts";
 
 /** A white square, so many bits with the highest first, and a black square. */
 export const BITS = 11;
@@ -28,9 +28,12 @@ export const SOUND_FRAMES = 360;
 
 /** The phone's video has a short sound in each second, this long after its beginning. */
 export const BEEP_AT = 0.2;
-/** How high those sounds are, and the music: with whole waves in a hundredth of a second. */
-export const BEEP_HZ = 1000;
-export const MUSIC_HZ = 300;
+/**
+ * How high those sounds are, and the music, on the left and on the right: with whole waves in a
+ * hundredth of a second. The two sides differ, so one cannot stand in for the other.
+ */
+export const BEEP_HZ = { left: 1000, right: 1400 };
+export const MUSIC_HZ = { left: 300, right: 500 };
 /** The highest point of the music's wave, where 1 is as loud as a file can be. */
 export const MUSIC_PEAK = 0.25;
 
@@ -46,29 +49,41 @@ interface Drawing {
   strip: { x: number; y: number; square: number };
   /** One of six bars is seen at a time, so two pictures that follow each other are not alike. */
   bars: { x: number; y: number; width: number; height: number };
+  /** Lines that are one large pixel thick, upright in one half and lying in the other. */
+  lines: { x: number; y: number };
 }
+
+/** How wide and high the place with the lines is, in small pixels. */
+const LINES = 12;
 
 /** Upright, as it is seen. All that is drawn lies in the middle, which is left when it is cropped. */
 const PHONE: Drawing = {
   ...{ width: 216, height: 384, scale: 5 },
   strip: { x: 6, y: 136, square: 8 },
   bars: { x: 108, y: 200, width: 18, height: 130 },
+  lines: { x: 150, y: 150 },
 };
 const HDR: Drawing = {
   ...{ width: 240, height: 135, scale: 8 },
   strip: { x: 6, y: 5, square: 8 },
   bars: { x: 120, y: 75, width: 20, height: 55 },
+  lines: { x: 150, y: 28 },
 };
 
-/** Where a drawing's strip is in the video, if the whole drawing fills it or is shown in it. */
-function stripIn({ width, height, strip }: Drawing, fit: "cover" | "contain"): Strip {
+/** Where a place in a drawing is in the video, if the whole drawing fills it or is shown in it. */
+function placeIn({ width, height }: Drawing, fit: "cover" | "contain") {
   const sizes = [WIDTH / width, HEIGHT / height] as const;
   const scale = fit === "cover" ? Math.max(...sizes) : Math.min(...sizes);
-  return {
-    x: WIDTH / 2 + (strip.x - width / 2) * scale,
-    y: HEIGHT / 2 + (strip.y - height / 2) * scale,
-    square: strip.square * scale,
-  };
+  return ({ x, y }: { x: number; y: number }) => ({
+    x: WIDTH / 2 + (x - width / 2) * scale,
+    y: HEIGHT / 2 + (y - height / 2) * scale,
+    scale,
+  });
+}
+
+function stripIn(drawing: Drawing, fit: "cover" | "contain"): Strip {
+  const { x, y, scale } = placeIn(drawing, fit)(drawing.strip);
+  return { x, y, square: drawing.strip.square * scale };
 }
 
 export const STRIPS = {
@@ -76,6 +91,19 @@ export const STRIPS = {
   phoneWhole: stripIn(PHONE, "contain"),
   hdr: stripIn(HDR, "cover"),
 };
+
+/** Where the two halves with fine lines are in the video, without their edges. */
+function linesIn(drawing: Drawing): Rect[] {
+  const { x, y, scale } = placeIn(drawing, "cover")(drawing.lines);
+  const [half, high] = [(LINES / 2) * scale, LINES * scale];
+  const inside = (value: number) => 2 * Math.round(value / 2);
+  return [0, 1].map((n) => ({
+    ...{ x: inside(x + n * half + 8), y: inside(y + 8) },
+    ...{ width: inside(half - 16), height: inside(high - 16) },
+  }));
+}
+/** Only where the footage fills the picture, as the lines would be too fine in a smaller one. */
+export const FINE_LINES = { phone: linesIn(PHONE), hdr: linesIn(HDR) };
 
 /** The moments at which the phone took a picture: 60 to 24 a second, and none for a third of one. */
 export const phoneMoments = Array.from({ length: PHONE_SECONDS * MOMENTS }, (_, n) => n).filter(
@@ -135,15 +163,30 @@ function draw(
   ].join(",");
 }
 
-/** Where each patch has its middle in the video. */
-export function patchesOf(
-  which: "phoneCropped" | "hdr",
-): Record<keyof typeof PATCHES, [number, number]> {
-  const { x, y, square } = STRIPS[which];
+/** Where each patch has its middle in the video, and how far it goes to each side. */
+export function patchesOf({ x, y, square }: Strip) {
   // The same distances as in `draw`, where a square is 8 small pixels.
   const small = square / 8;
-  const place = (n: number): [number, number] => [x + (n * 10 + 5) * small, y + square + 7 * small];
+  const place = (n: number) => ({
+    ...{ x: x + (n * 10 + 5) * small, y: y + square + 7 * small },
+    half: Math.min(16, 3 * small),
+  });
   return { red: place(0), green: place(1), blue: place(2), grey: place(3) };
+}
+
+/** Adds the fine lines to a picture that has its full size, on its side if `isLying`. */
+function drawLines(drawing: Drawing, white: number, isLying = false): string {
+  const { scale, lines, height } = drawing;
+  const side = LINES * scale;
+  const level = `${white & 255}*mod(if(lt(${isLying ? "Y" : "X"},${side / 2}),X,Y),2)`;
+  const [x, y] = isLying
+    ? [(height - lines.y - LINES) * scale, lines.x * scale]
+    : [lines.x * scale, lines.y * scale];
+  return (
+    `[plain];color=c=black:s=${side}x${side}:r=1:d=1,format=gbrp,` +
+    `geq=r='${level}':g='${level}':b='${level}'[lines];` +
+    `[plain][lines]overlay=x=${x}:y=${y}:format=gbrp:eof_action=repeat`
+  );
 }
 
 export interface Material {
@@ -160,7 +203,7 @@ export function makeMaterial(ffmpeg: string, folder: string): Material {
       stdio: ["ignore", "inherit", "inherit"],
     });
   const files = {
-    phone: join(folder, "Ferry été.mp4"),
+    phone: join(folder, "Ferry d'été.mp4"),
     hdr: join(folder, "Sunset às seis.mov"),
     sound: join(folder, "Harbour musik.wav"),
   };
@@ -168,14 +211,17 @@ export function makeMaterial(ffmpeg: string, folder: string): Material {
   // A phone writes every video lying on its side, and beside it how it was held.
   const choose = `select='not(mod(n,2+mod(floor(n/90),4)))*not(between(n,600,639))*lt(n,${LAST_MOMENT})+eq(n,${LAST_MOMENT})'`;
   const look = { rate: MOMENTS, seconds: PHONE_SECONDS, white: 0xf0f0f0, choose };
-  const beeps = `0.6*sin(2*PI*${BEEP_HZ}*t)*lt(mod(t+${1 - BEEP_AT},1),0.04)`;
+  const beeps = Object.values(BEEP_HZ)
+    .map((hertz) => `0.6*sin(2*PI*${hertz}*t)*lt(mod(t+${1 - BEEP_AT},1),0.04)`)
+    .join("|");
   const lying = join(folder, "lying.mp4");
-  const large = (drawing: Drawing) =>
-    `scale=iw*${drawing.scale}:ih*${drawing.scale}:flags=neighbor`;
+  const large = (drawing: Drawing, white: number, isLying?: boolean) =>
+    `scale=iw*${drawing.scale}:ih*${drawing.scale}:flags=neighbor` +
+    `${drawLines(drawing, white, isLying)},scale=flags=accurate_rnd`;
   run(
     ...["-f", "lavfi", "-i", `aevalsrc='${beeps}':s=48000:d=${PHONE_SECONDS}`],
     "-filter_complex",
-    `${draw(PHONE, look)},transpose=1,${large(PHONE)}:out_color_matrix=bt709:out_range=tv,` +
+    `${draw(PHONE, look)},transpose=1,${large(PHONE, look.white, true)}:out_color_matrix=bt709:out_range=tv,` +
       "format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709[v]",
     ...["-map", "[v]", "-map", "0:a", "-fps_mode", "vfr", "-c:v", "libx264"],
     ...["-preset", "veryfast", "-crf", "17", "-c:a", "aac", "-b:a", "192k", lying],
@@ -192,17 +238,19 @@ export function makeMaterial(ffmpeg: string, folder: string): Material {
   const marks = "colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc";
   run(
     "-filter_complex",
-    `${draw(HDR, evening)},${large(HDR)}:out_color_matrix=bt2020:out_range=tv,format=yuv420p10le[v]`,
+    `${draw(HDR, evening)},${large(HDR, evening.white)}:out_color_matrix=bt2020:out_range=tv,format=yuv420p10le[v]`,
     ...["-map", "[v]", "-c:v", "libx265", "-preset", "ultrafast", "-crf", "14"],
     ...["-x265-params", `log-level=none:${marks}`, "-color_range", "tv"],
     ...["-color_primaries", "bt2020", "-color_trc", "arib-std-b67", "-colorspace", "bt2020nc"],
     ...["-tag:v", "hvc1", files.hdr],
   );
 
-  const music = `${MUSIC_PEAK}*sin(2*PI*${MUSIC_HZ}*t)`;
+  const music = Object.values(MUSIC_HZ)
+    .map((hertz) => `${MUSIC_PEAK}*sin(2*PI*${hertz}*t)`)
+    .join("|");
   const long = SOUND_FRAMES / FRAMES_PER_SECOND;
   run(
-    ...["-f", "lavfi", "-i", `aevalsrc='${music}|${music}':s=48000:d=${long}`],
+    ...["-f", "lavfi", "-i", `aevalsrc='${music}':s=48000:d=${long}`],
     ...["-c:a", "pcm_s16le", files.sound],
   );
   return files;

@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { moveClips, trimEnd } from "@motionwright/timeline-ui";
+import { deleteClips, moveClips, trimEnd } from "@motionwright/timeline-ui";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { type AppEvents, createFakeApp, type FakeApp } from "./fake-app.ts";
 import type { EditRequest, Graphic, ProjectState } from "./real-app.ts";
@@ -322,19 +322,100 @@ test("a graphic that cannot be made says why, and leaves no empty track", async 
   expect(editor.state.making).toEqual([]);
 });
 
-test("a file that is added does not take the place of a clip that was chosen meanwhile", async () => {
+/** Opens the example with one of its clips chosen, and has a file and a graphic to add. */
+async function withOneChosen() {
   await editor.openProject(LAUNCH);
   const film = project().media.find(({ kind }) => kind === "video");
-  const [other] = [0, 1, 2, 3].flatMap(clips);
-  if (!film || !other) throw new Error("The example has no video or no clips.");
-  const adding = editor.addMedia(film);
-  editor.select([other.id]);
-  await wait(0);
+  const old = clips(0)[0] ?? clips(1)[0] ?? clips(2)[0];
+  const other = allClips().find(({ id }) => id !== old?.id);
+  const [title] = await app.graphicTemplates();
+  if (!film || !old || !other || !title) throw new Error("The example has too little in it.");
+  editor.select([old.id]);
+  return { film, title, old, other };
+}
+const allClips = () => project().tracks.flatMap(({ clips }) => clips);
+const isShown = (clipId: string) => allClips().some(({ id }) => id === clipId);
+/** What the Delete key does. */
+const deleteChosen = () => {
+  const { selection } = editor.state;
+  return editor.edit(({ project }) => deleteClips(project, selection));
+};
+
+test("a file that is added is chosen as soon as it is shown, so Delete takes that one", async () => {
+  const { film, old } = await withOneChosen();
+  const before = allClips().map(({ id }) => id);
+  const free = Math.max(...allClips().map(({ start, length }) => start + length));
+  const track = project().tracks.find(({ name }) => name === "Footage");
+  // By its button, and dragged to a place.
+  for (const place of [undefined, { trackId: track?.id ?? "", start: free }]) {
+    editor.select([old.id]);
+    const adding = editor.addMedia(film, place);
+    // The app has not answered yet.
+    const made = allClips().find(({ id }) => !before.includes(id));
+    expect(editor.state.selection).toEqual([made?.id]);
+    const deleting = deleteChosen();
+    await wait(0);
+    await Promise.all([adding, deleting]);
+    expect(allClips().map(({ id }) => id)).toEqual(before);
+  }
+});
+
+test("no clip is chosen while a graphic is made, so Delete takes none, and then it is", async () => {
+  await begin({ makePace: 1000 });
+  const { title, old } = await withOneChosen();
+  const before = allClips().map(({ id }) => id);
+  const end = Math.max(...allClips().map(({ start, length }) => start + length));
+  const track = project().tracks.find(({ kind }) => kind === "graphics");
+  for (const place of [undefined, { trackId: track?.id ?? "", start: end }]) {
+    editor.select([old.id]);
+    const adding = editor.addGraphic(title, place);
+    expect(editor.state.making).toHaveLength(1);
+    expect(editor.state.selection).toEqual([]);
+    void deleteChosen();
+    await wait(2000);
+    await adding;
+    expect(isShown(old.id)).toBe(true);
+    const made = allClips().filter(({ id }) => !before.includes(id));
+    expect(editor.state.selection).toEqual([made.at(-1)?.id]);
+    await editor.undo();
+  }
+});
+
+test("what is added does not take the place of a clip that was chosen meanwhile", async () => {
+  const { film, title, other } = await withOneChosen();
+  for (const add of [() => editor.addMedia(film), () => editor.addGraphic(title)]) {
+    const adding = add();
+    editor.select([other.id]);
+    await wait(0);
+    await adding;
+    expect(editor.state.selection).toEqual([other.id]);
+  }
+  // Also if it is the choice of no clip at all.
+  const adding = editor.addGraphic(title);
+  editor.select([]);
   await adding;
-  expect(editor.state.selection).toEqual([other.id]);
-  // Nobody chose another one here, so the new clip is the chosen one.
-  await editor.addMedia(film);
-  expect(editor.state.selection).not.toEqual([other.id]);
+  expect(editor.state.selection).toEqual([]);
+});
+
+test("the choice goes back if what was to be added is refused", async () => {
+  const { film, title, old, other } = await withOneChosen();
+  const no = async () => {
+    throw new Error("The disk is full.");
+  };
+  vi.spyOn(app, "applyEdit").mockImplementation(no);
+  vi.spyOn(app, "addGraphic").mockImplementation(no);
+  for (const add of [() => editor.addMedia(film), () => editor.addGraphic(title)]) {
+    editor.select([old.id]);
+    const adding = add();
+    expect(editor.state.selection).not.toEqual([old.id]);
+    await adding;
+    expect(editor.state.selection).toEqual([old.id]);
+    // But not over a choice that was made meanwhile.
+    const again = add();
+    editor.select([other.id]);
+    await again;
+    expect(editor.state.selection).toEqual([other.id]);
+  }
 });
 
 test("puts a file at the playhead if there is room, and after the last clip if not", async () => {

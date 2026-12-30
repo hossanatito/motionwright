@@ -340,6 +340,51 @@ async function expectNoOverflow(page: Page) {
   expect(outside).toEqual([]);
 }
 
+/** How far the edges of the picture are from whole pixels of the screen, at most. */
+const offPixels = (page: Page) =>
+  page.evaluate(() => {
+    const picture = document.querySelector(".stage-picture > :first-child");
+    const { left, top, right, bottom } = picture?.getBoundingClientRect() ?? new DOMRect();
+    if (right - left < 100) return Infinity;
+    const edges = [left, top, right, bottom].map((edge) => edge * devicePixelRatio);
+    return Math.max(...edges.map((edge) => Math.abs(edge - Math.round(edge))));
+  });
+
+// A live graphic would jump a little when its render takes its place.
+for (const sample of ["ferry", "tall", "square"]) {
+  test(`the picture lies on whole pixels of the screen, with the ${sample} sample`, async ({
+    page,
+    open,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await open(`sample=${sample}`);
+    await openFirst(page);
+    const screen = await page.context().newCDPSession(page);
+    const expectWhole = (when: string) =>
+      expect.poll(() => offPixels(page), when).toBeLessThan(0.02);
+    for (const deviceScaleFactor of [1, 1.25, 1.5]) {
+      for (const [width, height] of [
+        [1440, 900],
+        // Only the scaling changes here, and then only the place.
+        ...[[1439, 900] as const, [1438, 901] as const],
+        ...[[1337, 777] as const, [1001, 633] as const],
+      ] as const) {
+        const size = { width, height, deviceScaleFactor, mobile: false };
+        await screen.send("Emulation.setDeviceMetricsOverride", size);
+        await expectWhole(`${width} × ${height} at a scaling of ${deviceScaleFactor}`);
+        // Nothing black lies beside it, or there would be a line at its edge.
+        const [area, stage] = await page.evaluate(() =>
+          [".stage-picture", ".stage"].map((name) => {
+            const element = document.querySelector(name);
+            return element && getComputedStyle(element).backgroundColor;
+          }),
+        );
+        expect([area, stage]).toEqual(["rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)"]);
+      }
+    }
+  });
+}
+
 for (const [width, height] of [
   [1440, 900],
   [1280, 720],
@@ -365,10 +410,12 @@ for (const [width, height] of [
       await headline.fill("All aboard at last");
       await expect(clip(page, /^All aboard at last/)).toBeInViewport();
       const picture = await page.locator(".stage").boundingBox();
-      // A picture that is only a little smaller leaves a black line at an edge.
+      // To lie on whole pixels, the picture itself may be a little smaller.
       const inside = await page.locator(".stage-picture > :first-child").boundingBox();
-      for (const side of ["x", "y", "width", "height"] as const) {
-        expect(inside?.[side], side).toBeCloseTo(picture?.[side] ?? 0, 1);
+      for (const side of ["width", "height"] as const) {
+        const rest = (picture?.[side] ?? 0) - (inside?.[side] ?? 0);
+        expect(rest, side).toBeGreaterThan(-0.05);
+        expect(rest, side).toBeLessThan(18);
       }
       expect(picture?.height).toBeGreaterThan(height / 5);
       expect(picture?.width).toBeGreaterThanOrEqual(height / 6);

@@ -45,6 +45,11 @@ export interface GraphicClip extends Placed {
   /** A colour that fills a good part of this place once all of it is open. */
   colour: number;
   part: Rect;
+  /**
+   * How it opens, in frames from its start: until the first of these its colour is not there yet,
+   * and from the second on it fills its part. In between it is on its way.
+   */
+  opening: [number, number];
 }
 
 export const HEADLINE = "Out before six";
@@ -53,31 +58,43 @@ export const GRAPHICS: Record<"label" | "title" | "note" | "card", GraphicClip> 
   label: {
     ...{ name: "Name label", words: "Ingrid Solheim", start: 10, length: 90 },
     ...{ colour: 0x1d3b53, part: { x: 0, y: 760, width: 600, height: 80 } },
+    opening: [2, 8],
   },
   title: {
     ...{ name: "Opening title", words: HEADLINE, start: 160, length: 120 },
     ...{ colour: 0xffd27d, part: { x: 140, y: 600, width: 500, height: 100 } },
+    opening: [11, 18],
   },
   note: {
     ...{ name: "Call-out", words: "40 minutes across", start: 280, length: 80 },
     ...{ colour: 0xffd27d, part: { x: 1400, y: 90, width: 380, height: 130 } },
+    opening: [3, 10],
   },
   card: {
     ...{ name: "End card", words: "All aboard", start: 360, length: 120 },
     ...{ colour: 0xa23a31, part: { x: 0, y: 0, width: 1920, height: 400 } },
+    opening: [9, 17],
   },
 };
 
 export const SOUND = { start: 0, length: 360, volumePercent: 60 };
 export const LENGTH = 480;
 
-/** A graphic opens in so many frames at most, and the app lets it fade out in its last ones. */
-const [OPENING, FADE_OUT] = [40, 12];
+/** The app lets a graphic fade out in its last frames. */
+const FADE_OUT = 12;
 /** While it is open or goes away again. */
-export const isThere = ({ start, length }: Placed, frame: number) =>
-  frame >= start + OPENING && frame < start + length;
-export const isOpen = ({ start, length }: Placed, frame: number) =>
-  frame >= start + OPENING && frame < start + length - FADE_OUT;
+export const isThere = ({ start, length, opening }: GraphicClip, frame: number) =>
+  frame >= start + opening[1] && frame < start + length;
+export const isOpen = (clip: GraphicClip, frame: number) =>
+  isThere(clip, frame) && frame < clip.start + clip.length - FADE_OUT;
+export const isOpening = ({ start, opening }: GraphicClip, frame: number) =>
+  frame >= start && frame < start + opening[1];
+
+/**
+ * Ten frames into the title, with nothing below it. Its words are coming in, and each frame has
+ * another picture. So a graphic that is late, or does not move at all, looks different here.
+ */
+export const MOVING = 170;
 
 const isIn = (frame: number) => (one: Placed) =>
   frame >= one.start && frame < one.start + one.length;
