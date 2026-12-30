@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import {
   bundleComponents,
   crateComponents,
+  engineComponents,
   fontComponents,
   isAllowed,
   stdComponents,
@@ -222,4 +223,21 @@ test("a style sheet that takes from a package is noticed", async () => {
   await run('@import "./b.css"; a { src: url("fonts/own.woff2"), url(data:x); }');
   await expect(run('@import "some-package/x.css";')).rejects.toThrow(/some-package/);
   await expect(run('a { src: url("../../node_modules/f/a.woff2") }')).rejects.toThrow(/a\.woff2/);
+});
+
+test("a text that the engine's build had to make up does not count as the package's", async () => {
+  const entry = { name: "made", version: "1.0.0", license: "Apache-2.0", text: words("Ida") };
+  const own = await engineComponents({ ...NONE, list: [entry] });
+  expect(own.problems).toEqual([]);
+
+  const list = [{ ...entry, composed: true }];
+  const found = await engineComponents({ ...NONE, list });
+  expect(found.problems).toEqual(["made 1.0.0 comes with no licence text"]);
+
+  await put("texts/made.txt", words("Jo"));
+  const borrowed = [{ for: "made", version: "1.0.0", file: "made.txt", from: "https://x.invalid" }];
+  const given = { allowed, borrowed, texts: join(root, "texts"), list };
+  const helped = await engineComponents(given);
+  expect(helped.problems).toEqual([]);
+  expect(helped.components[0]?.texts).toEqual([words("Jo").trim()]);
 });

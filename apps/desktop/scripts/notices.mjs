@@ -150,6 +150,24 @@ export async function crateComponents({ crates, allowed, borrowed, texts = LICEN
   return { components, problems };
 }
 
+/**
+ * What the video engine's own build listed, in licences.json. Where a package had no licence file,
+ * that build put a text together and marked it `composed`; such a text does not count here.
+ */
+export async function engineComponents({ list, allowed, borrowed, texts = LICENCES }) {
+  const components = [];
+  const problems = [];
+  for (const { name, version, license, text, composed } of list) {
+    const found = composed
+      ? await borrowedText(name, version, borrowed, texts)
+      : { texts: [plain(text)] };
+    const component = { group: GROUPS[3], name, version, license, ...found };
+    components.push(component);
+    problems.push(...judge(component, allowed));
+  }
+  return { components, problems };
+}
+
 /** Code of others that a package carries in a folder of its own, and what to call it. */
 const VENDORED = {
   "@tauri-apps/api external/tslib/tslib.es6.js": { name: "tslib", license: "0BSD" },
@@ -505,13 +523,8 @@ export async function writeInstallerNotices() {
   );
 
   const prepare = "pnpm prepare-runtime writes it.";
-  for (const one of await needed(join(plugin, "licences.json"), prepare)) {
-    const { name, version, license, text } = one;
-    const group = "The video engine and the helper";
-    const component = { group, name, version, license, texts: [plain(text)] };
-    components.push(component);
-    problems.push(...judge(component, allowed));
-  }
+  const list = await needed(join(plugin, "licences.json"), prepare);
+  add(await engineComponents({ ...given, list }));
   add(
     await fontComponents({
       ...given,

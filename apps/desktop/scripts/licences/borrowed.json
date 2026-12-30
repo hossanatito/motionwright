@@ -40,5 +40,17 @@
     "version": "0.39.1",
     "file": "webview2-rs.txt",
     "from": "https://github.com/wravery/webview2-rs/blob/edc2caf886175ccaebe86078c9cfe1ae2a187328/LICENSE"
+  },
+  {
+    "for": "puppeteer-core",
+    "version": "26.3.0",
+    "file": "puppeteer.txt",
+    "from": "https://github.com/puppeteer/puppeteer/blob/puppeteer-core-v26.3.0/LICENSE"
+  },
+  {
+    "for": "@puppeteer/browsers",
+    "version": "3.3.3",
+    "file": "puppeteer.txt",
+    "from": "https://github.com/puppeteer/puppeteer/blob/browsers-v3.3.3/LICENSE"
   }
 ]

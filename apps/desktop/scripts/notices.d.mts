@@ -29,6 +29,17 @@ export function bundleComponents(
     group?: string;
   },
 ): Promise<Found>;
+export function engineComponents(
+  given: Given & {
+    list: {
+      name: string;
+      version: string;
+      license: string;
+      text: string;
+      composed?: boolean;
+    }[];
+  },
+): Promise<Found>;
 export function stdComponents(given: {
   sysroot: string;
   version: string;
