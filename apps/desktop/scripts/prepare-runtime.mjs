@@ -52,6 +52,11 @@ execFileSync(
     stdio: "inherit",
   },
 );
+// The list of what is in the plugin is for the app's notices (notices.mjs), which read it here.
+// Nothing reads it when the app runs, so it is not installed.
+const notices = path("../node_modules/.notices/");
+await mkdir(notices, { recursive: true });
+await rename(`${hyperframes}/licences.json`, `${notices}engine-licences.json`);
 // Emptied first, so that a font that is no longer shipped does not stay.
 await rm(`${runtime}fonts`, { recursive: true, force: true });
 await cp(fonts, `${runtime}fonts`, { recursive: true });

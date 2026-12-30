@@ -1,12 +1,33 @@
+import pins from "../../src-tauri/tools.json" with { type: "json" };
 import type { SetupState } from "../real-app.ts";
 import { Foot } from "../start/Foot.tsx";
 import { useEditor } from "../state.ts";
 import "../start/start.css";
 import "./setup.css";
 
+// Neither is part of MotionWright's installer, so their licences are told of here, where they are
+// downloaded. The addresses are written out, as the window cannot open a web page. Each sentence or
+// address has a line of its own.
 const PROGRAMS = [
-  { name: "Chrome", why: "draws your titles and other graphics" },
-  { name: "FFmpeg", why: "reads your footage and writes the finished video" },
+  {
+    name: "Chrome",
+    why: "draws your titles and other graphics",
+    terms: [
+      `Version ${pins.chrome.version}, made by Google.`,
+      "Google’s terms of service apply:",
+      "https://www.google.com/chrome/terms/",
+    ],
+  },
+  {
+    name: "FFmpeg",
+    why: "reads your footage and writes the finished video",
+    // The source is the one that the build names in its README.txt. Change it with the version.
+    terms: [
+      `Version ${pins.ffmpeg.version}, built by gyan.dev.`,
+      "Free software under the GNU General Public License, version 3.",
+      "Source code: https://github.com/FFmpeg/FFmpeg/commit/946fcce07b",
+    ],
+  },
 ];
 
 /** What the window shows until the programs it needs are there. No project can be opened before. */
@@ -19,9 +40,14 @@ export function SetupScreen({ setup }: { setup: Exclude<SetupState, { state: "re
         <h2 id="setup">Two free programs to download first</h2>
         <p>MotionWright needs them to make videos. This happens only once.</p>
         <ul>
-          {PROGRAMS.map(({ name, why }) => (
+          {PROGRAMS.map(({ name, why, terms }) => (
             <li key={name}>
               <b>{name}</b> {why}
+              <p className="quiet setup-terms">
+                {terms.map((line) => (
+                  <span key={line}>{line}</span>
+                ))}
+              </p>
             </li>
           ))}
         </ul>

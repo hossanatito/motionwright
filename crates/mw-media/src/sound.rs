@@ -15,7 +15,7 @@ use crate::clock::Clock;
 use crate::ffmpeg::{self, Lane, Making, Written, args, input_arguments};
 use crate::probe::{Sound, original};
 use crate::room::Room;
-use crate::view::probe_of;
+use crate::view::probe_of_content;
 
 /// Samples a second.
 pub const RATE: u32 = 48_000;
@@ -60,7 +60,7 @@ pub async fn sound_at_speed(
     }
     let lane = Lane::asked_for();
     let source = original(project, item);
-    let probe = probe_of(tools, project, &source, &content, lane, &cancel).await?;
+    let probe = probe_of_content(tools, project, &source, &content, lane, &cancel).await?;
     let room = Room::new(project);
     let work = Work {
         tools,

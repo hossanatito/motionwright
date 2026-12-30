@@ -764,6 +764,7 @@ export class Editor {
   /** Adds a file at the playhead if there is room, and otherwise after the last clip. */
   async addMedia(item: MediaItem, wanted?: { trackId: string; start: number }): Promise<void> {
     this.letGo();
+    const { selection } = this.state;
     let clip: Clip | undefined;
     const isDone = await this.edit(({ project }) => {
       const kind = trackKindFor(item);
@@ -789,7 +790,8 @@ export class Editor {
       return { label, edits: [{ type: "addTrack", index: place.newTrackAt, track: made }] };
     });
     if (!isDone || !clip) return;
-    this.select([clip.id]);
+    // The user may have chosen another clip by now.
+    if (this.state.selection === selection) this.select([clip.id]);
     this.say(`${nameOf(item)} added to the timeline`);
   }
 
@@ -985,6 +987,10 @@ export class Editor {
       return;
     }
     await this.#orTell(() => this.app.cancelExport());
+  }
+
+  async showLicences(): Promise<void> {
+    await this.#orTell(() => this.app.showLicences());
   }
 
   async showExport(): Promise<void> {

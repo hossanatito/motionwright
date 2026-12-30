@@ -303,7 +303,8 @@ export function makeStage(
   let size = "";
   const sizeUp = () => {
     const { width, height } = sizeOf(state);
-    const [across, down] = [element.clientWidth, element.clientHeight];
+    // To the fraction of a pixel. With whole ones, a black line would be left at an edge.
+    const { width: across, height: down } = element.getBoundingClientRect();
     const next = [width, height, across, down].join();
     if (next === size) return;
     size = next;

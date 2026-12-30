@@ -10,6 +10,11 @@ export const commands = {
 	appStatus: (options?: InvokeOptions) => __TAURI_INVOKE<AppStatus>("app_status", undefined, options),
 	/** Starts the helper again after it has failed. */
 	retryHelper: (options?: InvokeOptions) => __TAURI_INVOKE<AppStatus>("retry_helper", undefined, options),
+	/**
+	 * Shows the list of what MotionWright comes with, and their licences, in its folder. The window
+	 * says nothing about where: the file is the one that the installer put there.
+	 */
+	showLicences: (options?: InvokeOptions) => __TAURI_INVOKE<null>("show_licences", undefined, options),
 	/** Makes a project in the MotionWright folder in Documents, and opens it. */
 	createProject: (name: string, shape: Shape, options?: InvokeOptions) => __TAURI_INVOKE<ProjectState_Serialize>("create_project", { name, shape }, options),
 	openProject: (folder: string, options?: InvokeOptions) => __TAURI_INVOKE<ProjectState_Serialize>("open_project", { folder }, options),

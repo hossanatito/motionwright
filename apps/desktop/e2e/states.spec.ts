@@ -365,6 +365,11 @@ for (const [width, height] of [
       await headline.fill("All aboard at last");
       await expect(clip(page, /^All aboard at last/)).toBeInViewport();
       const picture = await page.locator(".stage").boundingBox();
+      // A picture that is only a little smaller leaves a black line at an edge.
+      const inside = await page.locator(".stage-picture > :first-child").boundingBox();
+      for (const side of ["x", "y", "width", "height"] as const) {
+        expect(inside?.[side], side).toBeCloseTo(picture?.[side] ?? 0, 1);
+      }
       expect(picture?.height).toBeGreaterThan(height / 5);
       expect(picture?.width).toBeGreaterThanOrEqual(height / 6);
       await expect(page.getByRole("button", { name: "Play" })).toBeInViewport({ ratio: 1 });

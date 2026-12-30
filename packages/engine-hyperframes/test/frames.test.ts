@@ -5,7 +5,7 @@ import { PAGE_PROBLEMS } from "@motionwright/engine-api/problems";
 import type { Browser } from "puppeteer-core";
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { hyperframes } from "../src/index.ts";
-import { FRAME_RATE, neverCancelled, newProject, run } from "./tools.ts";
+import { differenceOf, FRAME_RATE, neverCancelled, newProject, run } from "./tools.ts";
 
 // A frame has to look the same in a still, in a render and in the preview, whatever was shown
 // before it. These graphics are the ways that can go wrong.
@@ -121,11 +121,18 @@ async function drawAll(folder: string, frames: number[]) {
   const sequence = join(root, `${name} frames`);
   const range = { from: 0, to: 14, format: "png-sequence", output: sequence } as const;
   await hyperframes.render(ctx, { ...request, ...range }, neverCancelled());
-  const files = (await readdir(sequence)).sort();
+  const rendered: Buffer[] = [];
+  for (const file of (await readdir(sequence)).sort()) {
+    rendered.push(await pixels(join(sequence, file)));
+  }
 
   const prepared = await hyperframes.preparePreview(ctx, request);
   const page = await openPreview(browser, prepared, SIZE);
-  const drawn: { frame: number; render: Buffer; still: Buffer; preview: Buffer }[] = [];
+  const drawn: (Record<"render" | "still" | "preview", Buffer> & {
+    frame: number;
+    /** Every frame of the render, from 0 on. */
+    rendered: Buffer[];
+  })[] = [];
   try {
     await page.waitForReady();
     // From a frame far away, so that nothing left over from the one before can help.
@@ -138,7 +145,8 @@ async function drawAll(folder: string, frames: number[]) {
       await writeFile(shown, await page.page.screenshot({ omitBackground: true }));
       drawn.push({
         frame,
-        render: await pixels(join(sequence, files[frame] as string)),
+        rendered,
+        render: rendered[frame] as Buffer,
         still: await pixels(output),
         preview: await pixels(shown),
       });
@@ -150,10 +158,28 @@ async function drawAll(folder: string, frames: number[]) {
   return drawn;
 }
 
+/**
+ * A render and a still come from two Chromes. Where a graphics card paints, as on a Mac, the two can
+ * be a level or two apart, which nobody sees. Another moment is far more than that apart.
+ */
+const PAINTING = 2;
+
 function expectSameInAll(drawn: Awaited<ReturnType<typeof drawAll>>) {
-  for (const { frame, render, still, preview } of drawn) {
-    expect(render.equals(still), `frame ${frame} of the render is like its still`).toBe(true);
-    expect(largestGap(render, preview), `frame ${frame} in the preview`).toBeLessThanOrEqual(2);
+  for (const { frame, rendered, render, still, preview } of drawn) {
+    const apart = differenceOf(render, still, SIZE.width);
+    // Tells a still of another moment from one that is only painted in another way.
+    const nearest = () => {
+      const counts = rendered.map((other) => differenceOf(other, still, SIZE.width).count);
+      return `The still is most like frame ${counts.indexOf(Math.min(...counts))} of the render`;
+    };
+    expect(
+      apart.most,
+      `frame ${frame} of the render and its still: ${apart.text}. ${apart.most > PAINTING ? nearest() : ""}`,
+    ).toBeLessThanOrEqual(PAINTING);
+    expect(
+      largestGap(render, preview),
+      `frame ${frame} in the preview: ${differenceOf(render, preview, SIZE.width).text}`,
+    ).toBeLessThanOrEqual(PAINTING);
   }
 }
 
@@ -280,6 +306,13 @@ test.each([
   const [twelve, five, six] = drawn.map(({ render }) => render) as [Buffer, Buffer, Buffer];
   expect(greenShare(five)).toBeGreaterThan(0.02);
   expect(largestGap(five, six), "it moves").toBeGreaterThan(100);
+  // So a still of the frame before or after, or with its random numbers, could not pass as this one.
+  for (const { frame, rendered, still } of drawn) {
+    for (const other of [frame - 1, frame + 1]) {
+      const { most } = differenceOf(rendered[other] as Buffer, still, SIZE.width);
+      expect(most, `the still of frame ${frame} is not frame ${other}`).toBeGreaterThan(100);
+    }
+  }
   if (how === "random numbers") return;
   // The left edge of what is drawn, which goes from 0 to 288 in a second.
   for (const [frame, picture] of [

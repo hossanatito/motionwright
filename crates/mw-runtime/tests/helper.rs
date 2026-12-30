@@ -122,15 +122,20 @@ async fn silent_helper_times_out() {
     let (listener, port) = listen().await;
     let mut config = config("silent.mjs");
     config.env.push(port);
-    // Long enough for node to start and connect, even on a slow machine.
-    config.start_timeout = Duration::from_secs(3);
-    let error = start_error(config).await;
-    assert!(matches!(error, HelperError::TimedOut), "{error:?}");
-
-    let connection = timeout(Duration::from_secs(3), listener.accept())
+    let limit = config.start_timeout;
+    let starting = tokio::spawn(Helper::start(config));
+    let connection = timeout(PATIENCE, listener.accept())
         .await
         .expect("the helper never ran")
         .unwrap();
+
+    // The time is up only now that it runs, however long node took to start.
+    tokio::time::pause();
+    tokio::time::advance(limit).await;
+    tokio::time::resume();
+    let started = timeout(PATIENCE, starting).await;
+    let error = started.expect("starting should not hang").unwrap().err();
+    assert!(matches!(error, Some(HelperError::TimedOut)), "{error:?}");
     closed(connection.0).await;
 }
 

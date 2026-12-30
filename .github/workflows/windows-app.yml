@@ -13,7 +13,7 @@ defaults:
 jobs:
   installer:
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7
 
@@ -58,7 +58,7 @@ jobs:
           $install = Start-Process $installer -ArgumentList '/S', "/D=$folder" -Wait -PassThru
           if ($install.ExitCode -ne 0) { throw "The installer ended with $($install.ExitCode)." }
           Get-ChildItem $folder -Recurse | Select-Object Length, FullName | Format-Table -AutoSize
-          foreach ($file in 'MotionWright.exe', 'LICENSE.txt', 'runtime\node.exe', 'runtime\node-LICENSE.txt', 'runtime\helper.mjs') {
+          foreach ($file in 'MotionWright.exe', 'LICENSE.txt', 'runtime\node.exe', 'runtime\node-LICENSE.txt', 'runtime\helper.mjs', 'runtime\THIRD-PARTY-NOTICES.txt') {
             if (-not (Test-Path "$folder\$file")) { throw "The installer left out $file." }
           }
           "INSTALLED_APP=$folder\MotionWright.exe" >> $env:GITHUB_ENV
@@ -78,7 +78,12 @@ jobs:
         run: |
           $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
           New-Item $policy -Force | Out-Null
-          New-ItemProperty $policy -Name MotionWright.exe -Value '--remote-debugging-port=9222' | Out-Null
+          # Each start of the app writes the browser's log anew. It holds every name looked up.
+          $log = Join-Path $env:RUNNER_TEMP 'net-log.json'
+          if ($log -match ' ') { throw "The path of the browser's log must have no spaces: $log" }
+          $switches = "--remote-debugging-port=9222 --log-net-log=$log"
+          New-ItemProperty $policy -Name MotionWright.exe -Value $switches | Out-Null
+          "MW_NET_LOG=$log" >> $env:GITHUB_ENV
 
       # It takes the browser that the app's window needs, to see what the app does then. It is no
       # part of the installer.
@@ -104,13 +109,52 @@ jobs:
           node apps/desktop/scripts/smoke.mjs $env:INSTALLED_APP
           --devtools-port 9222 --screenshots windows-checks/installed
 
-      # The app looks at each new graphic with Chrome. The runner has one.
-      - name: Let a graphic that means harm loose in the app's window
+      # The machine's own screen can be 1024 × 768, where the picture in the window is too small to
+      # be compared with the video.
+      - name: Make the screen as large as most are
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          Add-Type -AssemblyName System.Windows.Forms
+          "The screen: $([System.Windows.Forms.Screen]::PrimaryScreen.Bounds)"
+
+      # From the first start, with the app's own downloads, to a finished video and through a crash.
+      # Nothing names a Chrome or an FFmpeg here, so the app fetches its own.
+      - name: Make a video with the installed app as a person would
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        timeout-minutes: 20
+        run: >
+          node apps/desktop/e2e/windows/whole-app.ts $env:INSTALLED_APP
+          --devtools-port 9222 --screenshots windows-checks/whole-app
+
+      # The programs that the app has downloaded, or the same ones if it has not come to that.
+      - name: Name the app's own Chrome and FFmpeg for the next checks
+        id: tools
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 10
         run: |
-          $env:MW_CHROME_PATH = "$env:ProgramFiles\Google\Chrome\Application\chrome.exe"
-          node packages/preview-clock/safety/window.ts target/release/MotionWright.exe --devtools-port 9222
+          $folder = "$env:LOCALAPPDATA\org.motionwright.desktop\tools"
+          $found = cargo run --release -p mw-runtime --example fetch-tools -- apps/desktop/src-tauri/tools.json $folder
+          if ($LASTEXITCODE -ne 0) { throw 'The programs could not be fetched.' }
+          $found | Tee-Object -Append $env:GITHUB_ENV
+
+      # It judges by pictures of the window, not by what the app says of itself.
+      - name: See a live graphic in the app's window
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        timeout-minutes: 10
+        run: >
+          node packages/preview-clock/safety/live.ts target/release/MotionWright.exe
+          --devtools-port 9222 --screenshots windows-checks/live
+
+      # This has to be the last that starts the app, as it reads the browser's log.
+      - name: Let a graphic that means harm loose in the app's window
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        timeout-minutes: 10
+        run: >
+          node packages/preview-clock/safety/window.ts target/release/MotionWright.exe
+          --devtools-port 9222 --net-log $env:MW_NET_LOG
 
       - name: Attach the installer
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

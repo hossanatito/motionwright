@@ -5,6 +5,7 @@ mod helper_host;
 mod log_file;
 mod preview_server;
 mod programs;
+mod show_in_folder;
 mod window;
 
 use std::path::Path;
@@ -62,6 +63,7 @@ fn api() -> tauri_specta::Builder<Wry> {
         .commands(collect_commands![
             commands::app::app_status,
             commands::app::retry_helper,
+            commands::app::show_licences,
             commands::project::create_project,
             commands::project::open_project,
             commands::project::choose_project,

@@ -7,6 +7,7 @@
     "core:event:allow-unlisten",
     "allow-app-status",
     "allow-retry-helper",
+    "allow-show-licences",
     "allow-create-project",
     "allow-open-project",
     "allow-choose-project",

@@ -47,8 +47,22 @@ fn known_probe(project: &Path, content: &Content) -> Option<Probe> {
     serde_json::from_slice(&text).ok()
 }
 
+/// What `probe` finds in the file of an item. It is asked once for each content, because it has to
+/// read some kinds of files from start to end, and the project's cache keeps the answer.
+pub async fn probe_of(
+    tools: &Tools,
+    project: &Path,
+    item: &MediaItem,
+    cancel: &CancellationToken,
+) -> Result<Probe, MediaError> {
+    let (folder, file, stop) = (project.to_owned(), item.file.clone(), cancel.clone());
+    let content = blocking(move || cache::content(&folder, &file, &stop)).await?;
+    let (source, lane) = (original(project, item), Lane::asked_for());
+    probe_of_content(tools, project, &source, &content, lane, cancel).await
+}
+
 /// What `probe` finds in a file of this content. It is asked once.
-pub(crate) async fn probe_of(
+pub(crate) async fn probe_of_content(
     tools: &Tools,
     project: &Path,
     source: &Path,
@@ -420,7 +434,7 @@ impl<L: Library> Views<L> {
             let (project, file, stop) = (project.to_owned(), item.file.clone(), cancel.clone());
             blocking(move || cache::content(&project, &file, &stop)).await?
         };
-        let probe = probe_of(tools, project, &source, &content, lane, &cancel).await?;
+        let probe = probe_of_content(tools, project, &source, &content, lane, &cancel).await?;
         let step = |_, is_new| {
             if is_new {
                 shown();
