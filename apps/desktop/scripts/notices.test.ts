@@ -1,0 +1,225 @@
+// @vitest-environment node
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, expect, test } from "vitest";
+import {
+  bundleComponents,
+  crateComponents,
+  fontComponents,
+  isAllowed,
+  stdComponents,
+  writeNotices,
+} from "./notices.mjs";
+import { recordBundle } from "./record-bundle.mjs";
+
+let root: string;
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "mw-notices-"));
+});
+afterEach(() => rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
+
+async function put(file: string, text: string) {
+  await mkdir(dirname(join(root, file)), { recursive: true });
+  await writeFile(join(root, file), text);
+}
+const words = (who: string) => `Copyright ${who}\n\n${"Permission is hereby granted. ".repeat(12)}`;
+const allowed = {
+  MIT: { note: "" },
+  "Apache-2.0": { note: "" },
+  "MPL-2.0": { note: "weak copyleft", only: ["cssparser"] },
+};
+const NONE = { allowed, borrowed: [] };
+
+const npm = (name: string, more = {}) =>
+  put(
+    `node_modules/${name}/package.json`,
+    JSON.stringify({ name, version: "1.2.3", license: "MIT", ...more }),
+  );
+const bundle = (name: string) => bundleComponents({ ...NONE, repo: root, modules: [name] });
+
+test("a licence expression needs every part of an AND and one of an OR", () => {
+  expect(isAllowed("MIT", "a", allowed)).toBe(true);
+  expect(isAllowed("GPL-3.0-only", "a", allowed)).toBe(false);
+  expect(isAllowed("GPL-3.0-only OR MIT", "a", allowed)).toBe(true);
+  expect(isAllowed("GPL-3.0-only/MIT", "a", allowed)).toBe(true);
+  expect(isAllowed("MIT AND GPL-3.0-only", "a", allowed)).toBe(false);
+  expect(isAllowed("(MIT OR Apache-2.0) AND GPL-3.0-only", "a", allowed)).toBe(false);
+  expect(isAllowed("", "a", allowed)).toBe(false);
+  expect(isAllowed("MIT OR", "a", allowed)).toBe(false);
+});
+
+test("a copyleft licence is allowed only for the packages that have been looked at", () => {
+  expect(isAllowed("MPL-2.0", "cssparser", allowed)).toBe(true);
+  expect(isAllowed("MPL-2.0", "another", allowed)).toBe(false);
+});
+
+test("a bundled package is listed with its licence text, with plain line ends", async () => {
+  await npm("thing");
+  await put("node_modules/thing/LICENSE", words("Ann").replaceAll("\n", "\r\n"));
+  await put("node_modules/thing/index.js", "");
+  const { components, problems } = await bundle("node_modules/thing/index.js");
+  expect(problems).toEqual([]);
+  expect(components).toMatchObject([{ name: "thing", version: "1.2.3", license: "MIT" }]);
+  expect(components[0]?.texts).toEqual([words("Ann").trim()]);
+});
+
+test("a package without a licence text is a problem", async () => {
+  await npm("bare");
+  await put("node_modules/bare/index.js", "");
+  const { problems } = await bundle("node_modules/bare/index.js");
+  expect(problems).toEqual(["bare 1.2.3 comes with no licence text"]);
+});
+
+test("a licence that nobody has looked at is a problem", async () => {
+  await npm("strict", { license: "GPL-3.0-only" });
+  await put("node_modules/strict/LICENSE", words("Ben"));
+  await put("node_modules/strict/index.js", "");
+  const { problems } = await bundle("node_modules/strict/index.js");
+  expect(problems).toEqual([
+    "strict 1.2.3 is under GPL-3.0-only, which is not in scripts/licences/allowed.json",
+  ]);
+});
+
+test("others' code inside a package must be known", async () => {
+  await npm("outer");
+  await put("node_modules/outer/LICENSE", words("Cy"));
+  await put("node_modules/outer/vendor/inner.js", "");
+  const { problems } = await bundle("node_modules/outer/vendor/inner.js");
+  expect(problems).toEqual([expect.stringMatching(/others' code.*vendor\/inner\.js/)]);
+});
+
+test("a file that is neither the app's nor a package's is a problem", async () => {
+  await put("somewhere/loose.js", "");
+  const { problems } = await bundle("somewhere/loose.js");
+  expect(problems).toEqual([expect.stringContaining("somewhere/loose.js")]);
+});
+
+const crate = async (name: string, files: Record<string, string>, license = "MIT") => {
+  for (const [file, text] of Object.entries(files)) await put(`${name}/${file}`, text);
+  await mkdir(join(root, name), { recursive: true });
+  return { name, version: "0.1.0", license, folder: join(root, name) };
+};
+
+test("a crate is listed with every licence file in it", async () => {
+  const one = await crate("one", {
+    "LICENSE-MIT": words("Di"),
+    "src/tables/LICENSE-UNICODE": words("Unicode"),
+    "tests/LICENSE": words("only for tests"),
+    "src/license.rs": "not a licence",
+  });
+  const { components, problems } = await crateComponents({ ...NONE, crates: [one] });
+  expect(problems).toEqual([]);
+  expect(components[0]?.texts).toEqual([words("Di").trim(), words("Unicode").trim()]);
+});
+
+test("a crate without a licence text is a problem, a NOTICE alone is none", async () => {
+  const none = await crate("none", { NOTICE: words("Ed") });
+  const { problems } = await crateComponents({ ...NONE, crates: [none] });
+  expect(problems).toEqual(["none 0.1.0 comes with no licence text"]);
+});
+
+test("a text fetched from the project counts for that version only", async () => {
+  const bare = await crate("bare", {});
+  await put("texts/bare.txt", words("Fay"));
+  const entry = { for: "bare", version: "0.1.0", file: "bare.txt", from: "https://example.org/x" };
+  const given = { allowed, borrowed: [entry], texts: join(root, "texts"), crates: [bare] };
+  const found = await crateComponents(given);
+  expect(found.problems).toEqual([]);
+  expect(found.components[0]).toMatchObject({ from: entry.from, texts: [words("Fay").trim()] });
+
+  const newer = await crateComponents({ ...given, crates: [{ ...bare, version: "0.2.0" }] });
+  expect(newer.problems).toEqual(["bare 0.2.0 comes with no licence text"]);
+});
+
+test("every family of the app's own font folder needs a licence", async () => {
+  await put("public/fonts/fresh/latin.woff2", "");
+  const { problems } = await fontComponents({
+    ...NONE,
+    publicFolder: join(root, "public"),
+    css: "",
+    engineFonts: [],
+    runtimeFonts: join(root, "none"),
+  });
+  expect(problems).toEqual([expect.stringContaining("public/fonts/fresh")]);
+});
+
+test("the Rust library lists what is in it for Windows, from Rust's own notices", async () => {
+  const sysroot = join(root, "sysroot");
+  const lib = "sysroot/lib/rustlib/x86_64-pc-windows-msvc/lib";
+  for (const name of ["std", "cfg_if", "test"]) await put(`${lib}/lib${name}-0123abc.rlib`, "");
+  await put(
+    "sysroot/share/doc/rust/COPYRIGHT-library.html",
+    `<h2 id="in-tree-files">x</h2><p><b>License:</b> MIT</p><p><b>Copyright:</b> The Rust Project</p>
+<h2 id="out-of-tree-dependencies">y</h2>
+<h3>📦 cfg-if-1.0.4</h3><p><b>License:</b> MIT</p><details><summary><code>LICENSE-MIT</code></summary>
+<pre>
+Copyright &#60;Gil&#62; ${"Permission is hereby granted. ".repeat(12)}
+</pre></details>`,
+  );
+  await put("sysroot/share/doc/rust/licenses/MIT.txt", words("<holders>"));
+  const { components, problems } = await stdComponents({ ...NONE, sysroot, version: "1.0.0" });
+  expect(problems).toEqual([]);
+  expect(components.map(({ name }) => name)).toEqual(["Rust standard library", "cfg-if"]);
+  expect(components[1]?.texts[0]).toContain("Copyright <Gil>");
+
+  await put(`${lib}/libunheard-0123abc.rlib`, "");
+  const more = await stdComponents({ ...NONE, sysroot, version: "1.0.0" });
+  expect(more.problems).toEqual([expect.stringContaining("unheard")]);
+});
+
+const part = (name: string, text = words("Hal")) => ({
+  group: "The window",
+  name,
+  version: "1.0.0",
+  license: "MIT",
+  texts: [text],
+});
+
+test("the file is the same each time, whatever the order, and holds each text once", async () => {
+  const out = join(root, "NOTICES.txt");
+  await writeNotices({ file: out, components: [part("b"), part("a")], problems: [] });
+  const first = await readFile(out, "utf8");
+  await writeNotices({ file: out, components: [part("a"), part("b"), part("a")], problems: [] });
+  expect(await readFile(out, "utf8")).toBe(first);
+  expect(first.split("Copyright Hal")).toHaveLength(2);
+  expect(first.indexOf("a 1.0.0")).toBeLessThan(first.indexOf("b 1.0.0"));
+  expect(first).not.toContain("\r");
+});
+
+test("with a problem no file is written, and an old one does not stay", async () => {
+  const out = join(root, "NOTICES.txt");
+  await put("NOTICES.txt", "from before");
+  const writing = writeNotices({ file: out, components: [part("a")], problems: ["x", "y"] });
+  await expect(writing).rejects.toThrow(/x\n.*y/);
+  expect(existsSync(out)).toBe(false);
+});
+
+test("GSAP and Remotion are never to be shipped", async () => {
+  const out = join(root, "NOTICES.txt");
+  for (const name of ["gsap", "@remotion/player"]) {
+    const writing = writeNotices({ file: out, components: [part(name)], problems: [] });
+    await expect(writing).rejects.toThrow(/must not be in the installer/);
+  }
+});
+
+test("a style sheet that takes from a package is noticed", async () => {
+  const run = async (css: string) => {
+    await put("apps/desktop/src/a.css", css);
+    await put("apps/desktop/src/fonts/own.woff2", "");
+    const plugin = recordBundle() as unknown as {
+      configResolved(config: object): void;
+      generateBundle: (this: object, options: object, bundle: object) => Promise<void>;
+    };
+    plugin.configResolved({ root: join(root, "apps/desktop") });
+    const error = (message: string) => {
+      throw new Error(message);
+    };
+    const modules = { [join(root, "apps/desktop/src/a.css")]: {} };
+    await plugin.generateBundle.call({ error }, {}, { a: { modules } });
+  };
+  await run('@import "./b.css"; a { src: url("fonts/own.woff2"), url(data:x); }');
+  await expect(run('@import "some-package/x.css";')).rejects.toThrow(/some-package/);
+  await expect(run('a { src: url("../../node_modules/f/a.woff2") }')).rejects.toThrow(/a\.woff2/);
+});
