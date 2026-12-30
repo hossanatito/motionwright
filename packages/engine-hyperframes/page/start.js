@@ -113,6 +113,15 @@
     return {};
   };
 
+  // Nothing may listen for `beforeunload`. A browser asks a page that does before it lets another
+  // into its frame, so one that hangs could never be ended. HyperFrames listens for it to tidy up,
+  // which nobody needs of a page that goes.
+  const { addEventListener: listen } = window;
+  window.addEventListener = function (type, ...given) {
+    if (type !== "beforeunload") listen.call(this ?? window, type, ...given);
+  };
+  Object.defineProperty(window, "onbeforeunload", { get: () => null, set() {} });
+
   // Scripts that a script adds are marked as `withOpenScripts` in page.ts marks the page's own.
   const { prototype } = HTMLScriptElement;
   const source = Object.getOwnPropertyDescriptor(prototype, "src");
