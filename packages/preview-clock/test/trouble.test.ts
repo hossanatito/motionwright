@@ -467,6 +467,13 @@ describe("more graphics than may be live", () => {
         look,
       );
     };
+    await run(() => {
+      const counts = window as unknown as { most: number };
+      counts.most = 0;
+      new MutationObserver(() => {
+        counts.most = Math.max(counts.most, document.querySelectorAll("iframe").length);
+      }).observe(document, { childList: true, subtree: true });
+    });
     // The very last one: it was over the limit when all of them asked for a page.
     await change(["one7"], "new");
     await until("its page", arePages, 1);
@@ -484,6 +491,9 @@ describe("more graphics than may be live", () => {
     expect(await run((preview) => preview.words())).toEqual([note]);
     for (const id of waiting) await run(send, id, `${id}newer`, render);
     await noWords();
+    // Not even for a moment were there more.
+    const most = () => (window as unknown as { most: number }).most;
+    expect(await run(most)).toBe(MOST_PAGES);
   });
 });
 
