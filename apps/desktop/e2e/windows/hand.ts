@@ -132,11 +132,14 @@ export async function answerDialog(hand: Hand, title: string, file: string, app?
   if (process.platform === "win32") {
     const url = new URL("../../scripts/windows/answer-dialog.ps1", import.meta.url);
     const args = ["-NoProfile", "-File", fileURLToPath(url), String(app), title, file];
-    const { status, stdout } = spawnSync("pwsh", args, {
+    const { status, signal, error, stdout } = spawnSync("pwsh", args, {
       ...{ encoding: "utf8", stdio: ["ignore", "pipe", "inherit"], timeout: 120_000 },
     });
-    console.log(stdout.trim());
-    if (status !== 0) throw new Error(`The dialog "${title}" could not be answered.`);
+    console.log(stdout?.trim());
+    if (status !== 0) {
+      const how = error?.message ?? `the script ended with ${signal ?? status}`;
+      throw new Error(`The dialog "${title}" could not be answered: ${how}.`);
+    }
     return;
   }
   // GTK's dialog, on a screen without a window manager, so it has to be given the keyboard. The path
