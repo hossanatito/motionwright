@@ -4,13 +4,13 @@ import type { Clip, Graphic, MediaItem } from "../../../apps/desktop/src/real-ap
 import type { FileAnswer, GraphicAnswer } from "./answers.ts";
 import { Film, type FilmOptions } from "./film.ts";
 import { GraphicPage } from "./page.ts";
-import type { LivePages } from "./pages.ts";
+import type { StoppedPages } from "./pages.ts";
 import { covers, shownFrame } from "./schedule.ts";
 import { Tries } from "./tries.ts";
 
 /** What all videos on the stage have in common. */
 export type Shared = Pick<FilmOptions, "framesPerSecond" | "refresh" | "group" | "onChange"> & {
-  pages: LivePages;
+  stopped: StoppedPages;
 };
 
 /** Where the playhead is: at a frame, or moving, with the clock's exact place. */
@@ -170,7 +170,7 @@ type Picture = { key: string; url: string } & (
 /**
  * A graphic. Its page is shown until its render is there, which then takes the page's place where
  * nobody can see it happen. The same goes for a page or a render of a newer look. If the app has no
- * page for it, there is a note until the render is there.
+ * page for it, or there are too many already, there is a note until the render is there.
  */
 export class GraphicLayer implements Layer {
   readonly element = makePlace();
@@ -184,6 +184,8 @@ export class GraphicLayer implements Layer {
   #seen: Picture | undefined;
   /** A render that the browser cannot play, and when that turned out. */
   #broken: { url: string; at: number } | undefined;
+  /** Whether it may have a page. */
+  mayBeLive = true;
 
   constructor(
     graphic: () => Graphic,
@@ -192,9 +194,13 @@ export class GraphicLayer implements Layer {
     isLive: boolean,
   ) {
     this.#graphic = graphic;
-    this.#answer = answer;
+    this.#answer = () => (this.mayBeLive ? answer() : { ...answer(), liveUrl: undefined });
     this.#shared = shared;
     this.#isLive = isLive;
+  }
+
+  get hasPage(): boolean {
+    return this.#pictures.some(({ page }) => page?.isRunning);
   }
 
   get isShown(): boolean {
@@ -233,7 +239,10 @@ export class GraphicLayer implements Layer {
       page?.show(this.#frameForPage(clip, moment), now);
     }
     this.#choose(isMoving);
-    for (const one of this.#pictures) one.page?.see(isCovered, one === this.#seen, now);
+    for (const one of this.#pictures) {
+      one.page?.see(isCovered, one === this.#seen, now);
+      if (!moment.isAway) one.page?.check(now);
+    }
   }
 
   /** The frame that a page draws. A still stands for the whole clip while the project plays. */
@@ -250,9 +259,15 @@ export class GraphicLayer implements Layer {
     return shownFrame(clip, Math.max(clip.start, Math.min(next, last)), length);
   }
 
+  /** Whether it has a page, or has nothing else and would get one if it may. */
+  get wantsPage(): boolean {
+    return this.hasPage || this.#pictures.length === 0;
+  }
+
   /** Makes what there is to show and is not here yet. */
   #collect(now: number): void {
     const { key, liveUrl, renderedUrl } = this.#answer();
+    if (!this.mayBeLive) for (const one of this.#pictures) if (one.page) this.#drop(one);
     if (key === undefined) return;
     const has = (url: string) => this.#pictures.some((one) => one.key === key && one.url === url);
     const broken = this.#pictures.find(({ film }) => film?.isBroken);

@@ -1,5 +1,5 @@
-// Shows a real graphic in the window, from another site as in the app, and looks at pictures of the
-// window. On Windows, packages/preview-clock/safety/live.ts does the same with the built app.
+// Shows a real graphic in the window, from a host of its own as in the app, and looks at pictures of
+// the window. packages/preview-clock/safety/live.ts does the same with the built app.
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -98,7 +98,10 @@ test("a graphic is seen before it is rendered, after that, and while it plays", 
         },
       });
     },
-    { liveUrl: `${address}${entry}`, render: `${address}/render.webm` },
+    {
+      liveUrl: `${address.replace("127.0.0.1", "title.localhost")}${entry}`,
+      render: `${address}/render.webm`,
+    },
   );
   let looks = 0;
   await checkSeen({

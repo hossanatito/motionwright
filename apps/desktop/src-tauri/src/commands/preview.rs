@@ -214,7 +214,7 @@ impl Previews {
         self.give_up_others(id, &key);
         let live_url = match self.page(id, &key) {
             Some(url) => Some(url),
-            None if self.server.origin().is_none() => None,
+            None if !self.server.has_port() => None,
             None => Some(self.make_page(project, &look).await?),
         };
         let file = rendered_file(project.folder(), &key);
@@ -1075,7 +1075,9 @@ mod tests {
             let asking = tokio::task::spawn_blocking(move || {
                 use std::io::Write;
                 let (host, path) = url["http://".len()..].split_once('/').unwrap();
-                let mut stream = std::net::TcpStream::connect(host).unwrap();
+                // Only a browser knows for certain where names under `localhost` are.
+                let port: u16 = host.split_once(':').unwrap().1.parse().unwrap();
+                let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
                 write!(
                     stream,
                     "GET /{path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
@@ -1253,7 +1255,7 @@ mod tests {
         assert_ne!((&new.key, &new.live_url), (&old.key, &old.live_url));
         test.wait_until(|| test.renders().len() == 2).await;
         assert_eq!(test.asked("job/cancel").len(), 1);
-        assert_eq!(test.get(old.live_url.as_ref().unwrap()).await.0, 404);
+        assert_eq!(test.get(old.live_url.as_ref().unwrap()).await.0, 403);
         assert_eq!(test.get(new.live_url.as_ref().unwrap()).await.0, 200);
         test.wait_until(|| test.previews_made().len() == 1).await;
         assert_ne!(test.previews_made(), old_folders);
@@ -1376,7 +1378,7 @@ mod tests {
             .await;
         test.wait_until(|| test.previews_made().is_empty()).await;
         test.wait_until(|| test.names_in("cache").is_empty()).await;
-        assert_eq!(test.get(&a.live_url.unwrap()).await.0, 404);
+        assert_eq!(test.get(&a.live_url.unwrap()).await.0, 403);
         assert_eq!(
             test.prepare(ids[0]).await,
             Err(EditError::Closed.to_string())
@@ -1418,7 +1420,7 @@ mod tests {
         assert_eq!(test.live(ids[0]).await, urls[0]);
         assert_eq!(test.previews_made().len(), PAGES);
         test.prepare(test.add("One more")).await.unwrap();
-        assert_eq!(test.get(&urls[1]).await.0, 404);
+        assert_eq!(test.get(&urls[1]).await.0, 403);
         for url in [&urls[0], &urls[2], &urls[PAGES - 1]] {
             assert_eq!(test.get(url).await.0, 200);
         }
@@ -1451,7 +1453,7 @@ mod tests {
         let refusal = test.previews.keep(id, page).unwrap_err();
         assert_eq!(refusal, EditError::Closed.to_string());
         assert!(lock(&test.previews.pages).is_empty());
-        assert_eq!(test.get(&url).await.0, 404);
+        assert_eq!(test.get(&url).await.0, 403);
         test.wait_until(|| !root.exists()).await;
     }
 

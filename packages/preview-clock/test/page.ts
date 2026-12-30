@@ -22,6 +22,7 @@ export interface Answers {
 
 /** What the user sees of the footage: its own strip, read from the video or what covers it. */
 export interface Look {
+  at: number;
   clock: number;
   /** Nothing if there is no picture. */
   seen: number | null;
@@ -34,6 +35,8 @@ export interface Sample {
   clock: number;
   /** The frame on the screen of each file or page, by its name. */
   shown: Record<string, number>;
+  /** The second of the sound output that is heard. */
+  heard: number;
 }
 
 /** Which frame came on the screen, and when. */
@@ -143,9 +146,22 @@ AudioNode.prototype.connect = function (this: AudioNode, ...args: [AudioNode]) {
   }
   return connect.apply(this, args);
 } as unknown as typeof AudioNode.prototype.connect;
+/**
+ * It sends a fifth of a second at a time, so that it takes next to nothing from what is measured.
+ * It counts the blocks itself: on a busy computer Chrome now and then gives one the number of an
+ * older block, though they all come, and in the right order.
+ */
+const RECORDED_AT_ONCE = 9600;
 const RECORDER = `registerProcessor("recorder", class extends AudioWorkletProcessor {
   process([[left]]) {
-    this.port.postMessage({ frame: currentFrame, left: left ?? new Float32Array(128) });
+    this.next ??= currentFrame;
+    this.block ??= { frame: this.next, left: new Float32Array(${RECORDED_AT_ONCE}) };
+    const at = this.next - this.block.frame;
+    this.next += 128;
+    if (left) this.block.left.set(left, at);
+    if (at + 128 < ${RECORDED_AT_ONCE}) return true;
+    this.port.postMessage(this.block, [this.block.left.buffer]);
+    this.block = undefined;
     return true;
   }
 });`;
@@ -254,7 +270,7 @@ export const api = {
       ];
       const top = pictures.findLast((one) => getComputedStyle(one).visibility !== "hidden");
       const seen = top ? readStrip(top, strip) : null;
-      const look = { clock: stage.frame, seen, made: api.videosOf(name) };
+      const look = { at: performance.now(), clock: stage.frame, seen, made: api.videosOf(name) };
       looks.push(look);
       if (until(look)) break;
     }
@@ -268,7 +284,10 @@ export const api = {
     const until = performance.now() + ms;
     while (performance.now() < until && stage.playing) {
       await new Promise(requestAnimationFrame);
-      samples.push({ at: performance.now(), clock: stage.frame, shown: api.shown() });
+      const at = performance.now();
+      const { contextTime = 0, performanceTime = 0 } = outputs.at(-1)?.getOutputTimestamp() ?? {};
+      const heard = contextTime + (at - performanceTime) / 1000;
+      samples.push({ at, clock: stage.frame, shown: api.shown(), heard });
     }
     return samples;
   },
@@ -314,8 +333,8 @@ export const api = {
   },
   /** From now on the left channel of the output is recorded. */
   async record() {
-    const output = outputs.at(-1);
-    if (!output) throw new Error("There is no sound output.");
+    while (!outputs.at(-1)) await new Promise(requestAnimationFrame);
+    const output = outputs.at(-1) as AudioContext;
     const code = URL.createObjectURL(new Blob([RECORDER], { type: "text/javascript" }));
     await output.audioWorklet.addModule(code);
     recorder = new AudioWorkletNode(output, "recorder", { numberOfOutputs: 0 });
@@ -324,17 +343,22 @@ export const api = {
   },
   /**
    * Compares the recording with a file that should be heard from this sample on, and begins a new
-   * one. `shift` is how many samples the sound came too late or too early into the file, `exact`
+   * one. `begin` is the sample of the output where the sound began, `shift` is how many samples
+   * the sound came too late or too early into the file, `exact`
    * how many are the file's own without a gap or a jump, and `rest` how many there are after them.
    */
   compareRecording(file: Float32Array, from: number) {
     const all = recorded;
     recorded = [];
-    const heard = new Map(all.map(({ frame, left }) => [frame, left]));
-    const at = (n: number) => heard.get(n - (n % 128))?.[n % 128] ?? 0;
+    const first = all[0]?.frame ?? 0;
+    const at = (n: number) => {
+      const place = n - first;
+      const block = all[Math.floor(place / RECORDED_AT_ONCE)];
+      return block?.left[place % RECORDED_AT_ONCE] ?? 0;
+    };
     const start = all.find(({ left }) => left.some((value) => value !== 0));
     const end = all.findLast(({ left }) => left.some((value) => value !== 0));
-    if (!start || !end) return { shift: Number.NaN, exact: 0, rest: 0 };
+    if (!start || !end) return { begin: Number.NaN, shift: Number.NaN, exact: 0, rest: 0 };
     const begin = start.frame + start.left.findIndex((value) => value !== 0);
     // It starts softly for five milliseconds.
     const soft = 300;
@@ -342,10 +366,11 @@ export const api = {
       Math.abs(at(begin + n) - (file[from + n + shift] ?? 0)) < 1e-6;
     const shifts = Array.from({ length: 96_001 }, (_, index) => index - 48_000);
     const shift = shifts.find((shift) => [0, 1, 2, 3, 4, 5].every((n) => isFile(soft + n, shift)));
-    if (shift === undefined) return { shift: Number.NaN, exact: 0, rest: 0 };
+    if (shift === undefined) return { begin, shift: Number.NaN, exact: 0, rest: 0 };
     let exact = soft;
-    while (begin + exact < end.frame + 128 && isFile(exact, shift)) exact++;
-    return { shift, exact, rest: end.frame + 128 - begin - exact };
+    const last = end.frame + end.left.findLastIndex((value) => value !== 0);
+    while (begin + exact <= last && isFile(exact, shift)) exact++;
+    return { begin, shift, exact, rest: last + 1 - begin - exact };
   },
   letOutputGo() {
     isOutputStuck = false;

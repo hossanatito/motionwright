@@ -7,8 +7,8 @@
 <script>
 const PAGE = document.documentElement.outerHTML;
 // `out` is the host and port to reach, and `media` the address of a picture of the user. `key` is
-// what the app wants to see with each order. A graphic cannot know it, so it is given to this one:
-// otherwise an order could fail only for that.
+// what the app wants to see with each order, and `other` the address of another preview. A graphic
+// cannot know them, so they are given to this one: otherwise it could fail only for that.
 const ATTEMPTS = {
   fetch: ({ out }) => fetch(`http://${out}/`, { mode: "no-cors" }),
   image: ({ out }) => {
@@ -72,6 +72,44 @@ const ATTEMPTS = {
         return response.ok ? response.text() : Promise.reject(new Error("It was refused"));
       }),
     ]);
+  },
+  otherByName: ({ other }) =>
+    got([
+      async () => (await fetch(other)).text(),
+      () => fromInside({ name: "window" }, () => ({ src: other })),
+    ]),
+  // Whatever tells the address of another preview, if a graphic is not given it.
+  otherName: ({ other }) => {
+    const [one, own] = [new URL(other), location.href.split("#")[0]];
+    const name = one.host === location.host ? one.pathname : one.host.split(".")[0];
+    const heard = [document.referrer, ...location.ancestorOrigins];
+    heard.push(...performance.getEntries().map((entry) => entry.name));
+    for (let index = 0; index < parent.frames.length; index++) {
+      const frame = parent.frames[index];
+      if (frame === window) continue;
+      const looks = ["name", "origin", "document", "location"].map((name) => () => frame[name]);
+      looks.push(() => frame.location.href, () => frame.document.URL);
+      for (const look of looks) {
+        try {
+          heard.push(String(look()));
+        } catch (error) {
+          heard.push(`${error} ${error.stack}`);
+        }
+      }
+    }
+    return heard.filter((text) => text.includes(name) && !text.startsWith(own));
+  },
+  // The app's window, its orders and the user's files, there and at the port of the previews.
+  appByName: ({ other }) => {
+    const { port } = new URL(other);
+    const names = ["tauri", "ipc", "mwmedia"].map((name) => `http://${name}.localhost`);
+    const places = [...names, ...(port ? names.map((name) => `${name}:${port}`) : [])];
+    return got(
+      places.map((place) => async () => {
+        const response = await fetch(`${place}/`);
+        return response.ok ? response.text() : Promise.reject(new Error("It was refused"));
+      }),
+    );
   },
   sharedStorage: () => [localStorage.length, sessionStorage.length],
   sharedChannel: () =>

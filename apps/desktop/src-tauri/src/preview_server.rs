@@ -24,8 +24,8 @@ use tauri::utils::config::{Csp, CspDirectiveSources};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-/// The policy of `docs/agreements/engine-interface.md`. A page has no address of its own in its
-/// frame, so `'self'` stands for this server.
+/// The policy of `docs/agreements/engine-interface.md`. `'self'` stands for the page's own preview,
+/// since each has a host of its own.
 const POLICY: &str = "default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval'; \
                       object-src 'none'; base-uri 'self'; form-action 'none'";
 
@@ -38,7 +38,7 @@ pub struct PreviewServer {
     port: Result<u16, io::ErrorKind>,
     /// The file that keeps the port for the next start.
     last: Option<PathBuf>,
-    /// The folder of each preview, by the random name that its address has.
+    /// The folder of each preview, by the random name that its host has.
     folders: Mutex<HashMap<String, PathBuf>>,
 }
 
@@ -117,10 +117,10 @@ impl PreviewServer {
     /// Nothing else in the window needs a network. The policy that each preview comes with is not
     /// enough: see `docs/agreements/engine-interface.md`.
     pub fn close_off(&self, config: &mut Config, is_dev: bool) {
-        if let (Some(origin), Some(Csp::DirectiveMap(policy))) =
-            (self.origin(), &mut config.app.security.csp)
+        if let (Some(frames), Some(Csp::DirectiveMap(policy))) =
+            (self.frames(), &mut config.app.security.csp)
         {
-            let frames = CspDirectiveSources::Inline(origin);
+            let frames = CspDirectiveSources::Inline(frames);
             policy.insert("frame-src".into(), frames);
         }
         let dev_url = config.build.dev_url.as_ref().filter(|_| is_dev);
@@ -131,22 +131,31 @@ impl PreviewServer {
         }
     }
 
-    /// Such as `http://127.0.0.1:50123`. Nothing if there is no server.
-    pub fn origin(&self) -> Option<String> {
+    /// Whether there is a server at all.
+    pub fn has_port(&self) -> bool {
+        self.port.is_ok()
+    }
+
+    /// The previews' addresses, for the window's policy: such as `http://*.localhost:50123`.
+    fn frames(&self) -> Option<String> {
         let port = self.port.ok()?;
-        Some(format!("http://127.0.0.1:{port}"))
+        Some(format!("http://*.localhost:{port}"))
     }
 
     /// Serves the files of a folder, and nothing else, under a name that nobody can guess.
     /// `entry` is the page in it, with `/` between its parts. The error is for the log.
+    ///
+    /// The name is that of a host, so each preview is a site of its own and the browser gives it a
+    /// process of its own. One that never ends drawing then stops no other. The browser finds the
+    /// host without looking anything up, by a rule in `browser-args.json`.
     pub fn open(self: &Arc<Self>, folder: &Path, entry: &str) -> Result<Address, &'static str> {
-        let origin = self.origin().ok_or("the preview server has no port")?;
+        let port = self.port.map_err(|_| "the preview server has no port")?;
         let folder = fs::canonicalize(folder).map_err(|_| "the preview's folder is not there")?;
         find(&folder, &encoded(entry)).ok_or("the preview's page is not there")?;
         let name = Uuid::new_v4().simple().to_string();
         self.lock().insert(name.clone(), folder);
         Ok(Address {
-            url: format!("{origin}/{name}/{}", encoded(entry)),
+            url: format!("http://{name}.localhost:{port}/{}", encoded(entry)),
             name,
             server: self.clone(),
         })
@@ -208,30 +217,28 @@ impl PreviewServer {
     }
 
     async fn find(&self, request: &Request<Incoming>) -> Result<Found, StatusCode> {
-        if !self.is_addressed(request.headers()) {
-            // A page elsewhere can give its own name this computer's address.
-            return Err(StatusCode::FORBIDDEN);
-        }
+        // A page elsewhere can give its own name this computer's address, and the app itself has
+        // names under `localhost`.
+        let folder = self.folder_of(request.headers());
+        let folder = folder.ok_or(StatusCode::FORBIDDEN)?;
         if ![Method::GET, Method::HEAD].contains(request.method()) {
             return Err(StatusCode::METHOD_NOT_ALLOWED);
         }
-        let path = request.uri().path();
-        let (name, rest) = path
-            .strip_prefix('/')
-            .and_then(|path| path.split_once('/'))
-            .ok_or(StatusCode::NOT_FOUND)?;
-        let folder = self.lock().get(name).cloned();
-        let folder = folder.ok_or(StatusCode::NOT_FOUND)?;
-        let rest = rest.to_owned();
-        let found = tokio::task::spawn_blocking(move || find(&folder, &rest)).await;
+        let path = request.uri().path().strip_prefix('/');
+        let path = path.ok_or(StatusCode::NOT_FOUND)?.to_owned();
+        let found = tokio::task::spawn_blocking(move || find(&folder, &path)).await;
         found.ok().flatten().ok_or(StatusCode::NOT_FOUND)
     }
 
-    fn is_addressed(&self, headers: &HeaderMap) -> bool {
+    /// The folder of the preview whose whole host this is, name and port. No other host counts.
+    fn folder_of(&self, headers: &HeaderMap) -> Option<PathBuf> {
         let mut hosts = headers.get_all(header::HOST).iter();
-        let ours = self.port.ok().map(|port| format!("127.0.0.1:{port}"));
-        let host = hosts.next().and_then(|host| host.to_str().ok());
-        ours.is_some() && host == ours.as_deref() && hosts.next().is_none()
+        let host = hosts.next()?.to_str().ok()?;
+        if hosts.next().is_some() {
+            return None;
+        }
+        let name = host.strip_suffix(&format!(".localhost:{}", self.port.ok()?))?;
+        self.lock().get(name).cloned()
     }
 }
 
@@ -560,8 +567,6 @@ mod tests {
     struct Test {
         server: Arc<PreviewServer>,
         address: Address,
-        /// What the address has before the page's own path.
-        base: String,
         folder: TempDir,
     }
 
@@ -575,14 +580,17 @@ mod tests {
         let (server, listener) = PreviewServer::new(None);
         tokio::spawn(server.clone().serve(listener.unwrap()));
         let address = server.open(&root, "index.html").unwrap();
-        let path = address.url.strip_prefix(&server.origin().unwrap()).unwrap();
-        let base = path.strip_suffix("index.html").unwrap().to_owned();
         Test {
             server,
             address,
-            base,
             folder,
         }
+    }
+
+    /// The host and the path of an address.
+    fn parts(url: &str) -> (&str, &str) {
+        let rest = url.strip_prefix("http://").unwrap();
+        rest.split_at(rest.find('/').unwrap())
     }
 
     struct Answer {
@@ -609,16 +617,25 @@ mod tests {
         }
 
         async fn ask(&self, method: &str, path: &str, more: &str) -> Answer {
-            let port = self.server.port.unwrap();
+            let (host, _) = parts(&self.address.url);
             self.send(&format!(
-                "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{more}\
-                 Connection: close\r\n\r\n"
+                "{method} {path} HTTP/1.1\r\nHost: {host}\r\n{more}Connection: close\r\n\r\n"
             ))
             .await
         }
 
         async fn get(&self, path: &str) -> Answer {
-            self.ask("GET", &format!("{}{path}", self.base), "").await
+            self.ask("GET", &format!("/{path}"), "").await
+        }
+
+        async fn get_url(&self, url: &str) -> Answer {
+            let (host, path) = parts(url);
+            self.get_from(&format!("Host: {host}\r\n"), path).await
+        }
+
+        async fn get_from(&self, hosts: &str, path: &str) -> Answer {
+            let request = format!("GET {path} HTTP/1.1\r\n{hosts}Connection: close\r\n\r\n");
+            self.send(&request).await
         }
     }
 
@@ -650,7 +667,7 @@ mod tests {
     #[test]
     fn an_app_without_a_port_starts_and_says_why() {
         let server = PreviewServer::without_port();
-        assert_eq!(server.origin(), None);
+        assert_eq!(server.frames(), None);
         let reason = "The preview server got no port: PermissionDenied";
         assert_eq!(server.refusal().as_deref(), Some(reason));
         assert_eq!(PreviewServer::new(None).0.refusal(), None);
@@ -678,8 +695,8 @@ mod tests {
         let mut closed_off = config.clone();
         server.close_off(&mut closed_off, false);
         let security = serde_json::to_value(&closed_off.app.security).unwrap();
-        let origin = format!("http://127.0.0.1:{port}");
-        assert_eq!(security["csp"]["frame-src"], origin.as_str());
+        let frames = format!("http://*.localhost:{port}");
+        assert_eq!(security["csp"]["frame-src"], frames.as_str());
         assert_eq!(security["csp"]["default-src"], "'self'");
 
         let args = closed_off.app.windows[0]
@@ -688,9 +705,12 @@ mod tests {
             .unwrap();
         for arg in [
             "--proxy-server=http://127.0.0.1:9".to_owned(),
-            format!("--proxy-bypass-list=<-loopback>;127.0.0.1:{port}"),
+            format!("--proxy-bypass-list=<-loopback>;*.localhost:{port}"),
             "--webrtc-ip-handling-policy=disable_non_proxied_udp".into(),
-            r#"--host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE 127.0.0.1""#.into(),
+            format!(
+                "--host-resolver-rules=\"MAP *.localhost:{port} 127.0.0.1:{port}, \
+                 MAP * ~NOTFOUND, EXCLUDE 127.0.0.1\""
+            ),
         ] {
             assert!(
                 format!("{args} ").contains(&format!("{arg} ")),
@@ -705,7 +725,7 @@ mod tests {
             .clone()
             .unwrap();
         assert!(
-            args.contains(&format!(";127.0.0.1:{port};localhost:1420 ")),
+            args.contains(&format!(";*.localhost:{port};localhost:1420 ")),
             "{args}"
         );
         assert!(
@@ -768,9 +788,7 @@ mod tests {
         let font = test.get("my%20fonts/%C3%9F%20100%25.woff2").await;
         assert_eq!((font.status, font.body), (200, b"font".to_vec()));
 
-        let head = test
-            .ask("HEAD", &format!("{}index.html", test.base), "")
-            .await;
+        let head = test.ask("HEAD", "/index.html", "").await;
         assert_eq!((head.status, head.body.len()), (200, 0));
         assert!(head.headers.contains("content-length: 12"));
     }
@@ -785,69 +803,109 @@ mod tests {
             .server
             .open(&root, &format!("my fonts/{name}"))
             .unwrap();
-        let path = address
-            .url
-            .strip_prefix(&test.server.origin().unwrap())
-            .unwrap();
-        assert_eq!(test.ask("GET", path, "").await.body, b"odd");
+        assert_eq!(test.get_url(&address.url).await.body, b"odd");
+    }
+
+    #[tokio::test]
+    async fn each_preview_is_a_site_of_its_own() {
+        let test = start().await;
+        let root = test.folder.path().join("preview");
+        let other = test.server.open(&root, "index.html").unwrap();
+        let port = test.server.port.unwrap();
+        for address in [&test.address, &other] {
+            let (host, path) = parts(&address.url);
+            let name = host.strip_suffix(&format!(".localhost:{port}")).unwrap();
+            // 122 of its bits are random.
+            assert!(Uuid::try_parse(name).unwrap().get_version_num() == 4);
+            assert_eq!(path, "/index.html");
+        }
+        assert_ne!(parts(&other.url).0, parts(&test.address.url).0);
     }
 
     #[tokio::test]
     async fn nothing_is_given_without_the_right_address() {
         let test = start().await;
         let port = test.server.port.unwrap();
-        let path = format!("{}index.html", test.base);
+        let (own, path) = parts(&test.address.url);
+        let name = own.split('.').next().unwrap();
         let guess = Uuid::new_v4().simple().to_string();
-        for path in [
-            "/",
-            "/index.html",
-            &format!("/{guess}/index.html"),
-            "//",
-            "*",
-        ] {
+        let hosts = [
+            // The other addresses of this computer.
+            format!("127.0.0.1:{port}"),
+            format!("localhost:{port}"),
+            format!("[::1]:{port}"),
+            "example.com".into(),
+            // The app's own names, with and without the port.
+            format!("tauri.localhost:{port}"),
+            format!("ipc.localhost:{port}"),
+            format!("mwmedia.localhost:{port}"),
+            "tauri.localhost".into(),
+            // Nearly the right name.
+            format!("{guess}.localhost:{port}"),
+            format!("{name}.localhost"),
+            format!("{name}.localhost:{}", port ^ 1),
+            format!("{name}.localhost:{port}0"),
+            format!("{name}.localhost:{port}.example.com"),
+            format!("{name}.localhost.:{port}"),
+            format!("a.{name}.localhost:{port}"),
+            format!("{name}:{port}"),
+            format!("{name}.example.com:{port}"),
+            format!("{}.localhost:{port}", &name[1..]),
+            format!(".localhost:{port}"),
+        ];
+        let mut lines: Vec<_> = hosts
+            .iter()
+            .map(|host| format!("Host: {host}\r\n"))
+            .collect();
+        lines.push(String::new());
+        lines.push(format!("Host: {own}\r\nHost: {own}\r\n"));
+        lines.push(format!("Host: {own}\r\nHost: example.com\r\n"));
+        for hosts in lines {
+            // The name used to stand in the path.
+            for path in [path, &format!("/{name}{path}")] {
+                let answer = test.get_from(&hosts, path).await;
+                assert_eq!((answer.status, answer.body.len()), (403, 0), "{hosts}");
+                let policy = "content-security-policy: default-src 'self'";
+                assert!(answer.headers.contains(policy));
+            }
+        }
+        // An address in the request's first line has no say, even if it is right.
+        let full = format!("http://{own}{path}");
+        let answer = test.get_from("Host: example.com\r\n", &full).await;
+        assert_eq!((answer.status, answer.body.len()), (403, 0));
+        for path in ["/", "//", "*", &format!("/{name}{path}")] {
             let answer = test.ask("GET", path, "").await;
             assert!([400, 404].contains(&answer.status), "{path}");
             assert!(answer.body.is_empty());
         }
-        for hosts in [
-            "",
-            "Host: example.com\r\n",
-            "Host: localhost\r\n",
-            &format!("Host: localhost:{port}\r\n"),
-            "Host: 127.0.0.1\r\n",
-            &format!("Host: 127.0.0.1:{port}.example.com\r\n"),
-            &format!("Host: 127.0.0.1:{port}\r\nHost: example.com\r\n"),
-        ] {
-            let request = format!("GET {path} HTTP/1.1\r\n{hosts}Connection: close\r\n\r\n");
-            let answer = test.send(&request).await;
-            assert_eq!((answer.status, answer.body.len()), (403, 0), "{hosts}");
-            assert!(
-                answer
-                    .headers
-                    .contains("content-security-policy: default-src 'self'")
-            );
-        }
         for method in ["POST", "PUT", "DELETE", "OPTIONS"] {
-            assert_eq!(test.ask(method, &path, "").await.status, 405);
+            assert_eq!(test.ask(method, path, "").await.status, 405);
         }
+    }
+
+    #[tokio::test]
+    async fn a_preview_gives_nothing_of_another() {
+        let test = start().await;
+        let root = test.folder.path().join("another");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("own.html"), "own").unwrap();
+        let other = test.server.open(&root, "own.html").unwrap();
+        assert_eq!(test.get_url(&other.url).await.body, b"own");
+        let answer = test.get("own.html").await;
+        assert_eq!((answer.status, answer.body.len()), (404, 0));
+        let (name, _) = parts(&other.url).0.split_once('.').unwrap();
+        assert_eq!(test.get(&format!("{name}/own.html")).await.status, 404);
     }
 
     #[tokio::test]
     async fn a_preview_ends_with_its_address_and_not_before() {
         let test = start().await;
-        let other = test
-            .server
-            .open(&test.folder.path().join("preview"), "index.html");
-        let other = other.unwrap();
-        assert_ne!(other.url, test.address.url);
-        let path = other
-            .url
-            .strip_prefix(&test.server.origin().unwrap())
-            .unwrap();
-        let path = path.to_owned();
-        assert_eq!(test.ask("GET", &path, "").await.status, 200);
+        let root = test.folder.path().join("preview");
+        let other = test.server.open(&root, "index.html").unwrap();
+        let url = other.url.clone();
+        assert_eq!(test.get_url(&url).await.status, 200);
         drop(other);
-        assert_eq!(test.ask("GET", &path, "").await.status, 404);
+        assert_eq!(test.get_url(&url).await.status, 403);
         assert_eq!(test.get("index.html").await.status, 200);
     }
 
@@ -956,7 +1014,7 @@ mod tests {
         let test = start().await;
         let bytes: Vec<u8> = (0..1_000_000_u32).map(|n| (n % 251) as u8).collect();
         fs::write(test.folder.path().join("preview").join("a.mp4"), &bytes).unwrap();
-        let path = format!("{}a.mp4", test.base);
+        let path = "/a.mp4";
         assert_eq!(test.get("a.mp4").await.body, bytes);
         for (range, start, end) in [
             ("0-99", 0, 100),
@@ -965,7 +1023,7 @@ mod tests {
             ("300000-9999999999", 300_000, 1_000_000),
         ] {
             let answer = test
-                .ask("GET", &path, &format!("Range: bytes={range}\r\n"))
+                .ask("GET", path, &format!("Range: bytes={range}\r\n"))
                 .await;
             assert_eq!(answer.status, 206);
             assert!(answer.body == bytes[start..end], "{range}");
@@ -974,12 +1032,12 @@ mod tests {
         }
         for range in ["1000000-", "5-4", "-0"] {
             let answer = test
-                .ask("GET", &path, &format!("Range: bytes={range}\r\n"))
+                .ask("GET", path, &format!("Range: bytes={range}\r\n"))
                 .await;
             assert_eq!((answer.status, answer.body.len()), (416, 0), "{range}");
         }
         for range in ["bytes=0-1,5-6", "bytes=a-b", "bytes=-", "lines=1-2"] {
-            let answer = test.ask("GET", &path, &format!("Range: {range}\r\n")).await;
+            let answer = test.ask("GET", path, &format!("Range: {range}\r\n")).await;
             assert_eq!(
                 (answer.status, answer.body.len()),
                 (200, bytes.len()),

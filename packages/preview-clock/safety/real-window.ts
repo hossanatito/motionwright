@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import puppeteer, { type Browser, type Page } from "puppeteer-core";
-import { startApp } from "../../../apps/desktop/scripts/started-app.ts";
+import { APP_DATA, startApp } from "../../../apps/desktop/scripts/started-app.ts";
 
 /** The first start on a new machine is slow. */
 const OPEN_LIMIT_MS = 120_000;
@@ -18,35 +18,40 @@ const WHY: Record<string, string> = {
 
 /** Stops at once if one of these variables does not name a program. */
 export function needPrograms(...names: string[]): void {
-  if (process.platform !== "win32") throw new Error("This test is for Windows.");
   for (const name of names) {
     if (!existsSync(process.env[name] ?? "")) throw new Error(`Set ${name} to ${WHY[name]}.`);
   }
 }
 
-export function openApp(program: string, port: string, env: NodeJS.ProcessEnv = {}) {
-  const app = startApp(resolve(program), env);
-
-  /** Tries until `attempt` returns something, or the app has ended. */
-  async function until<T>(
-    what: string,
-    attempt: () => T | Promise<T>,
-    limit = LIMIT_MS,
-  ): Promise<NonNullable<T>> {
-    const end = Date.now() + limit;
-    let reason: unknown;
-    while (Date.now() < end) {
-      app.checkRunning();
-      try {
-        const result = await attempt();
-        if (result) return result;
-      } catch (error) {
-        reason = error;
-      }
-      await sleep(200);
+/** Tries until `attempt` returns something, or `check` throws. */
+export async function until<T>(
+  what: string,
+  attempt: () => T | Promise<T>,
+  limit = LIMIT_MS,
+  check = () => {},
+): Promise<NonNullable<T>> {
+  const end = Date.now() + limit;
+  let reason: unknown;
+  while (Date.now() < end) {
+    check();
+    try {
+      const result = await attempt();
+      if (result) return result;
+    } catch (error) {
+      reason = error;
     }
-    throw new Error(`${what} did not come in ${limit / 1000} seconds`, { cause: reason });
+    await sleep(200);
   }
+  throw new Error(`${what} did not come in ${limit / 1000} seconds`, { cause: reason });
+}
+
+export function openApp(program: string, port: string) {
+  if (process.platform !== "win32") throw new Error("This test is for Windows.");
+  const app = startApp(resolve(program));
+
+  /** Fails at once when the app has ended. */
+  const whileItRuns = <T>(what: string, attempt: () => T | Promise<T>, limit?: number) =>
+    until(what, attempt, limit, app.checkRunning);
 
   /** Calls one of the app's commands, as the window does. */
   async function command<T>(page: Page, name: string, args: object = {}): Promise<T> {
@@ -68,16 +73,16 @@ export function openApp(program: string, port: string, env: NodeJS.ProcessEnv = 
   async function withPage(work: (page: Page, browser: Browser) => Promise<void>): Promise<void> {
     let browser: Browser | undefined;
     try {
-      browser = await until(
+      browser = await whileItRuns(
         "The app's window",
         () => puppeteer.connect({ browserURL: `http://127.0.0.1:${port}`, defaultViewport: null }),
         OPEN_LIMIT_MS,
       );
-      const page = await until("The app's page", async () => {
+      const page = await whileItRuns("The app's page", async () => {
         const pages = (await browser?.pages()) ?? [];
         return pages.find((page) => page.url().includes("tauri.localhost"));
       });
-      await until("The app", () => page.evaluate("'__TAURI_INTERNALS__' in window"));
+      await whileItRuns("The app", () => page.evaluate("'__TAURI_INTERNALS__' in window"));
       await work(page, browser);
     } catch (error) {
       console.error(await app.words());
@@ -88,5 +93,5 @@ export function openApp(program: string, port: string, env: NodeJS.ProcessEnv = 
     }
   }
 
-  return { app, command, until, withPage };
+  return { app, appData: APP_DATA, command, withPage };
 }
