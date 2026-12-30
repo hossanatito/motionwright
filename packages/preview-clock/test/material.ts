@@ -152,6 +152,8 @@ export async function makePage(
       document.close();
     }, 1);
   }
+  // For a test that has to say why it failed.
+  addEventListener("message", ({ data }) => parent.postMessage({ heard: data?.frame }, "*"));
   followHost({
     length: ${look.seconds * look.framesPerSecond},
     showFrame(frame) {

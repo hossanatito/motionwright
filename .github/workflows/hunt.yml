@@ -1,0 +1,75 @@
+# For a while only: looks for the reason why a paused stage once stayed at another frame than the
+# playhead on Windows, for longer than a minute (run of a2e2ab9). See packages/preview-clock/test/hunt.ts.
+# To be deleted when that is known.
+#
+# The Chrome is the machine's own, as in the run that failed: the one that the app brings along plays no
+# H.264, so it cannot show the footage.
+name: Hunt for a frame that stays away
+
+on:
+  push:
+    branches: [update/phase-1-editor]
+    paths: [.github/workflows/hunt.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  hunt:
+    name: ${{ matrix.beside && 'Tests beside' || 'Alone' }}, ${{ matrix.film }} film.ts
+    strategy:
+      fail-fast: false
+      matrix:
+        beside: [false, true]
+        # The older one is from just before 47aa649, which sends a paused video to its frame again.
+        film: [this, older]
+    runs-on: windows-2025
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Take 47aa649 out
+        if: matrix.film == 'older'
+        run: |
+          $before = "954e8a761faa67ce4391fac79c62f38cbc2be57b"
+          git fetch --depth 1 origin $before
+          if ($LASTEXITCODE -ne 0) { throw "The older commit could not be fetched" }
+          git checkout $before -- packages/preview-clock/src/film.ts
+          if ($LASTEXITCODE -ne 0) { throw "The older file could not be taken" }
+          git diff --cached --stat
+
+      - name: Install FFmpeg
+        run: |
+          choco install ffmpeg -y --no-progress
+          $real = Get-ChildItem "$env:ChocolateyInstall\lib" -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          if (-not $real) { throw "ffmpeg.exe not found" }
+          "MW_FFMPEG_PATH=$($real.FullName)" >> $env:GITHUB_ENV
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+        env:
+          PUPPETEER_SKIP_DOWNLOAD: 1
+
+      # How busy the machine is is noted every second, to lay beside the times of the late frames.
+      - name: Hunt
+        run: |
+          $counters = "\Processor(_Total)\% Processor Time", "\PhysicalDisk(_Total)\Avg. Disk Queue Length", "\PhysicalDisk(_Total)\% Idle Time", "\Memory\Available MBytes", "\Process(MsMpEng)\% Processor Time"
+          $list = "$env:RUNNER_TEMP\counters.txt"
+          $counters | Set-Content $list
+          $watch = Start-Process typeperf -ArgumentList "-cf `"$list`" -si 1 -f CSV -y -o `"$env:RUNNER_TEMP\busy.csv`"" -PassThru -WindowStyle Hidden
+          $beside = if ('${{ matrix.beside }}' -eq 'true') { @('--beside') } else { @() }
+          node --disable-warning=ExperimentalWarning packages/preview-clock/test/hunt.ts --minutes 60 @beside
+          $code = $LASTEXITCODE
+          Stop-Process -Id $watch.Id -ErrorAction SilentlyContinue
+          exit $code
+
+      - name: Show how busy the machine was
+        if: ${{ !cancelled() }}
+        run: Get-Content "$env:RUNNER_TEMP\busy.csv" -ErrorAction SilentlyContinue
