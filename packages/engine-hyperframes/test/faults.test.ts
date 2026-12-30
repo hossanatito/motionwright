@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { EngineContext, RenderRequest } from "@motionwright/engine-api";
 import { launchChrome, openPreview } from "@motionwright/engine-api/conformance";
@@ -40,6 +40,8 @@ const { chrome, disk, ffmpeg } = vi.hoisted(() => ({
     cannotMeasure: false,
     /** Is waited for before each picture of a page. */
     beforePicture: async () => {},
+    /** The ids of the programs that draw, if a test makes them up. */
+    painters: undefined as (() => number[]) | undefined,
   },
   /**
    * While `busy`, nothing can be deleted. The file `slow` takes a moment to begin to be written.
@@ -144,6 +146,21 @@ vi.mock("puppeteer-core", async (original) => {
       const send = async () => ({ processInfo: [{ type: "renderer", id: 1 }] });
       browser.target = () => ({ createCDPSession: async () => ({ send }) }) as never;
     }
+    const { painters } = chrome;
+    if (painters) {
+      const target = browser.target();
+      const createCDPSession = async () => {
+        const session = await target.createCDPSession();
+        const send = async () => {
+          const { processInfo } = await session.send("SystemInfo.getProcessInfo");
+          const others = processInfo.filter(({ type }) => type !== "GPU");
+          const madeUp = painters().map((id) => ({ type: "GPU", id, cpuTime: 1 }));
+          return { processInfo: [...others, ...madeUp] };
+        };
+        return { send };
+      };
+      browser.target = () => ({ createCDPSession }) as never;
+    }
     chrome.last = browser;
     return browser;
   };
@@ -218,6 +235,7 @@ afterEach(() => {
   chrome.asked = false;
   chrome.cannotMeasure = false;
   chrome.beforePicture = async () => {};
+  chrome.painters = undefined;
   disk.busy = false;
   disk.slow = "";
   disk.silent = "";
@@ -876,6 +894,31 @@ describe("when the program that draws for Chrome ends", () => {
     expect(project.logged.join("\n")).toContain("noticed at frame 7");
   });
 
+  // No real Chrome could be made to do this. It is what a second one beside the first may mean.
+  test("one that was ending at the last picture is noticed, and one that stays is not blamed", async () => {
+    const outputs = ["graphic.mov", "graphic.png"].map((name) => join(project.root, name));
+    for (const [which, pictures] of [10, 1].entries()) {
+      for (const left of [8, 7]) {
+        await Promise.all(outputs.map((output) => rm(output, { force: true })));
+        let hasBegun = false;
+        let taken = 0;
+        let looks = 0;
+        onStep = (during) => {
+          hasBegun ||= during === "drawing a frame";
+        };
+        chrome.beforePicture = async () => {
+          if (hasBegun) taken++;
+        };
+        chrome.painters = () => (taken < pictures ? [7] : looks++ < 3 ? [7, 8] : [left]);
+        const work = works[which]?.(neverCancelled().signal);
+        if (left === 8) await expect(work).rejects.toMatchObject(STOPPED);
+        else await work;
+        expect(looks).toBeGreaterThan(3);
+        expect(existsSync(outputs[which] ?? "")).toBe(left === 7);
+      }
+    }
+  });
+
   test("it is noticed if that was before the first frame, while the graphic loaded", async () => {
     const folder = await withCanvas("canvas load", false, '<script src="more.js"></script>');
     const output = join(project.root, "no drawing part.mov");
@@ -905,7 +948,9 @@ describe("when the program that draws for Chrome ends", () => {
       project.logged.length = 0;
       const render = hyperframes.render(ctx, { ...request, folder, output }, neverCancelled());
       await expect(render).rejects.toMatchObject(STOPPED);
-      expect(project.logged.join("\n")).toContain(`had ended, noticed ${noticed}`);
+      const log = project.logged.join("\n");
+      expect(log).toContain(`had ended, noticed ${noticed}`);
+      expect(log).toMatch(/At first there was \d+ \(.+\), last \d+ \(.+\), and then \d+ \(/);
     };
     endBefore([4]);
     await stops("at frame ");
@@ -916,7 +961,11 @@ describe("when the program that draws for Chrome ends", () => {
       await end();
       if (ended > 0) throw new Error("no picture");
     };
+    project.graphicLogged.length = 0;
     await stops("at frame 4");
+    // What failed first is not lost.
+    expect(project.logged.join("\n")).toContain("Something else had failed first");
+    expect(project.graphicLogged.join("\n")).toContain("no picture");
     // And here a script does, before there is a frame.
     chrome.beforePicture = async () => {};
     await writeFile(join(folder, "src", "more.js"), 'throw new Error("nothing to draw on");');
@@ -938,6 +987,23 @@ describe("when the program that draws for Chrome ends", () => {
       /Chrome failed at frame 4, after \d+\.\d s\. Its drawing part is not known to have ended/,
     );
     expect(project.graphicLogged.join("\n")).toContain("Unable to capture screenshot");
+  });
+
+  test("one that ended before the graphic was opened is no reason to stop", async () => {
+    // As when Chrome finds as it starts that it cannot use this computer's graphics card.
+    let pictures = 0;
+    chrome.beforePicture = async () => {
+      if (++pictures === 1) await endPainter();
+    };
+    const folder = await withCanvas("canvas early", false);
+    const output = join(project.root, "canvas early");
+    const range = { ...request, folder, format: "png-sequence", output } as const;
+    await expect(hyperframes.render(ctx, range, neverCancelled())).resolves.toEqual({ frames: 10 });
+    expect(pictures).toBeGreaterThan(10);
+    for (const name of await readdir(output)) {
+      const pixels = await readPixels(ctx, join(output, name), request.size.width);
+      expect(pixels.at(80, 10)).toEqual([0, 255, 0, 255]);
+    }
   });
 
   test("an ordinary render with a canvas is not stopped", async () => {

@@ -166,7 +166,7 @@ export async function withGraphic<T>(
   const work = async () => {
     const opened = patience.wait(openEmptyPage(), { during: "opening an empty page" });
     const { page, faults } = await opened;
-    painter = new Painter(page);
+    painter = new Painter(page, (text) => ctx.log(text));
     if (isDrawn) await patience.wait(painter.watch(), { during: "drawing an empty page" });
     patience.watch(page, faults);
     // A fault that is known may well be why the page is stuck, and says more than that it is.
@@ -194,6 +194,10 @@ export async function withGraphic<T>(
     const why = !isKnown && (await painter?.mayHaveStopped()) ? painter?.stopped : error;
     if (why instanceof PainterStopped) {
       ctx.log(`Chrome's drawing part had ended, noticed ${why.noticed}`);
+      if (why !== error) {
+        ctx.log("Something else had failed first");
+        if (!(error instanceof GraphicFault)) ctx.logGraphic(String(error));
+      }
     } else if (isDrawn && painter && !(error instanceof PlainError || job.signal.aborted)) {
       const after = ((failedAt - began) / 1000).toFixed(1);
       ctx.log(
@@ -223,11 +227,15 @@ export async function checkStart({ root, faults, patience }: OpenGraphic): Promi
   await stopFor(await patience.wait(faults.thrown(), { during, late: () => NO_ANSWER }), root);
 }
 
-/** Fails if a script has failed that no `drawFrame` stopped for. `frame` was the last one drawn. */
+/** Fails if something has gone wrong that no `drawFrame` stopped for. `frame` was the last one. */
 export async function checkEnd(
-  { root, faults, patience }: OpenGraphic,
+  { root, faults, patience, painter }: OpenGraphic,
   frame: number,
 ): Promise<void> {
+  const looking = painter.hasStoppedAtLast();
+  if (await patience.wait(looking, { during: "asking whether Chrome's drawing part has ended" })) {
+    throw painter.stopped;
+  }
   const during = "telling whether a script failed";
   const [fault] = await patience.wait(faults.all(), { during, late: () => tooLong(frame) });
   await stopFor(fault, root);
