@@ -87,6 +87,8 @@ if (pictures) mkdirSync(pictures, { recursive: true });
 const RENDER_LIMIT_MS = 300_000;
 const DOWNLOAD_LIMIT_MS = 600_000;
 const PROJECT = "Zoë at sea";
+/** An app that dies leaves its browser behind for a while. */
+const BROWSER_LIMIT_MS = 120_000;
 /** How long the app may go on after an edit before it dies. The plan asks for two seconds. */
 const BEFORE_THE_END_MS = 2000;
 const NEW_WORDS = "Forty minutes, and then land";
@@ -144,7 +146,10 @@ async function withApp(work: (app: Opened) => Promise<void>): Promise<void> {
           } else {
             await page.setViewport({ width: 1920, height: 1000 });
           }
-          await hand.until("The larger window", async () => (await size()) !== before);
+          // After the crash it can open as large as it was.
+          await hand.until("A window as wide as the screen", () =>
+            page.evaluate(() => innerWidth > screen.availWidth - 50),
+          );
           say(`Width, height and scaling of the window: ${before}, and now ${await size()}`);
         },
         async kill() {
@@ -166,9 +171,12 @@ async function withApp(work: (app: Opened) => Promise<void>): Promise<void> {
   if (mistakes.length > 0) throw new Error(`The page had mistakes: ${mistakes.join("\n")}`);
 }
 
-/** On Windows, prints what is running and takes a picture of the desktop. */
+let isReported = false;
+
+/** On Windows, prints what is running and takes a picture of the desktop, once. */
 function report() {
-  if (isLinux) return;
+  if (isLinux || isReported) return;
+  isReported = true;
   runScript("report.ps1", ...(pictures ? [join(pictures, "desktop-at-failure.png")] : []));
 }
 
@@ -709,12 +717,19 @@ async function test() {
 
   if (port) {
     // Until its browser has ended too, the next start would be reached through the old port.
-    await until("The end of the app's browser", () =>
-      fetch(`http://127.0.0.1:${port}/json/version`).then(
-        () => false,
-        () => true,
-      ),
-    );
+    let answer = "";
+    const isGone = () =>
+      fetch(`http://127.0.0.1:${port}/json/version`)
+        .then(async (response) => {
+          answer = await response.text();
+          return false;
+        })
+        .catch(() => true);
+    try {
+      await until("The end of the app's browser", isGone, BROWSER_LIMIT_MS);
+    } catch (error) {
+      throw new Error(`Port ${port} still answers: ${answer}`, { cause: error });
+    }
     say("The browser of the app has ended");
   }
 
@@ -752,9 +767,19 @@ if (isLinux) {
 }
 try {
   await test();
+} catch (error) {
+  // Also when there was no window to work in.
+  report();
+  throw error;
 } finally {
-  rmSync(place, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-  if (home) rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  for (const folder of [place, home].filter(Boolean)) {
+    try {
+      rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    } catch (error) {
+      // It must not stand in the place of what went wrong before.
+      say(`Left ${folder} behind: ${error}`);
+    }
+  }
 }
 say(
   `The whole app works${isLinux ? "" : ", from its downloads on"}: to the video, and through a crash.`,
