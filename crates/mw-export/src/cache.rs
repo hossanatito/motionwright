@@ -10,7 +10,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use mw_project::{FrameRate, Graphic, SettingKind, SettingValue};
+use mw_project::{FrameRate, GRAPHIC_FILE, Graphic, SettingKind, SettingValue, is_graphic_file};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
@@ -240,7 +240,7 @@ pub fn copy_graphic(
     copying.folder(from, to, "")?;
     // An engine may read this too. It is what the timeline had when the export started.
     let own = serde_json::to_vec_pretty(graphic).unwrap_or_default();
-    fs::write(to.join(GRAPHIC), own).map_err(ExportError::in_project)?;
+    fs::write(to.join(GRAPHIC_FILE), own).map_err(ExportError::in_project)?;
 
     // The pictures that its settings name.
     for setting in &graphic.settings {
@@ -260,8 +260,6 @@ pub fn copy_graphic(
     }
     Ok(hex(&copying.all.finalize()))
 }
-
-const GRAPHIC: &str = "graphic.json";
 
 /// With its length, so that two parts never look like two others.
 fn add(all: &mut Sha256, part: &[u8]) {
@@ -284,6 +282,10 @@ impl Copying<'_> {
         entries.sort_by_key(|entry| entry.file_name());
         for entry in entries {
             let name = entry.file_name();
+            // A save can be under way, so these come and go. The copy gets one of its own.
+            if inside.is_empty() && name.to_str().is_some_and(is_graphic_file) {
+                continue;
+            }
             let (from, to) = (entry.path(), to.join(&name));
             let path = format!("{inside}/{}", name.to_string_lossy());
             let kind = entry.file_type().map_err(|_| self.unreadable())?;
@@ -291,7 +293,7 @@ impl Copying<'_> {
             if kind.is_dir() {
                 fs::create_dir(&to).map_err(ExportError::in_project)?;
                 self.folder(&from, &to, &path)?;
-            } else if kind.is_file() && path != format!("/{GRAPHIC}") {
+            } else if kind.is_file() {
                 let mut from = self.open(&from).map_err(|_| self.unreadable())?;
                 let mut to = File::create(&to).map_err(ExportError::in_project)?;
                 let digest = self.file(&mut from, &mut to)?;

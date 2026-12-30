@@ -178,6 +178,14 @@ async fn whatever_changes_the_look_renders_again() {
     fs::write(folder.join("media/logo.png"), "another logo").unwrap();
     assert_eq!(studio.renders(1).await.len(), 1, "a picture");
 
+    // A save that is under way leaves these beside the file, which is no change to the look.
+    for name in ["graphic.json.new", "graphic.json.newer"] {
+        fs::write(src.parent().unwrap().join(name), "half").unwrap();
+        assert_eq!(studio.renders(1).await.len(), 0, "{name}");
+        fs::write(src.join(name), "whole").unwrap();
+        assert_eq!(studio.renders(1).await.len(), 1, "{name} of its own");
+    }
+
     let twice = studio.renders(2).await;
     assert_eq!((twice.len(), &twice[0]["scale"]), (1, &json!(2)), "scale");
     let size = &mut studio.film.document.project.sizes[0];
