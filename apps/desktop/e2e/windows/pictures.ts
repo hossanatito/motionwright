@@ -43,8 +43,11 @@ export function placeInPicture(
   window: { width: number; height: number; scaling: number },
   stage: Rect,
 ): Rect {
-  const scale = picture.width / window.width;
-  if (Math.abs(picture.height - window.height * scale) > ROUNDING * Math.max(1, window.scaling)) {
+  // Not from the width, because the page gives its own in whole pixels.
+  const { scaling: scale } = window;
+  const isRight = (one: number, other: number) =>
+    Math.abs(one - other * scale) <= ROUNDING * Math.max(1, scale);
+  if (!isRight(picture.width, window.width) || !isRight(picture.height, window.height)) {
     throw new Error(
       `A picture of ${picture.width}×${picture.height} is not one of a window of ` +
         `${window.width}×${window.height}.`,

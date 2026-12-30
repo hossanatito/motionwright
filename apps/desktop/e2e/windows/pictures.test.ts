@@ -78,6 +78,15 @@ test("the stage is found in a picture of the window at any scaling", () => {
   expect(other).toThrow("is not one of a window of");
 });
 
+test("the stage is found to the pixel where the page's own size is rounded", () => {
+  // 2560 pixels at 150% are 1706.67 of the page, which it gives as 1707.
+  const window = { width: 1707, height: 927, scaling: 1.5 };
+  const stage = { x: 426, y: 71, width: 832, height: 468 };
+  expect(placeInPicture({ width: 2560, height: 1391 }, window, stage)).toEqual({
+    ...{ x: 639, y: 106.5, width: 1248, height: 702 },
+  });
+});
+
 test("the number in the footage is read, and nothing where there is none", () => {
   const { x, y, square } = STRIPS.hdr;
   const place = (n: number): Rect => ({ x: x + n * square, y, width: square, height: square });
