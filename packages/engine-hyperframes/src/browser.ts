@@ -194,6 +194,10 @@ export async function withGraphic<T>(
     const why = !isKnown && (await painter?.mayHaveStopped()) ? painter?.stopped : error;
     if (why instanceof PainterStopped) {
       ctx.log(`Chrome's drawing part had ended, noticed ${why.noticed}`);
+      if (why !== error) {
+        ctx.log("Something else had failed first");
+        if (!(error instanceof GraphicFault)) ctx.logGraphic(String(error));
+      }
     } else if (isDrawn && painter && !(error instanceof PlainError || job.signal.aborted)) {
       const after = ((failedAt - began) / 1000).toFixed(1);
       ctx.log(

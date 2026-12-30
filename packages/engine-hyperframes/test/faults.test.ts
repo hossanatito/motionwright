@@ -905,7 +905,9 @@ describe("when the program that draws for Chrome ends", () => {
       project.logged.length = 0;
       const render = hyperframes.render(ctx, { ...request, folder, output }, neverCancelled());
       await expect(render).rejects.toMatchObject(STOPPED);
-      expect(project.logged.join("\n")).toContain(`had ended, noticed ${noticed}`);
+      const log = project.logged.join("\n");
+      expect(log).toContain(`had ended, noticed ${noticed}`);
+      expect(log).toMatch(/At first there was \d+ \(.+\), last \d+ \(.+\), and then \d+ \(/);
     };
     endBefore([4]);
     await stops("at frame ");
@@ -916,7 +918,11 @@ describe("when the program that draws for Chrome ends", () => {
       await end();
       if (ended > 0) throw new Error("no picture");
     };
+    project.graphicLogged.length = 0;
     await stops("at frame 4");
+    // What failed first is not lost.
+    expect(project.logged.join("\n")).toContain("Something else had failed first");
+    expect(project.graphicLogged.join("\n")).toContain("no picture");
     // And here a script does, before there is a frame.
     chrome.beforePicture = async () => {};
     await writeFile(join(folder, "src", "more.js"), 'throw new Error("nothing to draw on");');
@@ -938,6 +944,23 @@ describe("when the program that draws for Chrome ends", () => {
       /Chrome failed at frame 4, after \d+\.\d s\. Its drawing part is not known to have ended/,
     );
     expect(project.graphicLogged.join("\n")).toContain("Unable to capture screenshot");
+  });
+
+  test("one that ended before the graphic was opened is no reason to stop", async () => {
+    // As when Chrome finds as it starts that it cannot use this computer's graphics card.
+    let pictures = 0;
+    chrome.beforePicture = async () => {
+      if (++pictures === 1) await endPainter();
+    };
+    const folder = await withCanvas("canvas early", false);
+    const output = join(project.root, "canvas early");
+    const range = { ...request, folder, format: "png-sequence", output } as const;
+    await expect(hyperframes.render(ctx, range, neverCancelled())).resolves.toEqual({ frames: 10 });
+    expect(pictures).toBeGreaterThan(10);
+    for (const name of await readdir(output)) {
+      const pixels = await readPixels(ctx, join(output, name), request.size.width);
+      expect(pixels.at(80, 10)).toEqual([0, 255, 0, 255]);
+    }
   });
 
   test("an ordinary render with a canvas is not stopped", async () => {

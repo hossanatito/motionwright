@@ -5,6 +5,12 @@ import { PlainError } from "./problems.ts";
 const UNTIL_SEEN = 250;
 /** How long the last answer may take, as a Chrome that has just lost it can be slow to answer. */
 const LAST_ANSWER = 1500;
+/** How long to wait for one of two to go at the start, and how long between two looks. */
+const SETTLING = 5000;
+const BETWEEN = 100;
+
+/** What each such program has used of the processor, in seconds, by its id. */
+type Seen = Map<number, number>;
 
 export class PainterStopped extends PlainError {
   /** When that was seen, for the log. */
@@ -26,9 +32,11 @@ export class PainterStopped extends PlainError {
 export class Painter {
   readonly #page: Page;
   #chrome?: CDPSession;
-  /** What each has used of the processor, by its id. There is one, or two for a moment. */
-  #known?: Map<number, number>;
-  #hasStopped = false;
+  /** What was there at first, and what was seen last. */
+  #first?: Seen;
+  #last: Seen = new Map();
+  /** What was seen when it had ended. */
+  #after?: Seen;
   /** The frame that is being drawn, if the graphic has got that far. */
   frame?: number;
 
@@ -40,8 +48,15 @@ export class Painter {
   async watch(): Promise<void> {
     // Nothing can be drawn without the program. This also gives a Chrome that cannot use this
     // computer's graphics card the time to find out, as it changes to another one then.
-    await this.#page.screenshot();
-    this.#known = await this.#look();
+    const began = performance.now();
+    for (;;) {
+      await this.#page.screenshot();
+      this.#first = await this.#look();
+      this.#last = this.#first;
+      // Of two, one is on its way out or only looks at the graphics card. Its end is no news.
+      if (this.#first.size < 2 || performance.now() - began > SETTLING) return;
+      await new Promise((done) => setTimeout(done, BETWEEN));
+    }
   }
 
   /**
@@ -49,23 +64,26 @@ export class Painter {
    * call: one that came after the end was drawn by the next program, which Chrome then tells of.
    */
   async hasStopped(): Promise<boolean> {
-    const known = this.#known;
-    if (!known) throw new Error("the painter is not watched");
+    const first = this.#first;
+    if (!first) throw new Error("the painter is not watched");
     const now = await this.#look();
-    // One that was not there at first may not be the first one either.
-    if (known.size === 0 && now.size > 0) this.#hasStopped = true;
-    for (const [id, used] of known) {
-      const usedNow = now.get(id);
-      // Less than before means another program that was given the same id.
-      if (usedNow === undefined || usedNow < used) this.#hasStopped = true;
-      else known.set(id, usedNow);
-    }
-    return this.#hasStopped;
+    if (this.#after) return true;
+    const ids = [...first.keys()];
+    const left = ids.filter((id) => now.has(id));
+    const isNew = [...now.keys()].some((id) => !first.has(id));
+    // Less than before means another program that was given the same id.
+    const isAnother = left.some((id) => (now.get(id) ?? 0) < (this.#last.get(id) ?? 0));
+    // If there were two at first, one may go. But if a new one comes too, it was the one that draws.
+    // And one that was not there at first may not be the first one either.
+    if (isAnother || (left.length === 0 && now.size + first.size > 0)) this.#after = now;
+    else if (left.length < ids.length && isNew) this.#after = now;
+    else this.#last = now;
+    return this.#after !== undefined;
   }
 
   /** The same when something has just failed, without a picture to go by. Never fails itself. */
   async mayHaveStopped(): Promise<boolean> {
-    if (!this.#known) return false;
+    if (!this.#first) return false;
     let timer: NodeJS.Timeout | undefined;
     const pause = (time: number) =>
       new Promise<void>((done) => {
@@ -76,10 +94,10 @@ export class Painter {
     const look = (time: number) => Promise.race([this.hasStopped().catch(() => {}), pause(time)]);
     try {
       await look(UNTIL_SEEN);
-      if (!this.#hasStopped) await pause(UNTIL_SEEN);
-      if (!this.#hasStopped) await look(LAST_ANSWER);
+      if (!this.#after) await pause(UNTIL_SEEN);
+      if (!this.#after) await look(LAST_ANSWER);
       // Not what a look said, as the first one may have been answered late.
-      return this.#hasStopped;
+      return this.#after !== undefined;
     } finally {
       clearTimeout(timer);
     }
@@ -92,14 +110,23 @@ export class Painter {
 
   /** What to stop with then. */
   get stopped(): PainterStopped {
-    return new PainterStopped(this.when);
+    const [first, last, after] = [this.#first, this.#last, this.#after].map(inWords);
+    return new PainterStopped(
+      `${this.when}. At first there was ${first}, last ${last}, and then ${after}`,
+    );
   }
 
-  async #look(): Promise<Map<number, number>> {
+  async #look(): Promise<Seen> {
     // Never detached, for the reason at `drawFrame`.
     this.#chrome ??= await this.#page.browser().target().createCDPSession();
     const { processInfo } = await this.#chrome.send("SystemInfo.getProcessInfo");
     const painters = processInfo.filter(({ type }) => type === "GPU");
     return new Map(painters.map(({ id, cpuTime }) => [id, cpuTime]));
   }
+}
+
+/** For the log. The ids tell a program that ended from one that Chrome only has beside it. */
+function inWords(seen: Seen | undefined): string {
+  const each = [...(seen ?? [])].map(([id, used]) => `${id} (${used} s used)`);
+  return each.join(" and ") || "none";
 }

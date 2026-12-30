@@ -1,5 +1,5 @@
 import type { Page } from "puppeteer-core";
-import { expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { Painter } from "../src/painter.ts";
 
 // What cannot be brought about in a real Chrome. test/faults.test.ts has the rest.
@@ -7,10 +7,13 @@ import { Painter } from "../src/painter.ts";
 type Looks = [id: number, cpuTime: number][][];
 
 /** A painter that is watched, for which Chrome tells of `left`, one after another. */
-async function watched(left: Looks, chrome = { takes: 0 }): Promise<Painter> {
+async function watched(
+  left: Looks,
+  chrome: { takes: number; otherwise?: Looks[number] } = { takes: 0 },
+): Promise<Painter> {
   const others = [{ type: "browser", id: 1, cpuTime: 1 }];
   const send = async () => {
-    const painters = left.shift() ?? [];
+    const painters = left.shift() ?? chrome.otherwise ?? [];
     if (chrome.takes > 0) await new Promise((done) => setTimeout(done, chrome.takes));
     return {
       processInfo: [...others, ...painters.map(([id, cpuTime]) => ({ type: "GPU", id, cpuTime }))],
@@ -63,6 +66,20 @@ test.each<[string, Looks, boolean[]]>([
     ],
     [false, true],
   ],
+  // It can also be replaced as Chrome starts, and be seen for a moment beside the next one.
+  [
+    "one that was ending at the first look",
+    [
+      [
+        [7, 1],
+        [8, 0],
+      ],
+      [[8, 1]],
+      [[8, 1]],
+      [[8, 2]],
+    ],
+    [false, false],
+  ],
 ])("the program that draws: %s", async (_, looks, answers) => {
   expect(await seen(looks)).toEqual(answers);
 });
@@ -89,4 +106,48 @@ test("a Chrome that never answers is not waited for long", async () => {
   const began = performance.now();
   expect(await painter.mayHaveStopped()).toBe(false);
   expect(performance.now() - began).toBeLessThan(10_000);
+});
+
+describe("two that both stay for a while at the start", () => {
+  const two: Looks[number] = [
+    [7, 1],
+    [8, 1],
+  ];
+  const answers = async (...looks: Looks) => {
+    const left: Looks = [];
+    vi.useFakeTimers();
+    const watching = watched(left, { takes: 0, otherwise: two });
+    await vi.advanceTimersByTimeAsync(10_000);
+    vi.useRealTimers();
+    const painter = await watching;
+    left.push(...looks);
+    const said: boolean[] = [];
+    while (left.length > 0) said.push(await painter.hasStopped());
+    return said;
+  };
+
+  test("one of them may go, whichever it is", async () => {
+    expect(await answers(two, [[8, 1]], [[8, 2]])).toEqual([false, false, false]);
+    expect(await answers(two, [[7, 1]], [[7, 2]])).toEqual([false, false, false]);
+  });
+
+  test("a new one after that means that it was the one that draws", async () => {
+    const replaced: Looks[number] = [
+      [8, 1],
+      [9, 0],
+    ];
+    expect(await answers([[8, 1]], replaced)).toEqual([false, true]);
+    expect(await answers(replaced)).toEqual([true]);
+    expect(await answers([[9, 0]])).toEqual([true]);
+  });
+});
+
+test("the log can tell what was seen, at first and when it was noticed", async () => {
+  const looks: Looks = [[[7, 1.25]], [[7, 1.5]], [[8, 0.01]], [[9, 0]]];
+  const painter = await watched(looks);
+  painter.frame = 5;
+  for (let look = 0; look < 3; look++) await painter.hasStopped();
+  expect(painter.stopped.noticed).toBe(
+    "at frame 5. At first there was 7 (1.25 s used), last 7 (1.5 s used), and then 8 (0.01 s used)",
+  );
 });
