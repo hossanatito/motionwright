@@ -618,6 +618,8 @@ mod tests {
         // The window gets what it needs from the addresses.
         let project = project.redo().map(|_| project).unwrap();
         let get = |address: &str| {
+            // As the app gets it on Windows, where the window has it in another form.
+            let address = address.replace("http://mwmedia.", "mwmedia://");
             let request = Request::get(address).body(Vec::new()).unwrap();
             answer(
                 Some((project.document().project.id, project.folder())),

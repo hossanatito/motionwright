@@ -64,12 +64,17 @@ impl Place {
     }
 
     fn get(&self, file: &str, range: Option<&str>) -> Response<Vec<u8>> {
-        let mut request = Request::get(address_of(self.id, file, None));
+        let mut request = Request::get(asked(&address_of(self.id, file, None)));
         if let Some(range) = range {
             request = request.header(RANGE, range);
         }
         self.send(request.body(Vec::new()).unwrap())
     }
+}
+
+/// An address as the app gets it. On Windows the window has it in another form.
+fn asked(address: &str) -> String {
+    address.replace("http://mwmedia.", "mwmedia://")
 }
 
 fn header(response: &Response<Vec<u8>>, name: HeaderName) -> &str {
@@ -267,11 +272,47 @@ fn only_files_of_the_open_project_are_given() {
     }
     // A late request of the project that was open before, and no open project.
     let late = address_of(id(2), "media/a.png", None);
-    let late = Request::get(late).body(Vec::new()).unwrap();
+    let late = Request::get(asked(&late)).body(Vec::new()).unwrap();
     assert_eq!(place.send(late).status(), StatusCode::NOT_FOUND);
-    let request = Request::get(address_of(place.id, "media/a.png", None));
+    let request = Request::get(asked(&address_of(place.id, "media/a.png", None)));
     let nobody = answer(None, &request.body(Vec::new()).unwrap());
     assert_eq!(nobody.status(), StatusCode::NOT_FOUND);
+}
+
+/// On Windows the browser asks the app for all that begins with `http://mwmedia.`, and a graphic's
+/// frame may go to some of it.
+#[test]
+fn only_the_plain_name_gets_an_answer() {
+    let place = Place::new();
+    place.write("media/a.png", b"\x89PNG");
+    let path = format!("/{}/media/a.png", place.id.0);
+    assert_eq!(place.raw(&path).status(), StatusCode::OK);
+    for name in [
+        "localhost:50123",
+        "localhost:80",
+        "localhost:",
+        "localhost.",
+        "x.localhost",
+        "x.localhost:50123",
+        "me@localhost",
+        "LOCALHOST",
+        "127.0.0.1",
+        "mwmedia.localhost",
+        "localhost.example.com",
+    ] {
+        for method in [Method::GET, Method::HEAD, Method::OPTIONS] {
+            let request = Request::builder()
+                .method(method)
+                .uri(format!("mwmedia://{name}{path}"))
+                .header(ORIGIN, "http://tauri.localhost");
+            let response = place.send(request.body(Vec::new()).unwrap());
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{name}");
+            assert!(response.body().is_empty(), "{name}");
+            assert!(response.headers().is_empty(), "{name}");
+        }
+    }
+    let nameless = Request::get(path).body(Vec::new()).unwrap();
+    assert_eq!(place.send(nameless).status(), StatusCode::FORBIDDEN);
 }
 
 #[cfg(unix)]
@@ -368,7 +409,7 @@ fn only_scripts_of_the_window_may_read() {
     place.write("media/a.png", b"\x89PNG");
     let from = |origin: &str, method: Method| {
         let request = Request::builder().method(method).header(ORIGIN, origin);
-        let request = request.uri(address_of(place.id, "media/a.png", None));
+        let request = request.uri(asked(&address_of(place.id, "media/a.png", None)));
         let response = place.send(request.body(Vec::new()).unwrap());
         header(&response, ACCESS_CONTROL_ALLOW_ORIGIN).to_owned()
     };

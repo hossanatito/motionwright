@@ -65,6 +65,9 @@ pub fn address_of(project: ProjectId, file: &str, version: Option<&str>) -> Stri
 /// Answers a request for a file. `open` is the open project: its id and its folder. It reads from
 /// the disk, so it is not for the window's thread.
 pub fn answer(open: Option<(ProjectId, &Path)>, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
+    if !is_plain(request) {
+        return empty(StatusCode::FORBIDDEN);
+    }
     let mut response = match request.method() {
         &Method::GET | &Method::HEAD => file_answer(open, request),
         &Method::OPTIONS => empty(StatusCode::NO_CONTENT),
@@ -85,6 +88,14 @@ pub fn answer(open: Option<(ProjectId, &Path)>, request: &Request<Vec<u8>>) -> R
         headers.insert(ACCESS_CONTROL_EXPOSE_HEADERS, told);
     }
     response
+}
+
+/// Whether the address has the plain name, `mwmedia://localhost`. On Windows the browser asks the app
+/// for everything that begins with `http://mwmedia.`, so also for `mwmedia.localhost:50123`, which
+/// looks to it like one of the previews' addresses. No address of ours has such a name.
+fn is_plain(request: &Request<Vec<u8>>) -> bool {
+    let name = request.uri().authority();
+    name.is_some_and(|name| name.as_str() == "localhost")
 }
 
 fn empty(status: StatusCode) -> Response<Vec<u8>> {
