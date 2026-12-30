@@ -604,6 +604,66 @@ describe("a graphic that never ends drawing", () => {
     expect(await run(isLoaded, again.liveUrl)).toBe(false);
   });
 
+  test("is gone when its frame goes, also if it keeps sending itself to a new address", async () => {
+    const { run, until, pageOf } = await open();
+    const all = Array.from({ length: MOST_PAGES }, (_, index) => graphic(`one${index}`, 300));
+    const state = project(look, {
+      ...{ media: [], graphics: all },
+      tracks: all.map((one) => track("graphics", clip(one))),
+    });
+    const graphics = Object.fromEntries(
+      all.map(({ id }) => {
+        const liveUrl = `${pageOf("title").replace("title.", `${id}.`)}?wanders`;
+        return [id, { key: id, liveUrl, renderedUrl: null }];
+      }),
+    );
+    await run(
+      (preview, state, answers) => preview.open(state, answers, { liveGraphics: true }),
+      ...([state, { views: {}, sounds: {}, graphics }] as const),
+    );
+    const areThere = (_: Api, count: number) =>
+      document.querySelectorAll("#stage iframe").length === count;
+    await until("their frames", areThere, MOST_PAGES);
+    // What happens to each frame, in order.
+    await run(() => {
+      const steps = [...document.querySelectorAll("iframe")].map((frame) => {
+        const own: string[] = [];
+        const { contentWindow } = frame;
+        addEventListener("message", ({ source, data }) => {
+          if (source === contentWindow && data === "arrived") own.push("a page of the graphic");
+        });
+        frame.addEventListener("load", () => {
+          own.push(contentWindow?.length ? "a page of the graphic" : "the empty page");
+        });
+        new MutationObserver(() => {
+          if (frame.isConnected || own.at(-1)?.startsWith("gone")) return;
+          const { leftAt = 0 } = window as unknown as { leftAt?: number };
+          own.push(performance.now() - leftAt < 9000 ? "gone" : "gone after its ten seconds");
+        }).observe(document, { childList: true, subtree: true });
+        return own;
+      });
+      Object.assign(window, { steps });
+    });
+    const WAIT = { timeout: 30_000 };
+    const ends = async () => {
+      const steps = await run(() => (window as unknown as { steps: string[][] }).steps);
+      return steps.map((own) => own.slice(-2));
+    };
+    const areWandering = async () => (await ends()).every(({ length }) => length === 2);
+    await expect.poll(areWandering, WAIT).toBe(true);
+    await run((preview) => {
+      const state = structuredClone(preview.state);
+      state.project.tracks = [];
+      Object.assign(window, { leftAt: performance.now() });
+      preview.set(state);
+    });
+    const areGone = async () => (await ends()).every(([, last]) => last?.startsWith("gone"));
+    await expect.poll(areGone, WAIT).toBe(true);
+    // One that is fast enough can keep the empty page out for good. Then its host is not used again.
+    const early = (await ends()).filter(([, last]) => last === "gone");
+    expect(early).toEqual(early.map(() => ["the empty page", "gone"]));
+  });
+
   test("is to blame if the next page at its host never says a word", async () => {
     const { run, until, untilSeen, pageOf, server } = await openLive("loops", "title");
     await untilSeen(0, page, "loops/index.html");

@@ -2,8 +2,10 @@
 
 /**
  * So long the empty page may take, times how slow the computer is. It takes a few hundredths of a
- * second, unless a page hangs that listens for `beforeunload`: a browser can wait for its answer for
- * ever. Engines keep their pages from that. One that gets around it goes without the empty page.
+ * second, unless a page hangs that listens for `beforeunload`: a browser asks it first. Chrome 159 waits
+ * for half a second then, but for ever while DevTools or a test look into it, or with the switch
+ * `--disable-hang-monitor`. Engines keep their pages from listening. One that gets around that, or that
+ * sends itself elsewhere faster than the empty page comes, goes without it after this time.
  */
 const LIMIT_MS = 10_000;
 /** The page before the empty one can still have said that it is loaded. The empty one is there by now. */
@@ -42,6 +44,9 @@ export function leave(
     else setTimeout(() => end(true), SURELY_THERE_MS);
   };
   frame.addEventListener("load", onLoad, { once: true });
+  // No page that comes from now on can run anything. Otherwise a graphic that keeps sending itself to
+  // another address could pass off a page of its own as the empty one.
+  frame.setAttribute("sandbox", "");
   frame.src = "about:blank";
   // Somebody has taken it out before.
   if (!frame.isConnected) end(false);
