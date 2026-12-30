@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { type AddressInfo, createServer } from "node:net";
 import { networkInterfaces } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { Browser, Page } from "puppeteer-core";
+import puppeteer, { type Browser, type Page } from "puppeteer-core";
 
 const textOf = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 
@@ -33,17 +33,26 @@ export const switchesFor = (port: number) =>
     text.replaceAll("{previewPort}", String(port)),
   );
 
-/** Which of these switches are on none of the command lines. */
+/**
+ * Which of these switches do not count for a browser with this command line, or for one of them. Of two
+ * switches with the same name only the last counts.
+ */
 export function missingSwitches(lines: string[], port: number): string[] {
-  const all = lines.flatMap((line) => line.replaceAll('"', "").split(/\s(?=--)/));
-  const given = new Set(all.map((text) => text.trim()));
+  const nameOf = (text: string) => text.split("=")[0] ?? "";
+  const given = lines.map((line) => {
+    const all = line.replaceAll('"', "").split(/\s(?=--)/);
+    return new Map(all.map((text) => [nameOf(text.trim()), text.trim()]));
+  });
   // The browser can write the list of what is off anew, with features of its own.
-  const [name] = SWITCHES.wry[0]?.split("=") ?? [];
-  const lists = all.filter((text) => text.startsWith(`${name}=`));
-  const areOff = new Set(lists.flatMap((text) => text.trim().slice(`${name}=`.length).split(",")));
+  const lists = nameOf(SWITCHES.wry[0] ?? "");
+  const featuresOf = (text = "") => text.slice(nameOf(text).length + 1).split(",");
+  const isThere = (text: string, last: string | undefined) => {
+    if (nameOf(text) !== lists) return last === text;
+    const off = new Set(featuresOf(last));
+    return featuresOf(text).every((one) => off.has(one));
+  };
   return switchesFor(port).filter((text) => {
-    const [first, features = ""] = text.split("=");
-    return first === name ? !features.split(",").every((one) => areOff.has(one)) : !given.has(text);
+    return given.length === 0 || given.some((all) => !isThere(text, all.get(nameOf(text))));
   });
 }
 
@@ -321,7 +330,10 @@ export async function closeFully(browser: Browser): Promise<void> {
   const own = browser.process();
   if (!own) throw new Error("This program did not start the browser.");
   const ended = once(own, "exit");
-  const session = await browser.target().createCDPSession();
+  const browserWSEndpoint = browser.wsEndpoint();
+  // It may have been let go of.
+  const reached = browser.connected ? browser : await puppeteer.connect({ browserWSEndpoint });
+  const session = await reached.target().createCDPSession();
   // The answer can be lost with the browser.
   session.send("Browser.close").catch(() => {});
   await ended;

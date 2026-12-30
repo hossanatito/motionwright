@@ -363,6 +363,12 @@ test("the test for Windows sees which switches did not reach the browser", () =>
   ]);
   const without = line.replace(",LocalNetworkAccessChecks", "");
   expect(missingSwitches([without], 50123)).toEqual([features]);
+  // Chrome counts only the last of two.
+  expect(missingSwitches([`${line} --disable-features=another`], 50123)).toEqual([features]);
+  expect(missingSwitches([`${line} --proxy-server=direct://`], 50123)).toEqual([
+    "--proxy-server=http://127.0.0.1:9",
+  ]);
+  expect(missingSwitches([line.replace('" ', '" --disable-features=another ')], 50123)).toEqual([]);
   // Half a switch is none.
   expect(missingSwitches([line.replace("proxy-server=http://127.0.0.1:9", "$&9")], 50123)).toEqual([
     "--proxy-server=http://127.0.0.1:9",

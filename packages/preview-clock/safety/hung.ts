@@ -4,10 +4,12 @@
 // seconds, and for good if another page of its host comes. So the stage puts an empty page into the
 // frame first (`leave.ts`), and that has to end it.
 //
-// A page that listens for `beforeunload` can keep the empty page out for ever, as the browser waits for
-// its answer. Chrome 159 does so only if the page has had a click or a key, and others always. So an
-// engine lets nothing in a preview listen for it. What becomes of a graphic that gets around that is
-// only printed here: after a while the stage takes the frame away as it is.
+// A browser first asks a page that listens for `beforeunload`, and one that hangs does not answer. While
+// a test like this one looks into the browser, it can wait for ever: Chrome 159 if the page has had a
+// click or a key, and the Chrome of GitHub's machines and WebView2 probably always. By itself Chrome 159
+// waited for half a second. `watchAlone` finds out what the app's window does when nobody looks. To be
+// safe, an engine lets nothing in a preview listen for it. What becomes of a graphic that gets around
+// that is only printed: after ten seconds the stage takes its frame away as it is.
 import { execFile } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -15,14 +17,17 @@ import type { Browser, CDPSession, Page } from "puppeteer-core";
 
 /**
  * It says that it is there, and then never ends. What comes after the # makes it do otherwise: with
- * `pagehide` and `beforeunload` it listens for that, and a browser may wait for its answer, and with
- * `good` it ends.
+ * `pagehide` and `beforeunload` it listens for that, and a browser may wait for its answer. With
+ * `clicked` it listens for `beforeunload`, and hangs only once it was clicked. With `good` it ends.
  */
 export const HUNG_PAGE = `<!doctype html><script>
 const how = location.hash.slice(1);
-if (how === "pagehide" || how === "beforeunload") addEventListener(how, (event) => event.preventDefault());
+const listensFor = how === "clicked" ? "beforeunload" : how;
+if (listensFor !== "good") addEventListener(listensFor, (event) => event.preventDefault());
 parent.postMessage("here", "*");
-if (how !== "good") setTimeout(() => { for (;;); }, 200);
+const hang = () => setTimeout(() => { for (;;); }, 200);
+if (how === "clicked") addEventListener("click", hang);
+else if (how !== "good") hang();
 </script>`;
 
 interface Case {
@@ -159,6 +164,7 @@ async function takeAway(url: string, isEmptied: boolean, limitMs: number): Promi
     const onLoad = () => done(Math.round(performance.now() - start));
     frame.addEventListener("load", onLoad, { once: true });
     setTimeout(() => done(null), limitMs);
+    frame.setAttribute("sandbox", "");
     frame.src = "about:blank";
   });
   frame.remove();
@@ -256,6 +262,84 @@ export async function watchHung(browser: Browser, page: Page, addresses: string[
   for (const row of rows) console.log(JSON.stringify(row));
   await session.detach().catch(() => {});
   return faults;
+}
+
+/** In `watchAlone` the pages leave so long after the test has let go of the browser. */
+const ALONE_AFTER_MS = 5000;
+const ALONE_WATCH_MS = 45_000;
+
+/**
+ * Lets two graphics hang that listen for `beforeunload`, one of them clicked, and prints how long their
+ * processes go on after the empty page was sent, by what the system says of them. Nothing looks into the
+ * browser meanwhile, as that makes it wait longer, so the test lets go of it for good.
+ */
+export async function watchAlone(browser: Browser, page: Page, addresses: string[]): Promise<void> {
+  const session = await browser.target().createCDPSession();
+  const known = new Set<number>();
+  const hung: { how: string; id: number; use: Use }[] = [];
+  for (const [index, how] of ["beforeunload", "clicked"].entries()) {
+    const url = `${addresses[index]}#${how}`;
+    if ((await within("opening its page", page.evaluate(load, url, ANSWER_MS))) === null) {
+      throw new Error("The page of a graphic never came.");
+    }
+    if (how === "clicked") await clickInto(page, url);
+    const id = await findBusy(session, known);
+    const use = id === undefined ? undefined : await useOf(id);
+    if (id === undefined || !use) throw new Error(`The process of "${how}" was not found.`);
+    known.add(id);
+    hung.push({ how, id, use });
+  }
+  const urls = hung.map(({ how }, index) => `${addresses[index]}#${how}`);
+  await page.evaluate(leaveLater, urls, ALONE_AFTER_MS, EMPTY_MS);
+  const left = Date.now() + ALONE_AFTER_MS;
+  await browser.disconnect();
+  await Promise.all(
+    hung.map(async ({ how, id, use }) => {
+      let last: Use | undefined = use;
+      let end = 0;
+      while (last && Date.now() < left + ALONE_WATCH_MS) {
+        await sleep(100);
+        const now = await useOf(id, use.started);
+        end = Date.now();
+        // It has to be there until then, or this is another process.
+        if (!now && end < left) throw new Error(`The process of "${how}" ended too early.`);
+        last = now;
+      }
+      const seconds = Math.round((end - left) / 100) / 10;
+      const said = last ? `still there after ${seconds} s` : `ended within ${seconds} s`;
+      console.log(`Nobody looks, and a graphic hangs (${how}): its process ${said}.`);
+    }),
+  );
+}
+
+/** Clicks in the middle of a frame until it is hit: a frame is not drawn at once. */
+async function clickInto(page: Page, url: string): Promise<void> {
+  const place = await page.evaluate((url) => {
+    const frame = [...document.querySelectorAll("iframe")].find(({ name }) => name === url);
+    if (!frame) throw new Error("The frame is not there.");
+    frame.style.cssText = "position:fixed;inset:0;z-index:2147483647";
+    const { x, y, width, height } = frame.getBoundingClientRect();
+    return { x: x + width / 2, y: y + height / 2 };
+  }, url);
+  for (let count = 0; count < 5; count++) {
+    // One that hangs does not say that it got a click.
+    await Promise.race([page.mouse.click(place.x, place.y), sleep(300)]);
+    await sleep(100);
+  }
+}
+
+/** Runs in the page. Does what the stage does, in a while, without being asked again. */
+function leaveLater(urls: string[], afterMs: number, limitMs: number): void {
+  setTimeout(() => {
+    for (const frame of document.querySelectorAll("iframe")) {
+      if (!urls.includes(frame.name)) continue;
+      const remove = () => frame.remove();
+      frame.addEventListener("load", remove, { once: true });
+      setTimeout(remove, limitMs);
+      frame.setAttribute("sandbox", "");
+      frame.src = "about:blank";
+    }
+  }, afterMs);
 }
 
 /** Fails if a process still works so long after its graphic has left. */

@@ -137,6 +137,13 @@ export async function makePage(
   // systems it does so without it. A page of the same site that comes then is stopped, too.
   if (${loopsFrom !== Infinity}) addEventListener("pagehide", () => {});
   if (location.search === "?stays") addEventListener("beforeunload", () => {});
+  // It keeps sending itself to a new address. Whoever has its frame sees by the number of frames in it
+  // that it is there, and that its scripts run.
+  if (location.search.startsWith("?wanders")) {
+    document.body.append(document.createElement("iframe"), document.createElement("iframe"));
+    parent.postMessage("arrived", "*");
+    location.search = "?wanders" + Math.random();
+  }
   followHost({
     length: ${look.seconds * look.framesPerSecond},
     showFrame(frame) {

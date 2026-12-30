@@ -14,9 +14,10 @@ const START_LIMIT_MS = 100_000;
 const DRAW_LIMIT_MS = 5000;
 /**
  * A page at a host that another had before has to say something by then. If not, it is not to blame: the
- * other hung without anybody noticing, and its process is still there.
+ * other hung without anybody noticing, and its process is still there. After 256 previews every page is at
+ * such a host, so it is long enough for a good page on a computer that has much to do.
  */
-const SECOND_HAND_LIMIT_MS = 10_000;
+const SECOND_HAND_LIMIT_MS = 25_000;
 /** So many times longer has one that is only near the playhead. */
 const UNSEEN = 4;
 /** After this long the user is told what the empty place is waiting for. */
