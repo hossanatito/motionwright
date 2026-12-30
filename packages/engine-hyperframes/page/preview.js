@@ -42,9 +42,13 @@ const inTime = (step) => {
 };
 
 const problem = await inTime(ready());
-if (problem) {
-  // If a file of the plugin's own is missing, the page has said so. See LOAD_AGAIN in page.ts.
-  if (!window.motionwright.isIncomplete) reportProblem(sentence(problem));
+/** What has become of the plugin's own files: see `loadAgainWithout` in page.ts. */
+const files = window.motionwrightFiles;
+if (files.isLeaving) {
+  // The page is about to load again, and the next one says how it is.
+} else if (problem) {
+  // Whatever is wrong comes of a script that is missing, if the page has said that one is.
+  if (!files.hasSpoken) reportProblem(sentence(problem));
 } else {
   followHost({
     length: Math.max(1, length()),
@@ -54,7 +58,9 @@ if (problem) {
       if (hasNewFault()) throw new Error(says.script);
     },
   });
-  // What the graphic shows may still be of use, so the editor gets both.
+  // What the graphic shows may still be of use, so the editor gets both. After `ready`, as that ends
+  // what was wrong before.
+  if (files.lacksStyle) reportProblem(says.tooBusy);
   if (hasNewFault()) reportProblem(says.script);
   for (const promise of rejected()) watch(promise);
   window.addEventListener("unhandledrejection", ({ promise }) => watch(promise));

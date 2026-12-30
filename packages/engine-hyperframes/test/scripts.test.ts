@@ -353,51 +353,101 @@ test("nothing in a preview listens for `beforeunload`, so that a page that hangs
 // Chrome drops a request, to this computer too, if the computer's network changes while it connects.
 // Without one of these files there would be nobody in the page to say a word, for ever.
 describe("a preview that does not get one of the plugin's own files", () => {
-  const openWith = async (hold: (path: string) => Promise<void>) => {
+  const OWN = ["target.js", "start.js", "hyperframes.js", "preview.js", "follow-page.js"];
+  const SHEET = "fonts.css";
+  /** From here on all that the page names without a whole address is looked for elsewhere. */
+  const BASE = '<base href="assets/">';
+  /** Some libraries keep what they show in the address. This one puts it back before the page goes. */
+  const ROUTER = `<script>
+    addEventListener("popstate", () => history.replaceState(null, "", new URL("#home", location.href)));
+  </script>`;
+  /** Ends all loading, that of the page itself, too. */
+  const STOPS = '<script>addEventListener("popstate", () => setTimeout(() => stop()))</script>';
+
+  /** Opens a graphic with this in its head. The file is not sent when `isLost` says so. */
+  const openWith = async (head: string, name: string, isLost: (time: number) => boolean) => {
     const fontsDir = join(project.root, "fonts");
     await mkdir(fontsDir, { recursive: true });
-    await writeFile(join(fontsDir, "fonts.css"), "");
-    const ctx = { ...project.ctx, fontsDir };
-    const prepared = await hyperframes.preparePreview(ctx, { ...project.target, size: SIZE });
-    return openPreview(browser, prepared, SIZE, { hold });
+    await writeFile(join(fontsDir, SHEET), "");
+    const target = await newGraphic("incomplete", { head });
+    const prepared = await hyperframes.preparePreview({ ...project.ctx, fontsDir }, target);
+    const asked = { page: 0, file: 0 };
+    const hold = async (path: string) => {
+      if (path === "/index.html") asked.page++;
+      if (path.endsWith(`/${name}`) && isLost(++asked.file)) throw new Error("It does not come");
+    };
+    return { preview: await openPreview(browser, prepared, SIZE, { hold }), asked };
   };
+  /** Long enough for a page to have loaded again, or to have spoken of a graphic's script. */
+  const settle = () => new Promise((done) => setTimeout(done, 3000));
 
   test.each([
-    "target.js",
-    "start.js",
-    "hyperframes.js",
-    "preview.js",
-    "follow-page.js",
-    "fonts.css",
-  ])("loads again if %s does not come at first, and gets ready", async (name) => {
-    let asked = 0;
-    const preview = await openWith(async (path) => {
-      if (path.endsWith(`/${name}`) && ++asked < 3) throw new Error("It does not come");
-    });
+    ...[...OWN, SHEET].map((name) => ({ name, what: "an ordinary graphic", head: "" })),
+    ...["preview.js", SHEET].map((name) => ({ name, what: "a graphic with a <base>", head: BASE })),
+  ])("loads $what again if $name does not come at first", async ({ name, head }) => {
+    const { preview, asked } = await openWith(head, name, (time) => time < 3);
     try {
-      // Without its style sheet a page gets ready all the same, before it loads again.
-      await vi.waitFor(() => expect(asked).toBe(3), 90_000);
+      await vi.waitFor(() => expect(asked.file).toBe(3), 90_000);
       await preview.waitForReady();
       await preview.show(5);
       await preview.waitForShown(5);
-      expect((await preview.events()).filter(({ type }) => type === "problem")).toEqual([]);
+      // One that is about to go has not said that it is ready.
+      const shown = { type: "shown", frame: 5 };
+      expect(await preview.events()).toEqual([{ type: "ready", length: 30 }, shown]);
+      expect(asked.page).toBe(3);
     } finally {
       await preview.close();
     }
   });
 
-  test.each(["preview.js", "hyperframes.js"])("says so if %s never comes", async (name) => {
-    let pages = 0;
-    const preview = await openWith(async (path) => {
-      if (path === "/index.html") pages++;
-      if (path.endsWith(`/${name}`)) throw new Error("It does not come");
-    });
+  test.each([
+    ...["preview.js", "hyperframes.js"].map((name) => ({
+      ...{ name, what: "an ordinary graphic" },
+      head: "",
+    })),
+    ...["preview.js", "hyperframes.js"].map((name) => ({
+      ...{ name, what: "a graphic with a <base>" },
+      head: BASE,
+    })),
+    { name: "preview.js", what: "a graphic that changes its address", head: ROUTER },
+    { name: "preview.js", what: "a graphic that does not let its page go", head: STOPS },
+  ])("says of $what that $name never comes", async ({ name, head }) => {
+    const { preview, asked } = await openWith(head, name, () => true);
+    try {
+      await vi.waitFor(async () => expect(await preview.events()).not.toEqual([]), 90_000);
+      const { page } = asked;
+      await settle();
+      expect(await preview.events()).toEqual([{ type: "problem", message: PAGE_PROBLEMS.tooBusy }]);
+      expect(asked.page, "it goes on loading").toBe(page);
+      expect(page).toBeLessThanOrEqual(5);
+    } finally {
+      await preview.close();
+    }
+  });
+
+  test("draws without the plugin's style sheet if that never comes, and says so", async () => {
+    const { preview, asked } = await openWith("", SHEET, () => true);
     try {
       await preview.waitForProblem();
-      // By then a page tells of a graphic's script that has failed, which is not what is wrong here.
-      await new Promise((done) => setTimeout(done, 3000));
-      expect(await preview.events()).toEqual([{ type: "problem", message: PAGE_PROBLEMS.tooBusy }]);
-      expect(pages).toBe(5);
+      await settle();
+      const problem = { type: "problem", message: PAGE_PROBLEMS.tooBusy };
+      // In this order, as `ready` ends what was wrong before.
+      expect(await preview.events()).toEqual([{ type: "ready", length: 30 }, problem]);
+      expect(asked.page).toBe(5);
+    } finally {
+      await preview.close();
+    }
+  });
+
+  test("does not take a graphic's own missing file for one of them", async () => {
+    const head = '<script src="motionwright/mine.js"></script>';
+    const { preview, asked } = await openWith(head, "mine.js", () => true);
+    try {
+      await preview.waitForReady();
+      await settle();
+      expect(asked.page).toBe(1);
+      const message = PAGE_PROBLEMS.tooBusy;
+      expect(await preview.events()).not.toContainEqual({ type: "problem", message });
     } finally {
       await preview.close();
     }

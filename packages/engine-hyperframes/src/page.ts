@@ -12,37 +12,48 @@ export const ENTRY = "index.html";
 /** Where a page keeps what the plugin adds to the graphic's own files. */
 export const ADDED = "motionwright";
 
-/**
- * How long a preview page waits before it loads itself again, in milliseconds, each time that one
- * of the files in `ADDED` has not come. In all it is less than the time after which a page tells of
- * a script that failed, as preview.js would then speak of the graphic's.
- */
+/** How long a preview page waits before it loads itself again, in milliseconds, each time. */
 const WAITS = [100, 300, 600, 900];
+/** A page that is still there so long after that does not go, whatever holds it. */
+const LEAVE_LIMIT = 5000;
 
 /**
- * Loads a preview page again if a script or a style sheet of the plugin's own does not come, and
- * tells the editor if that does not help. Chrome drops requests, also those to this computer, when
- * its network changes. Without this the page would say nothing, for ever. It stands in the page
- * itself, ahead of all that it looks after, and counts in the address, which alone outlives a page.
+ * Loads a preview page again if one of these files does not come, and has the editor told if that
+ * does not help. Chrome drops requests, also those to this computer, when its network changes.
+ * Without this the page would say nothing, for ever. It stands in the page itself, ahead of all that
+ * it looks after. `window.motionwrightFiles` tells preview.js of it.
+ *
+ * It counts in the address, which is still there after a load. If the graphic has changed that, the
+ * browser says all the same that the page was loaded again, and then this was the last time. A
+ * graphic may also have a `<base>`, so nothing here goes by an address that is not whole.
  */
-const LOAD_AGAIN = `<script>{
-  const [folder, waits, again] = [new URL("${ADDED}/", location.href).href, ${JSON.stringify(WAITS)}, "#again-"];
-  const tried = location.hash.startsWith(again) ? Number(location.hash.slice(again.length)) : 0;
-  let isMissing = false;
+const loadAgainWithout = (files: string[]) =>
+  `<script>{
+  const [files, waits, again] = [${JSON.stringify(files)}, ${JSON.stringify(WAITS)}, "#again-"];
+  const [{ type } = {}] = performance.getEntriesByType("navigation");
+  const { hash } = location;
+  const tried = hash.startsWith(again) ? Number(hash.slice(again.length)) : type === "reload" ? waits.length : 0;
+  const state = { isLeaving: false, hasSpoken: false, lacksStyle: false };
+  window.motionwrightFiles = state;
+  const giveUp = () => {
+    if (state.hasSpoken) return;
+    state.hasSpoken = true;
+    parent.postMessage({ mw: 1, type: "problem", message: ${JSON.stringify(PAGE_PROBLEMS.tooBusy)} }, "*");
+  };
   addEventListener("error", ({ target }) => {
-    if (isMissing || !/^(script|link)$/.test(target.localName)) return;
-    if (!String(target.src || target.href).startsWith(folder)) return;
-    isMissing = true;
+    const { localName } = target;
+    if (localName !== "script" && localName !== "link") return;
+    if (!files.includes(target.getAttribute(localName === "script" ? "src" : "href"))) return;
     if (tried in waits) {
+      if (state.isLeaving) return;
+      state.isLeaving = true;
       setTimeout(() => {
-        location.replace(again + (tried + 1));
+        location.replace(new URL(again + (tried + 1), location.href));
         location.reload();
+        setTimeout(giveUp, ${LEAVE_LIMIT});
       }, waits[tried]);
-    } else {
-      const message = ${JSON.stringify(PAGE_PROBLEMS.tooBusy)};
-      if (window.motionwright) window.motionwright.isIncomplete = true;
-      parent.postMessage({ mw: 1, type: "problem", message }, "*");
-    }
+    } else if (localName === "script") giveUp();
+    else state.lacksStyle = true;
   }, true);
 }</script>`.replace(/\n */g, " ");
 
@@ -85,11 +96,12 @@ export async function buildPage(
     tags.push(`<link rel="stylesheet" href="${ADDED}/fonts/fonts.css">`);
   }
   if (follow) {
-    tags.unshift(LOAD_AGAIN);
     for (const name of ["preview.js", "follow-page.js"] as const) {
       await writeFile(join(added, name), await readAsset(name));
     }
     tags.push(`<script type="module" src="${ADDED}/preview.js"></script>`);
+    const files = [...scripts, "preview.js", "fonts/fonts.css"].map((name) => `${ADDED}/${name}`);
+    tags.unshift(loadAgainWithout(files));
   }
 
   // Browsers take tags ahead of <html> as the start of its head, so this needs no reading of the
