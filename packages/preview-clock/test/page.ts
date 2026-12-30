@@ -252,8 +252,9 @@ export const api = {
     const shown: Record<string, number> = {};
     for (const element of document.querySelectorAll("#stage video, #stage iframe")) {
       const { src } = element as HTMLVideoElement;
-      const { visibility, opacity } = getComputedStyle(element);
-      if (!src || visibility === "hidden" || opacity === "0") continue;
+      // What is around it can hide it too.
+      const isSeen = element.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+      if (!src || !isSeen) continue;
       const name = nameOfUrl(src);
       const frame = coming.get(name)?.findLast(({ at }) => at <= now)?.frame;
       shown[name] = frame ?? -1;

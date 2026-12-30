@@ -366,6 +366,22 @@ export async function networkCounts(browser: Browser) {
 }
 
 /**
+ * A network log that ends where the browser ended, without its last few events, as one that can be
+ * read. It has an event on each line. What it does not hold may still have happened.
+ */
+export function upToItsEnd(log: string): string {
+  try {
+    JSON.parse(log);
+    return log;
+  } catch {
+    const [head = "", ...events] = log.split(/(?<=^"events": \[)\n/m);
+    const lines = events.join("\n").split("\n");
+    const whole = lines.filter((line) => line.endsWith("},"));
+    return `${head}${whole.join("\n").slice(0, -1)}]}`;
+  }
+}
+
+/**
  * Which attempts had their name looked up, by the browser's network log. The browser finishes the
  * log as it closes. Before that a lookup could be missing, so then this throws.
  */

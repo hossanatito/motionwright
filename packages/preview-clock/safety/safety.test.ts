@@ -32,6 +32,7 @@ import {
   QUIET,
   switchesFor,
   THINGS_TO_READ,
+  upToItsEnd,
   WAYS_OUT,
   WAYS_TO_ASK,
   watchApp,
@@ -220,7 +221,9 @@ async function open(
   return {
     all: [...ports.map(({ name, host }) => `${name} to ${host}`), ...THINGS_TO_READ],
     through: whatGotThrough(ports, answers),
-    asked: namesLookedUp(await readFile(log, "utf8")),
+    // With its network work in its main program the browser does not always finish its log. That
+    // no name was looked up is shown by the count.
+    asked: namesLookedUp(upToItsEnd(await readFile(log, "utf8"))),
     tried: answers.map(({ attempt }) => attempt),
     app: [...app].map((host) => host.replace(`:${previewPort}`, ":PORT")).sort(),
     said: whatWasSaid(all, answers),
@@ -315,6 +318,28 @@ describe("the way to the app's own pages and the user's media", () => {
     expect(through).toEqual([]);
     expect(app).toEqual(["mwmedia.localhost", "tauri.localhost"]);
   });
+});
+
+test("a network log that the browser did not finish is read up to its last whole line", () => {
+  const constants = { logEventTypes: { HOST_RESOLVER_MANAGER_REQUEST: 3, SOCKET: 1 } };
+  const event = (type: number, host: string) => JSON.stringify({ params: { host }, type });
+  const name = (way: string) => `http://${way.toLowerCase()}.asked-by-a-graphic.example:3478`;
+  const lines = [
+    `{"constants":${JSON.stringify(constants)},`,
+    `"events": [`,
+    `${event(3, name("fetch"))},`,
+    `${event(1, name("image"))},`,
+    `${event(3, name("webRtcTcp"))},`,
+  ];
+  const whole = `${lines.join("\n").slice(0, -1)}]}\n`;
+  const all = ["fetch", "webRtcTcp"];
+  expect(namesLookedUp(upToItsEnd(whole))).toEqual(all);
+  expect(namesLookedUp(upToItsEnd(`${lines.join("\n")}\n`))).toEqual(all);
+  const inALine = `${lines.join("\n")}\n${event(3, name("frame")).slice(0, -2)}`;
+  expect(namesLookedUp(upToItsEnd(inALine))).toEqual(all);
+  expect(namesLookedUp(upToItsEnd(lines.slice(0, 2).join("\n")))).toEqual([]);
+  // It never hides that something else is wrong with it.
+  expect(() => namesLookedUp(upToItsEnd(lines[0] ?? ""))).toThrow();
 });
 
 test("only the switch for names keeps a graphic from having one looked up", async () => {
