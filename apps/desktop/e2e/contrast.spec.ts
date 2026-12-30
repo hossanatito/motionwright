@@ -127,6 +127,29 @@ async function edgeOf(page: Page, target: Locator): Promise<number> {
   return Math.max(...others.slice(2, 11).map((colour) => contrast(outside, colour)));
 }
 
+/** The colour of the pixel right beside an element, in the middle of each of its sides. */
+async function lineAround(page: Page, target: Locator): Promise<Record<string, Colour>> {
+  const box = await target.boundingBox();
+  if (!box) throw new Error("It is not on the screen.");
+  const [x, y] = [Math.round(box.x), Math.round(box.y)];
+  const [width, height] = [Math.round(box.width), Math.round(box.height)];
+  const [middle, centre] = [x + Math.floor(width / 2), y + Math.floor(height / 2)];
+  const places = { left: [x - 1, centre], right: [x + width, centre] };
+  const others = { top: [middle, y - 1], bottom: [middle, y + height] };
+  return page.evaluate(
+    async ({ bytes, places }) => {
+      const image = await createImageBitmap(new Blob([new Uint8Array(bytes)]));
+      const context = new OffscreenCanvas(image.width, image.height).getContext("2d");
+      if (!context) throw new Error("There is no canvas.");
+      context.drawImage(image, 0, 0);
+      const at = ([x = 0, y = 0]: number[]) =>
+        [...context.getImageData(x, y, 1, 1).data].slice(0, 3) as Colour;
+      return Object.fromEntries(Object.entries(places).map(([side, place]) => [side, at(place)]));
+    },
+    { bytes: [...(await page.screenshot())], places: { ...places, ...others } },
+  );
+}
+
 /** The system colours for the background and the text, as the page has them. */
 async function systemColours(page: Page): Promise<{ background: string; text: string }> {
   return page.evaluate(() => {
@@ -226,6 +249,36 @@ for (const theme of THEMES) {
         expect(await edgeOf(page, target), String(target)).toBeGreaterThan(3);
       }
     });
+
+    // A picture that is black would have no edge without it on a black background.
+    for (const sample of ["ferry", "tall", "square"]) {
+      test(`a line goes around the picture, with the ${sample} sample`, async ({
+        page,
+        open,
+        theme,
+      }) => {
+        await open(`sample=${sample}`);
+        await isShownIn(page, theme);
+        await openFirst(page);
+        const picture = page.locator(".stage-picture > :first-child");
+        for (const [width, height] of [
+          [1280, 800],
+          [800, 400],
+        ] as const) {
+          await page.setViewportSize({ width, height });
+          // Until the picture has its new place.
+          await expect(async () => {
+            const lines = await lineAround(page, picture);
+            const background = colourOf(theme.background);
+            for (const [side, line] of Object.entries(lines)) {
+              expect(contrast(line, background), `${side} at ${width} × ${height}`).toBeGreaterThan(
+                3,
+              );
+            }
+          }).toPass({ timeout: 10_000 });
+        }
+      });
+    }
 
     test("what is chosen, focused, set and playing is clear", async ({ page, open, theme }) => {
       await open();

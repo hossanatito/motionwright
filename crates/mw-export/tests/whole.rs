@@ -879,6 +879,44 @@ async fn an_upright_video_stands_upright() {
     }
 }
 
+/// What the preview shows is a copy with less in it. Nothing of that may get into the video. The
+/// copies can be as large as the originals, so here they get another colour, which tells them apart.
+#[tokio::test]
+async fn the_originals_are_exported_and_not_the_copies_of_the_preview() {
+    let mut film = Film::new();
+    // Neither can be shown as it is: the colours of one are too fine, and the other is too large.
+    let video = film.file("green.mp4", MediaKind::Video, |to| {
+        let look = "-f lavfi -i color=green:s=320x180:r=30:d=1";
+        ffmpeg(&[], &format!("{look} -pix_fmt yuv444p {X264}"), to);
+    });
+    let picture = film.file("blue.png", MediaKind::Image, |to| {
+        let look = "-f lavfi -i color=blue:s=4000x2250";
+        ffmpeg(&[], &format!("{look} -frames:v 1"), to);
+    });
+    for (source, name) in [(video, "-copy"), (picture, "-picture")] {
+        let cache = film.prepare_preview(source).await;
+        let is_copy = |file: &&std::path::PathBuf| file.to_string_lossy().contains(name);
+        let copies: Vec<_> = cache.iter().filter(is_copy).collect();
+        assert_eq!(copies.len(), 1, "one copy among {cache:?}");
+        let output = if source == video {
+            "-pix_fmt yuv420p -t 1"
+        } else {
+            "-frames:v 1"
+        };
+        let look = "-f lavfi -i color=red:s=320x180:r=30";
+        ffmpeg(&[], &format!("{look} {output}"), copies[0]);
+    }
+    film.track(
+        TrackKind::Footage,
+        vec![clip(video, 0, 30), clip(picture, 30, 30)],
+    );
+    let helper = helper(&[]).await;
+    let made = film.export_with(&helper).await.unwrap();
+    let pictures = Pictures::of(&made);
+    assert_colour(pictures.at(15, 0.5, 0.5), [94, 85, 77], 3, "the video");
+    assert_colour(pictures.at(45, 0.5, 0.5), [32, 240, 118], 3, "the picture");
+}
+
 /// The picture that is held has to be the last one, also after the drawing has begun anew.
 #[tokio::test]
 async fn a_graphic_at_any_speed_holds_its_last_frame() {

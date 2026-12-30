@@ -223,9 +223,10 @@ interface Photo {
 }
 
 /**
- * The pictures are compared at 480 pixels across. A stage that has hardly more of them has lost the
- * edges of its letters: 493 pixels gave twice the difference that is allowed. With 650, as in the
- * window's first size, it is a quarter of that, but as much as is allowed while the graphic is live.
+ * The pictures are compared at 480 pixels across, and a stage that has hardly more of them has lost
+ * the edges of its letters. A live title that is right differs by up to 1.08% then, which is more
+ * than is allowed: so on 704 pixels, as on a screen of 1920 × 1080 at 150%, and on 656. With 816 it
+ * is 0.36%. Renders and footage would pass on the smaller ones too.
  */
 const LEAST_WIDTH = 800;
 

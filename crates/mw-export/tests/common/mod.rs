@@ -467,6 +467,29 @@ impl Film {
         ClipSource::Media { media_id }
     }
 
+    /// Has the copies made that the preview shows in place of an item, and answers with all that is
+    /// in the cache then.
+    pub async fn prepare_preview(&mut self, source: ClipSource) -> Vec<PathBuf> {
+        let ClipSource::Media { media_id } = source else {
+            panic!("a graphic has no copies");
+        };
+        let shelf = Shelf {
+            folder: self.folder(),
+            document: Arc::new(self.document.clone()),
+            added: Arc::default(),
+        };
+        let cache = mw_media::cache_folder(&shelf.folder);
+        let views = mw_media::Views::new(shelf, |_| {});
+        let ready = async {
+            while views.view(media_id, Some(tools())).unwrap().preparing {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        tokio::time::timeout(PATIENCE, ready).await.unwrap();
+        let files = fs::read_dir(cache).unwrap();
+        files.map(|file| file.unwrap().path()).collect()
+    }
+
     /// The left side of an item's sound at a speed, as the preview plays it too.
     pub async fn sound_at(&mut self, source: ClipSource, speed_percent: u32) -> Vec<i16> {
         let folder = self.folder();

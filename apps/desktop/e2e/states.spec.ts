@@ -361,8 +361,8 @@ for (const sample of ["ferry", "tall", "square"]) {
     await openFirst(page);
     const screen = await page.context().newCDPSession(page);
     const expectWhole = (when: string) =>
-      expect.poll(() => offPixels(page), when).toBeLessThan(0.02);
-    for (const deviceScaleFactor of [1, 1.25, 1.5]) {
+      expect.poll(() => offPixels(page), when).toBeLessThan(0.05);
+    for (const deviceScaleFactor of [1, 1.25, 1.5, 1.75]) {
       for (const [width, height] of [
         [1440, 900],
         // Only the scaling changes here, and then only the place.

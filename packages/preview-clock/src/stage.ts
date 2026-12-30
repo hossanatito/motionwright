@@ -409,7 +409,12 @@ export function makeStage(
     // The browser rounds the place of a layer, but not a shift that is part of its scaling.
     picture.style.left = `${on.left}px`;
     picture.style.top = `${on.top}px`;
-    picture.style.transform = `scale(${on.scale || 1})`;
+    const scale = on.scale || 1;
+    picture.style.transform = `scale(${scale})`;
+    // One pixel, although it is drawn smaller together with the picture. The page says when there is
+    // an outline. The browser leaves off what is less than a whole pixel, so it is rounded up.
+    const line = Math.ceil(devicePixelRatio / scale) / devicePixelRatio;
+    picture.style.outlineWidth = `${line}px`;
   };
   const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(redraw);
   // When something around the stage changes its size, the stage may move and keep its own.
