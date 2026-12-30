@@ -708,7 +708,7 @@ pub async fn recent_projects(app: AppHandle) -> Result<Vec<RecentProject>, Strin
 mod tests {
     use std::cell::RefCell;
     use std::sync::mpsc::{Receiver, Sender, channel};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use serde_json::{Value, json};
     use tempfile::TempDir;
@@ -1009,7 +1009,16 @@ mod tests {
         // The work comes back with the project.
         fs::remove_dir(&file).unwrap();
         fs::write(&file, old).unwrap();
-        assert_eq!(current.open(open.folder()).unwrap().project.name, "Mine");
+        // A save that was under way keeps the project until it has ended. On Windows it tries for a
+        // few seconds.
+        let limit = Instant::now() + Duration::from_secs(20);
+        let again = loop {
+            match current.open(open.folder()) {
+                Err(_) if Instant::now() < limit => std::thread::sleep(Duration::from_millis(50)),
+                opened => break opened.unwrap(),
+            }
+        };
+        assert_eq!(again.project.name, "Mine");
     }
 
     #[test]
