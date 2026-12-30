@@ -12,6 +12,8 @@ export interface AppWindow {
   picture(part: { x: number; y: number; width: number; height: number }): Promise<string>;
   /** Whether the graphic, as it is now, has been rendered. */
   isRendered(): Promise<boolean>;
+  /** Called with what came of each look, as soon as it is known. */
+  say?(line: string): void;
   /** Called with every picture that something was concluded from. */
   keep?(name: string, picture: string): Promise<void>;
 }
@@ -37,6 +39,16 @@ interface Look {
   /** How much of the picture has these colours. */
   leaf: number;
   headline: number;
+  /** How much of it is not as in the picture that it was compared with. */
+  difference?: number;
+}
+
+function wordsOf(look?: Look): string {
+  if (!look) return "there was no picture";
+  const percent = (share: number) => `${(share * 100).toFixed(2)}%`;
+  const seen = `leaf ${percent(look.leaf)}, headline ${percent(look.headline)}`;
+  const { difference } = look;
+  return difference === undefined ? seen : `${seen}, unlike the live one ${percent(difference)}`;
 }
 
 /** Fails unless an opening title is seen in every state. The window shows the start screen. */
@@ -84,7 +96,10 @@ async function seeLive(app: AppWindow): Promise<string | undefined> {
     } catch (error) {
       problem = error;
     }
-    if (await app.isRendered()) return undefined;
+    if (await app.isRendered()) {
+      app.say?.("The render was there before this look had ended, so it does not count.");
+      return undefined;
+    }
     if (problem) throw problem;
   }
   return picture;
@@ -95,10 +110,11 @@ async function checkStill(app: AppWindow, state: string, like?: string): Promise
   await toStart(app);
   for (let frame = 0; frame < FRAME; frame += 10) await app.press("Shift+ArrowRight");
   let before = "";
-  const isRight = async ({ picture }: Look) => {
-    const isAtRest = before === picture;
-    before = picture;
-    return isAtRest && (!like || (await differenceOf(app, like, picture)) < MOST_DIFFERENT);
+  const isRight = async (look: Look) => {
+    const isAtRest = before === look.picture;
+    before = look.picture;
+    if (isAtRest && like) look.difference = await differenceOf(app, like, look.picture);
+    return isAtRest && (look.difference ?? 0) < MOST_DIFFERENT;
   };
   const otherwise = `The ${state} graphic is not seen as it should be while it stands still`;
   return untilSeen(app, otherwise, `${state}-still`, isRight);
@@ -135,11 +151,11 @@ async function untilSeen(
       last = await look(app);
       return last.leaf > ENOUGH && last.headline > ENOUGH && (await isRight(last));
     });
+    app.say?.(`${name}: seen (${wordsOf(last)})`);
     return last?.picture ?? "";
   } catch (error) {
-    const percent = (share = 0) => `${(share * 100).toFixed(2)}%`;
-    const seen = `leaf ${percent(last?.leaf)}, headline ${percent(last?.headline)}`;
-    throw new Error(`${otherwise}. Of the picture: ${seen}.`, { cause: error });
+    app.say?.(`${name}: NOT seen as it should be (${wordsOf(last)})`);
+    throw new Error(`${otherwise}. Of the picture: ${wordsOf(last)}.`, { cause: error });
   } finally {
     if (last) await app.keep?.(name, last.picture);
   }

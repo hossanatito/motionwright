@@ -1,6 +1,5 @@
 // Lets a graphic loose in the real window of a built MotionWright that tries to get out, and to
-// read what is not its own. It fails if anything gets through. Only for Windows, where the window
-// is WebView2: elsewhere the app has another browser, which knows none of the switches.
+// read what is not its own. It fails if anything gets through.
 //
 //   node packages/preview-clock/safety/window.ts <program> --devtools-port <port> --net-log <file>
 //
@@ -9,6 +8,13 @@
 // that file. It holds every name that was looked up. MW_CHROME_PATH has to name a real Chrome,
 // because the app looks at a new graphic with it. It adds a project named "Safety test" to the
 // user's MotionWright folder, so it belongs on a test computer.
+//
+// On Linux it does the same with the app's real commands and its server of previews, and with Chrome
+// for the window: see linux-window.ts, and live.ts for how the app is built. It then needs no port:
+//
+//   xvfb-run -a node packages/preview-clock/safety/window.ts target/debug/motionwright-desktop --net-log <file>
+//
+// That proves nothing about WebView2, but finds what is wrong with this test itself.
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -17,8 +23,7 @@ import { basename, join, resolve } from "node:path";
 import { text } from "node:stream/consumers";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import type { Page } from "puppeteer-core";
-import { APP_DATA } from "../../../apps/desktop/scripts/started-app.ts";
+import type { Browser, Page } from "puppeteer-core";
 import type {
   GraphicPreview,
   GraphicTemplate,
@@ -41,7 +46,8 @@ import {
   whatGotThrough,
   whatWasSaid,
 } from "./kit.ts";
-import { LIMIT_MS, needPrograms, openApp } from "./real-window.ts";
+import { openAppOnLinux } from "./linux-window.ts";
+import { LIMIT_MS, needPrograms, openApp, until } from "./real-window.ts";
 
 /** What the project is called that a graphic would make if it could give the app an order. */
 const TAKEN_OVER = "Taken over";
@@ -51,7 +57,8 @@ const { positionals, values } = parseArgs({
   options: { "devtools-port": { type: "string" }, "net-log": { type: "string" } },
 });
 const [program, port, netLog] = [positionals[0], values["devtools-port"], values["net-log"]];
-if (!program || !port || !netLog) {
+const isLinux = process.platform === "linux";
+if (!program || !(port || isLinux) || !netLog) {
   throw new Error("Name the program to test, --devtools-port and --net-log.");
 }
 needPrograms("MW_CHROME_PATH");
@@ -67,16 +74,16 @@ function commandLines(): string[] {
   // Only the first program of a browser has no type.
   return stdout
     .split(/\r?\n/)
-    .filter((line) => line.includes(APP_DATA) && !line.includes("--type="));
+    .filter((line) => line.includes(appData) && !line.includes("--type="));
 }
 
 /** Stops the test unless every switch reached the browser. */
-function checkSwitches(): void {
-  const lines = commandLines();
+function checkSwitches(browser: Browser): void {
+  const lines = isLinux ? [browser.process()?.spawnargs.join(" ") ?? ""] : commandLines();
   if (lines.length === 0) throw new Error("The window's browser was not found.");
   const missing = missingSwitches(
     lines,
-    Number(readFileSync(join(APP_DATA, "preview-port"), "utf8")),
+    Number(readFileSync(join(appData, "preview-port"), "utf8")),
   );
   if (missing.length === 0) return;
   throw new Error(
@@ -115,7 +122,7 @@ async function twoPreviews(page: Page) {
 /** Puts the hostile page in the place of the pages that the app serves. */
 async function turnHostile(addresses: string[]): Promise<void> {
   const name = basename(new URL(addresses[0] ?? "").pathname);
-  const work = join(APP_DATA, "work");
+  const work = join(appData, "work");
   const files = readdirSync(work, { recursive: true, encoding: "utf8" });
   const pages = files.filter((file) => basename(file) === name);
   for (const file of pages) writeFileSync(join(work, file), HOSTILE_PAGE);
@@ -166,8 +173,8 @@ async function keyOf(page: Page): Promise<string> {
   return key;
 }
 
-async function test(page: Page): Promise<void> {
-  checkSwitches();
+async function test(page: Page, browser: Browser): Promise<void> {
+  checkSwitches(browser);
   const { addresses, media } = await twoPreviews(page);
   await checkMedia(page, media);
   await turnHostile(addresses);
@@ -198,9 +205,14 @@ async function test(page: Page): Promise<void> {
 }
 
 /** Closes the window as a user does, because the browser finishes its log only then. */
-async function checkNames(file: string): Promise<void> {
-  const script = `(Get-Process -Id ${app.process.pid}).CloseMainWindow()`;
-  spawnSync("powershell", ["-NoProfile", "-Command", script], { stdio: "ignore" });
+async function checkNames(file: string, browser: Browser): Promise<void> {
+  if (onWindows) {
+    await browser.disconnect();
+    const script = `(Get-Process -Id ${onWindows.app.process.pid}).CloseMainWindow()`;
+    spawnSync("powershell", ["-NoProfile", "-Command", script], { stdio: "ignore" });
+  } else {
+    await browser.close();
+  }
   const end = Date.now() + LIMIT_MS;
   let asked: string[] | undefined;
   let log = "";
@@ -216,7 +228,7 @@ async function checkNames(file: string): Promise<void> {
     }
   }
   // Otherwise it could be the log of another browser, or of another day.
-  const own = readFileSync(join(APP_DATA, "preview-port"), "utf8").trim();
+  const own = readFileSync(join(appData, "preview-port"), "utf8").trim();
   if (!log.includes(`127.0.0.1:${own}`)) throw new Error(`${file} is not the log of this window.`);
   if (asked.length > 0) throw new Error(`Names were looked up for: ${asked.join(", ")}`);
   console.log("No name was looked up.");
@@ -227,9 +239,11 @@ const names = ["MW_FFMPEG_PATH", "MW_FFPROBE_PATH"];
 const named = Object.fromEntries(
   names.map((name) => [name, process.env[name] ?? process.execPath]),
 );
-const { app, command, until, withPage } = openApp(program, port, named);
+Object.assign(process.env, named);
+const onWindows = isLinux ? undefined : openApp(program, port ?? "");
+const { command, withPage, appData } =
+  onWindows ?? openAppOnLinux(program, { netLog: resolve(netLog) });
 await withPage(async (page, browser) => {
-  await test(page);
-  await browser.disconnect();
-  await checkNames(resolve(netLog));
+  await test(page, browser);
+  await checkNames(resolve(netLog), browser);
 });
