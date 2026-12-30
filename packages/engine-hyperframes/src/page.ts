@@ -12,6 +12,40 @@ export const ENTRY = "index.html";
 /** Where a page keeps what the plugin adds to the graphic's own files. */
 export const ADDED = "motionwright";
 
+/**
+ * How long a preview page waits before it loads itself again, in milliseconds, each time that one
+ * of the files in `ADDED` has not come. In all it is less than the time after which a page tells of
+ * a script that failed, as preview.js would then speak of the graphic's.
+ */
+const WAITS = [100, 300, 600, 900];
+
+/**
+ * Loads a preview page again if a script or a style sheet of the plugin's own does not come, and
+ * tells the editor if that does not help. Chrome drops requests, also those to this computer, when
+ * its network changes. Without this the page would say nothing, for ever. It stands in the page
+ * itself, ahead of all that it looks after, and counts in the address, which alone outlives a page.
+ */
+const LOAD_AGAIN = `<script>{
+  const [folder, waits, again] = [new URL("${ADDED}/", location.href).href, ${JSON.stringify(WAITS)}, "#again-"];
+  const tried = location.hash.startsWith(again) ? Number(location.hash.slice(again.length)) : 0;
+  let isMissing = false;
+  addEventListener("error", ({ target }) => {
+    if (isMissing || !/^(script|link)$/.test(target.localName)) return;
+    if (!String(target.src || target.href).startsWith(folder)) return;
+    isMissing = true;
+    if (tried in waits) {
+      setTimeout(() => {
+        location.replace(again + (tried + 1));
+        location.reload();
+      }, waits[tried]);
+    } else {
+      const message = ${JSON.stringify(PAGE_PROBLEMS.tooBusy)};
+      if (window.motionwright) window.motionwright.isIncomplete = true;
+      parent.postMessage({ mw: 1, type: "problem", message }, "*");
+    }
+  }, true);
+}</script>`.replace(/\n */g, " ");
+
 /** What a page is made from. `describe` has no project, and uses the defaults. */
 export type PageTarget = Pick<GraphicTarget, "folder" | "values" | "size" | "frameRate"> & {
   projectFolder?: string;
@@ -51,6 +85,7 @@ export async function buildPage(
     tags.push(`<link rel="stylesheet" href="${ADDED}/fonts/fonts.css">`);
   }
   if (follow) {
+    tags.unshift(LOAD_AGAIN);
     for (const name of ["preview.js", "follow-page.js"] as const) {
       await writeFile(join(added, name), await readAsset(name));
     }

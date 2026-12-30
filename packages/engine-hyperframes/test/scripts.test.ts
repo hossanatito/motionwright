@@ -349,3 +349,57 @@ test("nothing in a preview listens for `beforeunload`, so that a page that hangs
     await preview.close();
   }
 });
+
+// Chrome drops a request, to this computer too, if the computer's network changes while it connects.
+// Without one of these files there would be nobody in the page to say a word, for ever.
+describe("a preview that does not get one of the plugin's own files", () => {
+  const openWith = async (hold: (path: string) => Promise<void>) => {
+    const fontsDir = join(project.root, "fonts");
+    await mkdir(fontsDir, { recursive: true });
+    await writeFile(join(fontsDir, "fonts.css"), "");
+    const ctx = { ...project.ctx, fontsDir };
+    const prepared = await hyperframes.preparePreview(ctx, { ...project.target, size: SIZE });
+    return openPreview(browser, prepared, SIZE, { hold });
+  };
+
+  test.each([
+    "target.js",
+    "start.js",
+    "hyperframes.js",
+    "preview.js",
+    "follow-page.js",
+    "fonts.css",
+  ])("loads again if %s does not come at first, and gets ready", async (name) => {
+    let asked = 0;
+    const preview = await openWith(async (path) => {
+      if (path.endsWith(`/${name}`) && ++asked < 3) throw new Error("It does not come");
+    });
+    try {
+      // Without its style sheet a page gets ready all the same, before it loads again.
+      await vi.waitFor(() => expect(asked).toBe(3), 90_000);
+      await preview.waitForReady();
+      await preview.show(5);
+      await preview.waitForShown(5);
+      expect((await preview.events()).filter(({ type }) => type === "problem")).toEqual([]);
+    } finally {
+      await preview.close();
+    }
+  });
+
+  test.each(["preview.js", "hyperframes.js"])("says so if %s never comes", async (name) => {
+    let pages = 0;
+    const preview = await openWith(async (path) => {
+      if (path === "/index.html") pages++;
+      if (path.endsWith(`/${name}`)) throw new Error("It does not come");
+    });
+    try {
+      await preview.waitForProblem();
+      // By then a page tells of a graphic's script that has failed, which is not what is wrong here.
+      await new Promise((done) => setTimeout(done, 3000));
+      expect(await preview.events()).toEqual([{ type: "problem", message: PAGE_PROBLEMS.tooBusy }]);
+      expect(pages).toBe(5);
+    } finally {
+      await preview.close();
+    }
+  });
+});

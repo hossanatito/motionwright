@@ -43,7 +43,8 @@ const inTime = (step) => {
 
 const problem = await inTime(ready());
 if (problem) {
-  reportProblem(sentence(problem));
+  // If a file of the plugin's own is missing, the page has said so. See LOAD_AGAIN in page.ts.
+  if (!window.motionwright.isIncomplete) reportProblem(sentence(problem));
 } else {
   followHost({
     length: Math.max(1, length()),
